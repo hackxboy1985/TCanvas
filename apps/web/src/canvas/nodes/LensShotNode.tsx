@@ -29,7 +29,7 @@ import { useRFStore } from '../../canvas/store'
 import { getNodeAbsRect } from '../utils/nodeBounds'
 import { focusNodeInViewport } from '../utils/nodeFocus'
 import { useMantineColorScheme } from '@mantine/core'
-import { PromptReferenceEditor, readPromptDOM, type PromptReference, type PromptReferenceEditorHandle } from './taskNode/components/PromptReferenceEditor'
+import { hasExplicitBoundary, PromptReferenceEditor, readPromptDOM, type PromptReference, type PromptReferenceEditorHandle } from './taskNode/components/PromptReferenceEditor'
 import { toOssResponsiveUrl } from '../utils/ossResponsive'
 import { LensReferencePicker } from '../components/LensReferencePicker'
 import { connectShotReferences, disconnectShotReference, referenceFromNode, referenceKey, ReferenceCategory } from './lensShotReferences'
@@ -395,9 +395,10 @@ function resolveShotModelValue(
 }
 
 /** 当前画布资产是提示词的文本候选，不进入分镜业务引用。 */
-export function collectShotPromptAssets(nodes: readonly Node[]): LensShotRef[] {
+export function collectShotPromptAssets(nodes: readonly Node[], dramaId?: string): LensShotRef[] {
   const assets = new Map<string, LensShotRef>()
   for (const node of nodes) {
+    if (dramaId !== undefined && String(node.data.sourceProjectId || '') !== dramaId) continue
     const category = Number(node.data.assetCategory)
     if (category !== ReferenceCategory.Role && category !== ReferenceCategory.Scene && category !== ReferenceCategory.Prop) continue
     if (String(node.data.source || '').trim() !== 'lens_projection') continue
@@ -427,6 +428,28 @@ export function collectShotPromptAssets(nodes: readonly Node[]): LensShotRef[] {
 const SHOT_ASSET_TOKEN = /@\[lens-asset:([123]):([^:\]\s]+):([^\]\s]+)\]/g
 function shotAssetToken(ref: LensShotRef): string {
   return `@[lens-asset:${ref.category}:${encodeURIComponent(ref.id)}:${encodeURIComponent(ref.name)}]`
+}
+
+/** 仅从明确选择的会话标记中提取仍存在于当前剧画布的业务身份。 */
+export function collectConfirmedShotPromptRefs(value: string, nodes: readonly Node[], dramaId: string): LensShotRef[] {
+  const assets = collectShotPromptAssets(nodes, dramaId)
+  const byId = new Map(assets.map(asset => [referenceKey(asset), asset]))
+  const confirmed = new Map<string, LensShotRef>()
+  if (value.replace(SHOT_ASSET_TOKEN, '').includes('@[lens-asset:')) throw new Error($('提示词资产标记无效'))
+  for (const [, category, encodedId, encodedName] of value.matchAll(SHOT_ASSET_TOKEN)) {
+    let id: string
+    let name: string
+    try {
+      id = decodeURIComponent(encodedId)
+      name = decodeURIComponent(encodedName)
+    } catch { throw new Error($('提示词资产标记无效')) }
+    const key = category + ':' + id
+    const asset = byId.get(key)
+    if (!asset) throw new Error($('提示词资产已离开当前画布：') + name)
+    if (!asset.imgUrl) throw new Error($('提示词资产尚无参考图片：') + name)
+    confirmed.set(key, asset)
+  }
+  return [...confirmed.values()]
 }
 
 /** 保存与模型提交共用转换，并保留 JSON 字符串内名称的转义。 */
@@ -474,6 +497,77 @@ function readLiveShotMention(value: string, caret: number, root: HTMLElement | n
 
 
 
+/** 可读 @名称和 JSON 转义形式共用同一份完整名称索引，按业务身份去重。 */
+function indexShotPromptNames(refs: readonly LensShotRef[]) {
+  const index = new Map<string, Map<string, LensShotRef>>()
+  for (const ref of refs) {
+    if (!ref.name) continue
+    const token = '@' + ref.name
+    for (const literal of new Set([token, JSON.stringify(token).slice(1, -1)])) {
+      const identities = index.get(literal) ?? new Map<string, LensShotRef>()
+      const key = referenceKey(ref)
+      if (!identities.get(key)?.imgUrl) identities.set(key, ref)
+      index.set(literal, identities)
+    }
+  }
+  return index
+}
+
+/** 仅取正文中的身份 token 或唯一的显式 @名称，裸名只用于编辑器展示。 */
+export function collectExplicitShotPromptKeys(value: string, refs: readonly LensShotRef[] = [], assets: readonly LensShotRef[] = []) {
+  const keys = new Set<string>()
+  const text = value.replace(SHOT_ASSET_TOKEN, (token: string, category: string, id: string, name: string) => {
+    try {
+      decodeURIComponent(name)
+      keys.add(category + ':' + decodeURIComponent(id))
+    } catch { /* 无效标记由保存校验拒绝，不进入基线。 */ }
+    return ' '.repeat(token.length)
+  })
+  const names = [...indexShotPromptNames([...refs, ...assets])].sort(([a], [b]) => b.length - a.length)
+  if (names.length === 0) return keys
+  for (let start = text.indexOf('@'); start !== -1; start = text.indexOf('@', start + 1)) {
+    const entry = names.find(([token]) => text.startsWith(token, start))
+    if (!entry) continue
+    const [token, identities] = entry
+    if (!hasExplicitBoundary(text, start + token.length, token)) continue
+    if (identities.size === 1) for (const key of identities.keys()) keys.add(key)
+    start += token.length - 1
+  }
+  return keys
+}
+
+/** 保存前捕获分镜身份；切换剧集后不对同节点 ID 的新分镜执行旧操作。 */
+function getScopedShot(nodeId: string, dramaId: string, storyboardId: string) {
+  return useRFStore.getState().nodes.find(node => node.id === nodeId &&
+    String(node.data.sourceProjectId) === dramaId && String(node.data.entityId) === storyboardId)
+}
+
+/** 只跟踪正文明确引用，关联失败时保留未处理的身份供同一会话重试。 */
+export async function saveShotPromptReferences(
+  nodeId: string, dramaId: string, storyboardId: string, value: string,
+  seenKeys: Set<string>, saveBody: () => Promise<unknown>,
+): Promise<boolean> {
+  const target = getScopedShot(nodeId, dramaId, storyboardId)
+  if (!target) return false
+  const { nodes } = useRFStore.getState()
+  const refs = Array.isArray(target.data.refs) ? target.data.refs as LensShotRef[] : []
+  const assets = collectConfirmedShotPromptRefs(value, nodes, dramaId)
+  const currentKeys = collectExplicitShotPromptKeys(value, refs, collectShotPromptAssets(nodes, dramaId))
+  for (const key of currentKeys) seenKeys.add(key)
+  const removedKeys = new Set([...seenKeys].filter(key => !currentKeys.has(key)))
+  if (assets.length) await connectShotReferences(nodeId, assets)
+  if (!getScopedShot(nodeId, dramaId, storyboardId)) return false
+  await saveBody()
+  for (const key of removedKeys) {
+    const latest = getScopedShot(nodeId, dramaId, storyboardId)
+    if (!latest) return false
+    const ref = (latest.data.refs as LensShotRef[] | undefined)?.find(item => referenceKey(item) === key)
+    if (ref) await disconnectShotReference(nodeId, ref)
+    seenKeys.delete(key)
+  }
+  return Boolean(getScopedShot(nodeId, dramaId, storyboardId))
+}
+
 /** 业务引用保留裸名别名，显式引用按实际名称及资产身份恢复。 */
 function buildShotPromptReferences(value: string, refs: readonly LensShotRef[], assets: readonly LensShotRef[]): PromptReference[] {
   const byId = new Map<string, LensShotRef>()
@@ -492,24 +586,10 @@ function buildShotPromptReferences(value: string, refs: readonly LensShotRef[], 
       explicit.push({ token, label: ref?.name || decodeURIComponent(name), imageUrl: ref?.imgUrl })
     } catch { /* 非法编码按普通正文处理。 */ }
   }
-  // 以完整字面量分组，JSON 转义后的名称也要检查是否重名。
-  const byToken = new Map<string, Map<string, LensShotRef>>()
-  for (const ref of [...refs, ...assets]) {
-    if (!ref.name) continue
-    const token = '@' + ref.name
-    for (const literal of new Set([token, JSON.stringify(token).slice(1, -1)])) {
-      if (!value.includes(literal)) continue
-      const identities = byToken.get(literal) ?? new Map<string, LensShotRef>()
-      const key = referenceKey(ref)
-      if (!identities.get(key)?.imgUrl) identities.set(key, ref)
-      byToken.set(literal, identities)
-    }
-  }
-  for (const [token, identities] of byToken) {
-    for (const ref of identities.values()) {
-      explicit.push({ token, label: ref.name, imageUrl: ref.imgUrl, unresolved: identities.size > 1 })
-      break
-    }
+  for (const [token, identities] of indexShotPromptNames([...refs, ...assets])) {
+    if (!value.includes(token)) continue
+    const ref = identities.values().next().value
+    if (ref) explicit.push({ token, label: ref.name, imageUrl: ref.imgUrl, unresolved: identities.size > 1 })
   }
   return [...explicit, ...business]
 }
@@ -519,15 +599,17 @@ interface ShotPromptEditorProps {
   value: string
   refs: readonly LensShotRef[]
   onChange: (value: string) => void
+  dramaId?: string
 }
 
 /** 用原有提示词编辑器渲染原子标签，候选期间保留输入中的临时 DOM。 */
-export function ShotPromptEditor({ mode, value, refs, onChange }: ShotPromptEditorProps): JSX.Element {
+export function ShotPromptEditor({ mode, value, refs, onChange, dramaId }: ShotPromptEditorProps): JSX.Element {
   const editor = useRef<PromptReferenceEditorHandle>(null)
   const list = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLDivElement>(null)
   const pendingCaret = useRef<number | null>(null)
-  const [assets, setAssets] = useState(() => mode === 'prompt' ? collectShotPromptAssets(useRFStore.getState().nodes) : [])
+  const readAssets = () => collectShotPromptAssets(useRFStore.getState().nodes, dramaId)
+  const [assets, setAssets] = useState(() => mode === 'prompt' ? readAssets() : [])
   const [mention, setMention] = useState<ReturnType<typeof readShotMention>>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const references = useMemo(() => buildShotPromptReferences(value, refs, assets), [value, refs, assets])
@@ -561,7 +643,7 @@ export function ShotPromptEditor({ mode, value, refs, onChange }: ShotPromptEdit
       setMention(null)
       return
     }
-    const latest = collectShotPromptAssets(useRFStore.getState().nodes)
+    const latest = readAssets()
     const asset = latest.find(ref => referenceKey(ref) === referenceKey(candidate))
     setMention(null)
     setAssets(latest)
@@ -619,7 +701,7 @@ export function ShotPromptEditor({ mode, value, refs, onChange }: ShotPromptEdit
           if (mode === 'prompt') {
             const root = composer.current?.querySelector<HTMLElement>('.lens-shot-prompt-editor') ?? null
             const nextMention = readLiveShotMention(next, currentTarget.selectionStart, root)
-            if (nextMention && !mention) setAssets(collectShotPromptAssets(useRFStore.getState().nodes))
+            if (nextMention && !mention) setAssets(readAssets())
             setMention(nextMention)
             setActiveIndex(0)
           }
@@ -664,6 +746,10 @@ export function ShotPromptEditor({ mode, value, refs, onChange }: ShotPromptEdit
       )}
     </div>
   )
+}
+
+function ScopedLensShotNode(props: NodeProps<LensShotNodeType>): JSX.Element {
+  return <LensShotNode key={JSON.stringify([props.id, props.data.sourceProjectId, props.data.entityId])} {...props} />
 }
 
 function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.Element {
@@ -745,9 +831,13 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   // 模型：节点已存 data.model（用户手动切换）优先，其次剧配置 autoGenerateModel，最后由接口默认/首项兜底（见下方 effect）
   const [modelValue, setModelValue] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<string>('')
+  const savingPrompt = useRef(false)
   // 编辑模式：prompt=分镜提示词（默认展示），script=分镜剧本
   const [promptMode, setPromptMode] = useState<'script' | 'prompt'>('prompt')
   const [promptDraft, setPromptDraft] = useState<string>(String(data.prompt ?? ''))
+  const seenPromptKeys = useRef(new Set<string>())
+  const latestDraft = useRef({ promptDraft, scriptDraft, timeDraft })
+  latestDraft.current = { promptDraft, scriptDraft, timeDraft }
   // 智能提示词生成中（能力迁移自视频节点底部的智能提示词按钮）
   const [smartPromptLoading, setSmartPromptLoading] = useState<boolean>(false)
   // 画幅 / 分辨率：剧配置 screenRatio / resolution 优先，其次节点已存值，最后按模型能力收敛
@@ -929,7 +1019,25 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     return `${m}:` + String(s % 60).padStart(2, '0')
   }, [])
 
-  // 引用行：按 场景→道具→角色→站位 排序（定义在 handleGenerate 之前，避免 TDZ）
+  // 重开时只把已关联且确实出现在保存正文中的身份纳入基线。
+  useLayoutEffect(() => {
+    const dramaId = String(data.sourceProjectId ?? '')
+    if (!dramaId) return
+    const assets = collectShotPromptAssets(useRFStore.getState().nodes, dramaId)
+    const keys = collectExplicitShotPromptKeys(String(data.prompt ?? ''), data.refs, assets)
+    for (const ref of data.refs ?? []) {
+      const key = referenceKey(ref)
+      if (keys.has(key)) seenPromptKeys.current.add(key)
+    }
+  }, [data.prompt, data.refs, data.sourceProjectId])
+
+  const changePromptDraft = (value: string) => {
+    // 输入中的 @ 查询只是临时文字，候选确认后才有会话 token。
+    for (const key of collectExplicitShotPromptKeys(value)) seenPromptKeys.current.add(key)
+    setPromptDraft(value)
+  }
+
+  // 引用行：按 场景→道具→角色→站位 排序。
   const refs = (Array.isArray(data.refs) ? [...data.refs] : []).sort(
     (a, b) => (REF_ORDER[a.category] ?? 9) - (REF_ORDER[b.category] ?? 9),
   )
@@ -975,19 +1083,32 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
       timeOfDay: timeDraft,
       ...(duration === null ? null : { time: duration }),
     }
-    useRFStore.getState().updateNodeData(id, patch)
+    if (savingPrompt.current) return
     const storyboardId = String(data.entityId ?? '')
     const dramaId = String(data.sourceProjectId ?? '')
     if (!storyboardId || !dramaId) {
       setSaveState($('缺少分镜身份，无法保存'))
       return
     }
+    savingPrompt.current = true
+    let bodySaved = false
     try {
-      await editStoryboard({ id: storyboardId, dramaId, ...patch })
+      const saved = await saveShotPromptReferences(id, dramaId, storyboardId, promptDraft, seenPromptKeys.current, async () => {
+        await editStoryboard({ id: storyboardId, dramaId, ...patch })
+        bodySaved = true
+      })
+      if (!saved) return
+      const draft = latestDraft.current
+      if (draft.promptDraft === promptDraft && draft.scriptDraft === scriptDraft && draft.timeDraft === timeDraft) {
+        const latest = useRFStore.getState()
+        if (latest.nodes.some(node => node.id === id && String(node.data.entityId) === storyboardId && String(node.data.sourceProjectId) === dramaId)) latest.updateNodeData(id, patch)
+      }
       setSaveState($('分镜已保存'))
     } catch (err) {
       const msg = err instanceof Error ? err.message : $('未知错误')
-      setSaveState($('保存失败：') + msg)
+      setSaveState((bodySaved ? $('正文已保存，移除参考失败，请重试：') : $('保存失败：')) + msg)
+    } finally {
+      savingPrompt.current = false
     }
   }, [id, data.entityId, data.sourceProjectId, promptDraft, scriptDraft, timeDraft, durationValue, minDuration, maxDuration])
 
@@ -1141,6 +1262,22 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     const storyboardId = String(data.entityId ?? '')
     const dramaId = String(data.sourceProjectId ?? '')
     if (!storyboardId || !dramaId) return
+    if (savingPrompt.current) {
+      setSaveState($('分镜正在保存，请稍候'))
+      return
+    }
+    try {
+      const state = useRFStore.getState()
+      const assets = collectConfirmedShotPromptRefs(promptDraft, state.nodes, dramaId)
+      const savedKeys = new Set(refs.map(referenceKey))
+      if (assets.some(asset => !savedKeys.has(referenceKey(asset)))) {
+        setSaveState($('请先保存分镜以关联提示词资产'))
+        return
+      }
+    } catch (error) {
+      setSaveState(error instanceof Error ? error.message : $('引用资产无效'))
+      return
+    }
     if (!modelValue) {
       setSaveState($('请先选择生视频模型'))
       return
@@ -1225,7 +1362,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
       const msg = err instanceof Error ? err.message : $('未知错误')
       setSaveState($('提交失败：') + msg)
     }
-  }, [data.entityId, data.sourceProjectId, data.episodeNum, effectivePrompt, modelValue, selectedModel, refs, upstreamExtraRefs, aspectValue, resolutionValue, durationValue, minDuration, maxDuration])
+  }, [data.entityId, data.sourceProjectId, data.episodeNum, effectivePrompt, promptDraft, modelValue, models, selectedModel, refs, upstreamExtraRefs, aspectValue, resolutionValue, durationValue, minDuration, maxDuration])
 
   /**
    * 剪辑：复用画布视频节点的 WebCut 剪辑入口。
@@ -1933,8 +2070,9 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
                 key={promptMode}
                 mode={promptMode}
                 refs={displayRefs}
+                dramaId={String(data.sourceProjectId ?? '')}
                 value={promptMode === 'prompt' ? promptDraft : scriptDraft}
-                onChange={promptMode === 'prompt' ? setPromptDraft : setScriptDraft}
+                onChange={promptMode === 'prompt' ? changePromptDraft : setScriptDraft}
               />
 
               {/* 底部控制栏：模型 + 画幅 + 分辨率 + 积分 + 生成；保存位于上方提示词开关前。 */}
@@ -1989,4 +2127,4 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   )
 }
 
-export default memo(LensShotNode)
+export default memo(ScopedLensShotNode)

@@ -218,7 +218,9 @@ export async function disconnectShotReference(targetId: string, ref: LensShotRef
     // 后端删除角色引用会清理说话者，本地同步清理，避免留下说话者标记。
     const speakerName = String(latestTarget.data.speakerName || '').split(',').filter((name) => name.trim() && (ref.category !== ReferenceCategory.Role || name.trim() !== ref.name)).join(',')
     latest.updateNodeData(targetId, { refs: remaining, speakerName })
-    const sourceIds = new Set(latest.nodes.filter((node) => Number(node.data.assetCategory) === ref.category && String(node.data.entityId) === ref.id).map((node) => node.id))
+    const sourceIds = new Set(latest.nodes.filter((node) => Number(node.data.assetCategory) === ref.category
+      && String(node.data.entityId) === ref.id
+      && (!node.data.sourceProjectId || String(node.data.sourceProjectId) === dramaId)).map((node) => node.id))
     latest.edges.filter((edge) => edge.target === targetId && sourceIds.has(edge.source)).forEach((edge) => latest.deleteEdge(edge.id))
   } finally { savingTargets.delete(targetId) }
 }
@@ -260,7 +262,7 @@ export async function connectShotReferences(targetId: string, assets: ReferenceA
     // 连线必须等子节点创建后再建，因此先暂存。
     const pendingParentEdges = await ensureMissingParentsOnCanvas(dramaId, target.position, unique)
     unique.forEach((asset, index) => {
-      let source = useRFStore.getState().nodes.find((node) => sourceNodeId ? node.id === sourceNodeId : Number(node.data.assetCategory) === asset.category && String(node.data.entityId) === asset.id)
+      let source = useRFStore.getState().nodes.find((node) => sourceNodeId ? node.id === sourceNodeId : Number(node.data.assetCategory) === asset.category && String(node.data.entityId) === asset.id && String(node.data.sourceProjectId || '') === dramaId)
       if (!source) {
         // 使用投影相同的稳定 ID，重新打开后由业务快照补齐展示字段。
         const prefix = asset.category === ReferenceCategory.Role

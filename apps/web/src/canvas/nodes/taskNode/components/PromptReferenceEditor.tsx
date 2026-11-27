@@ -100,7 +100,7 @@ function placeSelection(root: HTMLElement, start: number, end: number): void {
 
 const EXPLICIT_BOUNDARY = /[\s,，。！？、；;:：!?'"\]}>）)]/
 /** 最长已知名称后允许普通中文正文；括号造型及重复末字长名保持原文。 */
-function hasExplicitBoundary(value: string, end: number, token: string): boolean {
+export function hasExplicitBoundary(value: string, end: number, token: string): boolean {
   const next = value[end]
   if (end === value.length || next === '@' || EXPLICIT_BOUNDARY.test(next) || (token.startsWith('@[') && token.endsWith(']'))) return true
   if (!next || !/[\p{Script=Han}]/u.test(next) || token.endsWith(next) || next === '（' || next === '(') return false

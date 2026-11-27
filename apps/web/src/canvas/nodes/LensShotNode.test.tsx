@@ -3,13 +3,19 @@ import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { Node } from '@xyflow/react'
-import { collectShotPromptAssets, ShotPromptEditor, shotPromptForModel, type LensShotRef } from './LensShotNode'
+import { collectConfirmedShotPromptRefs, collectExplicitShotPromptKeys, collectShotPromptAssets, saveShotPromptReferences, ShotPromptEditor, shotPromptForModel, type LensShotRef } from './LensShotNode'
+import { removeShotReferenceRelations } from '../../api/lens'
 import { readPromptDOM } from './taskNode/components/PromptReferenceEditor'
 
-const canvas = vi.hoisted(() => ({ nodes: [] as Node[] }))
+const canvas = vi.hoisted(() => ({
+  nodes: [] as Node[], edges: [],
+  updateNodeData: (id: string, patch: Record<string, unknown>) => {
+    canvas.nodes = canvas.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, ...patch } } : node)
+  },
+}))
 vi.mock('../store', () => ({ useRFStore: { getState: () => canvas } }))
 vi.mock('../../ui/uiStore', () => ({ useUIStore: vi.fn() }))
-vi.mock('../../api/lens', () => ({}))
+vi.mock('../../api/lens', () => ({ removeShotReferenceRelations: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../../api/server', () => ({}))
 vi.mock('../../config/useModelOptions', () => ({}))
 vi.mock('./taskNodeHelpers', () => ({}))
@@ -36,7 +42,96 @@ function enterText(editor: HTMLElement, text: string, caret = text.length): void
   fireEvent.input(editor)
 }
 
-afterEach(() => { cleanup(); canvas.nodes = [] })
+afterEach(() => { cleanup(); canvas.nodes = []; vi.clearAllMocks() })
+
+describe('分镜提示词会话资产引用', () => {
+  const role = asset('role-1', 1, '林岚', { imageUrl: '/role.png', sourceProjectId: 'drama-a' })
+  const scene = asset('scene-1', 2, '旧仓库', { imageUrl: '/scene.png', sourceProjectId: 'drama-a' })
+  const propWithoutImage = asset('prop-1', 3, '旧相机', { sourceProjectId: 'drama-a' })
+  const roleToken = '@[lens-asset:1:role-1:%E6%9E%97%E5%B2%9A]'
+  const sceneToken = '@[lens-asset:2:scene-1:%E6%97%A7%E4%BB%93%E5%BA%93]'
+
+  it('按身份去重，并仅返回当前剧节点资产', () => {
+    const otherDrama = asset('role-1', 1, '林岚', { imageUrl: '/other.png', sourceProjectId: 'drama-b' })
+    expect(collectConfirmedShotPromptRefs(roleToken + ' ' + roleToken + ' ' + sceneToken, [role, scene, otherDrama], 'drama-a'))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'role-1', category: 1, name: '林岚', imgUrl: '/role.png' }),
+        expect.objectContaining({ id: 'scene-1', category: 2, name: '旧仓库', imgUrl: '/scene.png' }),
+      ]))
+    expect(collectConfirmedShotPromptRefs(roleToken + ' ' + roleToken, [role, scene, otherDrama], 'drama-a')).toHaveLength(1)
+  })
+
+  it('没有确认 token 或只有裸文本时返回空引用', () => {
+    expect(collectConfirmedShotPromptRefs('林岚走进旧仓库', [role, scene], 'drama-a')).toEqual([])
+    expect(collectConfirmedShotPromptRefs('', [role, scene], 'drama-a')).toEqual([])
+  })
+
+  it('对不属于当前剧或已离开画布的确认身份显式失败', () => {
+    expect(() => collectConfirmedShotPromptRefs(roleToken, [role], 'drama-b')).toThrow(/资产已离开当前画布/)
+    expect(() => collectConfirmedShotPromptRefs(roleToken, [], 'drama-a')).toThrow(/资产已离开当前画布/)
+  })
+
+  it('对无图资产及损坏的会话标记显式失败', () => {
+    const propToken = '@[lens-asset:3:prop-1:%E6%97%A7%E7%9B%B8%E6%9C%BA]'
+    expect(() => collectConfirmedShotPromptRefs(propToken, [propWithoutImage], 'drama-a')).toThrow(/尚无参考图片/)
+    expect(() => collectConfirmedShotPromptRefs('@[lens-asset:1:role-1:%GG]', [role], 'drama-a')).toThrow(/资产标记无效/)
+    expect(() => collectConfirmedShotPromptRefs('@[lens-asset:bad', [role], 'drama-a')).toThrow(/资产标记无效/)
+  })
+})
+
+describe('保存时同步删除正文关联', () => {
+  const role = { id: '1', category: 1, name: '小明' }
+  const manual = { id: '2', category: 2, name: '仓库' }
+  const staging = { id: '3', category: 4, name: '站位图' }
+  const setup = (prompt: string) => {
+    const refs = [role, manual, staging]
+    canvas.nodes = [{ id: 'shot', position: { x: 0, y: 0 }, data: { entityId: '10', sourceProjectId: '720', refs } },
+      asset(role.id, role.category, role.name, { sourceProjectId: '720' })]
+    return collectExplicitShotPromptKeys(prompt, refs)
+  }
+
+  it('删掉一个重复引用仍保留，删最后一个仅断开关联，保留手动参考和资产节点', async () => {
+    const keys = setup('@小明，又见@小明。仓库是普通正文。')
+    const saveBody = vi.fn().mockResolvedValue(undefined)
+    await saveShotPromptReferences('shot', '720', '10', '@小明。', keys, saveBody)
+    expect(removeShotReferenceRelations).not.toHaveBeenCalled()
+    await saveShotPromptReferences('shot', '720', '10', '仓库', keys, saveBody)
+    expect(removeShotReferenceRelations).toHaveBeenCalledTimes(1)
+    expect(removeShotReferenceRelations).toHaveBeenCalledWith('720', '10', [{ assetId: role.id, assetCategory: role.category }])
+    expect(canvas.nodes[0].data.refs).toEqual([manual, staging])
+    expect(canvas.nodes[1].data.entityId).toBe(role.id)
+  })
+
+  it('同名完整引用不猜，按身份的会话 token 可确定关联', () => {
+    const homonym = { ...role, category: 3 }
+    expect(collectExplicitShotPromptKeys('@小明；小明；@小明明', [role, homonym])).toEqual(new Set())
+    expect(collectExplicitShotPromptKeys('@[lens-asset:1:1:%E5%B0%8F%E6%98%8E]', [role, homonym])).toEqual(new Set(['1:1']))
+  })
+
+  it('正文保存失败不删除关联，断开失败保留待删除身份供重试', async () => {
+    const keys = setup('@小明。')
+    const saveBody = vi.fn().mockRejectedValueOnce(new Error('正文失败')).mockResolvedValue(undefined)
+    const save = () => saveShotPromptReferences('shot', '720', '10', '', keys, saveBody)
+    await expect(save()).rejects.toThrow('正文失败')
+    expect(removeShotReferenceRelations).not.toHaveBeenCalled()
+    vi.mocked(removeShotReferenceRelations).mockRejectedValueOnce(new Error('断开失败'))
+    await expect(save()).rejects.toThrow('断开失败')
+    expect(keys).toEqual(new Set(['1:1']))
+    expect(canvas.nodes[0].data.refs).toContain(role)
+    await expect(save()).resolves.toBe(true)
+    expect(removeShotReferenceRelations).toHaveBeenCalledTimes(2)
+    expect(keys.size).toBe(0)
+  })
+
+  it('保存正文过程中切换到同节点 ID 的另一剧，不删除新剧关联', async () => {
+    const keys = setup('@小明。')
+    await expect(saveShotPromptReferences('shot', '720', '10', '', keys, async () => {
+      canvas.nodes[0].data.sourceProjectId = '721'
+    })).resolves.toBe(false)
+    expect(removeShotReferenceRelations).not.toHaveBeenCalled()
+    expect(canvas.nodes[0].data.refs).toContain(role)
+  })
+})
 
 describe('分镜提示词的画布资产候选', () => {
   it('包含角色、子角色、场景、子场景及无图道具，排除站位和普通节点', () => {
@@ -224,7 +319,9 @@ describe('分镜提示词的画布资产候选', () => {
     const refs = [{ id: '1', category: 1, name: '小明（外套）', baseName: '小明' }]
     const ui = render(<Composer initial="@未知小明 小明进门" refs={refs} />)
     const editor = ui.getByRole('textbox')
-    expect(editor.querySelectorAll('[data-prompt-token]')).toHaveLength(1)
+    const chips = Array.from(editor.querySelectorAll<HTMLElement>('[data-prompt-token]'))
+    expect(chips.map(chip => chip.textContent)).toEqual(['小明（外套）'])
+    expect(chips.map(chip => chip.dataset.promptToken)).toEqual(['@小明（外套）'])
     expect(readPromptDOM(editor)).toBe('@未知小明 @小明（外套）进门')
   })
 
