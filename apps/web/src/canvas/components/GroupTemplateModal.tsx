@@ -117,7 +117,9 @@ export function GroupTemplateModal({
       overlayProps={{ blur: 14, opacity: 0.45 }}
       styles={{
         content: {
-          background: 'linear-gradient(180deg, rgba(31,31,36,0.98) 0%, rgba(24,24,29,0.98) 100%)',
+          // 画布浮层统一灰底：暗色取 dark.css 的 --tc-overlay-surface（#2e2e2e 中灰）→ -inset（#242424），
+          // 与近黑画布拉开层次；亮色变量不存在，走原深色渐变兜底值（light 视觉不变）。
+          background: 'linear-gradient(180deg, var(--tc-overlay-surface, rgba(31,31,36,0.98)) 0%, var(--tc-overlay-surface-inset, rgba(24,24,29,0.98)) 100%)',
           border: '1px solid rgba(255,255,255,0.08)',
           boxShadow: '0 42px 96px rgba(0,0,0,0.42)',
           color: '#f5f5f7',

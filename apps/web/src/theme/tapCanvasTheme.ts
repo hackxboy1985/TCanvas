@@ -90,6 +90,11 @@ export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
   // 这里只引用变量并在变量缺失时回退到旧 surface 值，禁止在组件里各写一个颜色；
   // light 分支仍返回 undefined，保持 Mantine 默认白底，不受任何影响。
   const overlaySurface = `var(--tc-overlay-surface, ${tapCanvasDesignTokens.dark.surface})`
+  // 浮层描边：暗色取 dark.css 的 --tc-overlay-border（1px 浅灰）。
+  // 竞品 AI 画布浮层输入框实测：画布底 #1A1A1A、面板底 #212121、边框视觉 #4D4D4D；
+  // 本变量叠加在 #2e2e2e 面板上视觉约 #4F4F4F，亮度与竞品对齐，边界清晰但不喧宾夺主。
+  // 变量只在暗色定义，light 分支不设 border，保持 Mantine 默认。
+  const overlayBorder = `var(--tc-overlay-border, ${tapCanvasDesignTokens.dark.borderSubtle})`
 
   return createTheme({
     focusRing: 'auto',
@@ -264,7 +269,7 @@ export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
           content: isDark ? {
             // 暗色弹窗统一灰底（单一来源），不再用近黑的 surface
             backgroundColor: overlaySurface,
-            border: `1px solid ${tapCanvasDesignTokens.dark.borderSubtle}`,
+            border: `1px solid ${overlayBorder}`,
           } : undefined,
           header: isDark ? {
             // 头部与内容同色，整个弹窗是一块完整灰面，避免头部再压一条近黑色带
@@ -282,6 +287,7 @@ export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
           // 这里与 Modal 一样统一用灰底语义变量，light 分支保持默认。
           content: isDark ? {
             backgroundColor: overlaySurface,
+            border: `1px solid ${overlayBorder}`,
           } : undefined,
           header: isDark ? {
             backgroundColor: overlaySurface,

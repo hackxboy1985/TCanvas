@@ -534,7 +534,9 @@ export function useImageViewEditor(options: UseImageViewEditorOptions) {
       title={mode === 'camera' ? $('调整角度') : $('调整灯光')}
       styles={{
         content: {
-          background: options.isDarkUi ? 'rgba(10,12,18,0.96)' : 'rgba(245,247,252,0.98)',
+          // 暗色改用画布浮层统一灰底（--tc-overlay-surface = #2e2e2e 中灰），不再用近黑的
+          // rgba(10,12,18,.96)；亮色分支保持原浅色值，light 模式不变。
+          background: options.isDarkUi ? 'var(--tc-overlay-surface, #0b0f14)' : 'rgba(245,247,252,0.98)',
         },
         body: {
           paddingTop: 8,

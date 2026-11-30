@@ -78,6 +78,10 @@
   --tc-overlay-surface: var(--mantine-color-dark-6);
   --tc-overlay-surface-raised: var(--mantine-color-dark-5);
   --tc-overlay-surface-inset: var(--mantine-color-dark-7);
+  /* 浮层描边：暗色画布上 1px 浅灰线，保证「浮层边界」肉眼可辨（竞品同款做法：
+     默认浅灰描边 + hover/focus 提亮一档，不用纯白避免抢内容）。 */
+  --tc-overlay-border: rgba(226, 232, 240, 0.18);
+  --tc-overlay-border-strong: rgba(226, 232, 240, 0.32);
 }
 
 :root[data-mantine-color-scheme="dark"] .mantine-AppShell-main {

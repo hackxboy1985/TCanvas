@@ -6140,15 +6140,26 @@ body {
   pointer-events: auto;
 }
 
+/* 媒体类节点（分镜/图片/视频）选中后的底部编辑浮层：
+   与 Modal/Drawer 同一套浮层语义（灰底 + 1px 浅灰描边），避免近黑面板浮在近黑画布上边界看不清。
+   - 底色引用 --tc-overlay-surface（暗色 dark-6 中灰，light 下由下方 light 规则覆盖，视觉不变）
+   - 描边引用 --tc-overlay-border（暗色 1px 浅灰，hover/focus 提亮到 strong；竞品同款做法：
+     细描边 + 阴影表达层级，不用纯白/粗边框抢内容） */
 .tc-task-node__toolbar-frame--media {
   max-width: min(650px, calc(100vw - 48px));
   padding: 14px;
   border-radius: 28px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(12, 16, 24, 0.94);
+  border: 1px solid var(--tc-overlay-border, rgba(255, 255, 255, 0.08));
+  background: color-mix(in srgb, var(--tc-overlay-surface, #0c1018) 96%, transparent);
   box-shadow: 0 22px 48px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(20px) saturate(1.08);
   -webkit-backdrop-filter: blur(20px) saturate(1.08);
+  transition: border-color 0.15s ease;
+}
+
+/* 浮层进入编辑态（内部有焦点）时描边提亮一档，反馈「当前正在操作这块面板」。 */
+.tc-task-node__toolbar-frame--media:focus-within {
+  border-color: var(--tc-overlay-border-strong, rgba(255, 255, 255, 0.16));
 }
 
 .tc-task-node__toolbar-content {
