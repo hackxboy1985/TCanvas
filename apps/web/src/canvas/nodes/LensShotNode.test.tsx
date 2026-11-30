@@ -3,8 +3,8 @@ import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { Node } from '@xyflow/react'
-import { collectConfirmedShotPromptRefs, collectExplicitShotPromptKeys, collectShotPromptAssets, saveShotPromptReferences, ShotPromptEditor, shotPromptForModel, type LensShotRef } from './LensShotNode'
-import { removeShotReferenceRelations } from '../../api/lens'
+import { collectConfirmedShotPromptRefs, collectExplicitShotPromptKeys, collectShotPromptAssets, saveShotPromptReferences, ShotPromptEditor, shotPromptForModel, subscribeShotStatus, type LensShotRef } from './LensShotNode'
+import { listStoryboards, removeShotReferenceRelations } from '../../api/lens'
 import { readPromptDOM } from './taskNode/components/PromptReferenceEditor'
 
 const canvas = vi.hoisted(() => ({
@@ -15,12 +15,78 @@ const canvas = vi.hoisted(() => ({
 }))
 vi.mock('../store', () => ({ useRFStore: { getState: () => canvas } }))
 vi.mock('../../ui/uiStore', () => ({ useUIStore: vi.fn() }))
-vi.mock('../../api/lens', () => ({ removeShotReferenceRelations: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../../api/lens', () => ({ listStoryboards: vi.fn(), removeShotReferenceRelations: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../../api/server', () => ({}))
 vi.mock('../../config/useModelOptions', () => ({}))
 vi.mock('./taskNodeHelpers', () => ({}))
 vi.mock('./taskNode/components/VideoFramePreview', () => ({}))
 vi.mock('../components/LensReferencePicker', () => ({}))
+
+describe('分镜生成状态共享轮询', () => {
+  const list = vi.mocked(listStoryboards)
+  afterEach(() => {
+    list.mockReset()
+    vi.useRealTimers()
+  })
+
+  it('同一剧集共用查询，只通知终态分镜，最后一个终态后停表', async () => {
+    vi.useFakeTimers()
+    const first = vi.fn()
+    const second = vi.fn()
+    const offFirst = subscribeShotStatus('剧一', 1, '节点甲', '1', first)
+    const offSecond = subscribeShotStatus('剧一', 1, '节点乙', '2', second)
+    try {
+      list.mockResolvedValueOnce([{ id: '1', videoStatus: 2 }, { id: '2', videoStatus: 4 }])
+      list.mockResolvedValueOnce([{ id: '2', videoStatus: 3 }])
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(list).toHaveBeenCalledWith('剧一', 1)
+      expect(first).toHaveBeenCalledTimes(1)
+      expect(first).toHaveBeenCalledWith(2)
+      expect(second).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(second).toHaveBeenCalledTimes(1)
+      expect(second).toHaveBeenCalledWith(3)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally { offFirst(); offSecond() }
+  })
+
+  it('缺少分镜或查询失败时退避，到达上限继续重试，恢复后回到十五秒', async () => {
+    vi.useFakeTimers()
+    const done = vi.fn()
+    const off = subscribeShotStatus('剧二', 2, '节点甲', '1', done)
+    try {
+      list.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('网络暂不可用'))
+        .mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: '1', videoStatus: 1 }])
+        .mockResolvedValueOnce([{ id: '1', videoStatus: 2 }])
+      for (const [index, delay] of [15_000, 30_000, 60_000, 60_000, 15_000].entries()) {
+        await vi.advanceTimersByTimeAsync(delay - 1)
+        expect(list).toHaveBeenCalledTimes(index)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(list).toHaveBeenCalledTimes(index + 1)
+      }
+      expect(done).toHaveBeenCalledTimes(1)
+      expect(done).toHaveBeenCalledWith(2)
+    } finally { off() }
+  })
+
+  it('最后一个订阅退出后忽略在途响应', async () => {
+    vi.useFakeTimers()
+    let resolve: (shots: Awaited<ReturnType<typeof listStoryboards>>) => void = () => {}
+    list.mockImplementationOnce(() => new Promise(result => { resolve = result }))
+    const done = vi.fn()
+    const off = subscribeShotStatus('剧三', 3, '节点甲', '1', done)
+    try {
+      await vi.advanceTimersByTimeAsync(15_000)
+      off()
+      resolve([{ id: '1', videoStatus: 2 }])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(list).toHaveBeenCalledTimes(1)
+      expect(done).not.toHaveBeenCalled()
+    } finally { off() }
+  })
+})
 
 function asset(id: string, category: number, label: string, fields: Record<string, unknown> = {}): Node {
   return { id: category + ':' + id, type: 'taskNode', position: { x: 0, y: 0 }, data: {

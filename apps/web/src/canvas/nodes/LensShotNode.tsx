@@ -36,6 +36,7 @@ import { connectShotReferences, disconnectShotReference, referenceFromNode, refe
 import { useUIStore } from '../../ui/uiStore'
 import { collectOrderedUpstreamReferenceItems, pickPrimaryImageFromNode } from './taskNode/upstreamReferences'
 import { VideoFramePreview } from './taskNode/components/VideoFramePreview'
+import { GenerationOverlay } from './taskNode/components/GenerationOverlay'
 import { collectUpstreamVideoTextContext } from './taskNode/videoPromptGeneration'
 import {
   findModelOptionByIdentifier,
@@ -46,7 +47,7 @@ import {
 import type { ModelOption } from '../../config/models'
 import { resolveModelGenerationCredits } from '../../config/modelPricing'
 import { useCanvasRenderContext } from '../CanvasRenderContext'
-import { editStoryboard, clearStoryboardSpeaker, submitShotVideo, editReference, type LensAssetEnriched } from '../../api/lens'
+import { editStoryboard, clearStoryboardSpeaker, submitShotVideo, editReference, listStoryboards, type LensAssetEnriched } from '../../api/lens'
 import { runPublicTask } from '../../api/server'
 import { extractTextFromTaskResult, genTaskNodeId } from './taskNodeHelpers'
 import { getAuthToken } from '../../auth/store'
@@ -152,7 +153,87 @@ export interface LensShotNodeData extends Record<string, unknown> {
 export type LensShotNodeType = Node<LensShotNodeData, 'lensShot'>
 
 /** 状态常量（对齐 lens SceneShotCard） */
+const VIDEO_STATUS_IDLE = 0
+const VIDEO_STATUS_GENERATING = 1
 const VIDEO_STATUS_SUCCESS = 2
+const VIDEO_STATUS_ANALYZING = 4
+const SHOT_STATUS_POLL_INTERVAL_MS = 15_000
+const SHOT_STATUS_POLL_MAX_INTERVAL_MS = 60_000
+
+/** 状态点和流光覆盖层共用生成中判断。 */
+function isShotGenerating(status?: number): boolean {
+  return status === VIDEO_STATUS_GENERATING || status === VIDEO_STATUS_ANALYZING
+}
+type ShotStatusSubscriber = { storyboardId: string; onTerminal: (status: number) => void }
+type ShotStatusPoll = {
+  subscribers: Map<string, ShotStatusSubscriber>
+  timer?: number
+  inFlight: boolean
+  delay: number
+}
+
+const shotStatusPolls = new Map<string, ShotStatusPoll>()
+
+/** 同一剧集的生成中分镜共用一次状态查询，最后一个订阅退出后清理。 */
+export function subscribeShotStatus(
+  dramaId: string, episodeNum: number, nodeId: string, storyboardId: string, onTerminal: (status: number) => void,
+): () => void {
+  const key = JSON.stringify([dramaId, episodeNum])
+  const subscriberKey = JSON.stringify([nodeId, storyboardId])
+  let existing = shotStatusPolls.get(key)
+  if (!existing) {
+    existing = { subscribers: new Map(), inFlight: false, delay: SHOT_STATUS_POLL_INTERVAL_MS }
+    shotStatusPolls.set(key, existing)
+  }
+  const poll = existing
+  const subscriber = { storyboardId, onTerminal }
+  poll.subscribers.set(subscriberKey, subscriber)
+
+  const disposeIfEmpty = () => {
+    if (poll.subscribers.size) return
+    window.clearTimeout(poll.timer)
+    poll.timer = undefined
+    // 保留在途请求，避免退订后立即重订时发出第二次请求。
+    if (!poll.inFlight) shotStatusPolls.delete(key)
+  }
+
+  const check = async () => {
+    poll.timer = undefined
+    poll.inFlight = true
+    const pending = [...poll.subscribers]
+    let retry = false
+    try {
+      const shots = await listStoryboards(dramaId, episodeNum)
+      const byId = new Map(shots.map(shot => [String(shot.id), shot]))
+      for (const [subscriberId, current] of pending) {
+        if (poll.subscribers.get(subscriberId) !== current) continue
+        const shot = byId.get(current.storyboardId)
+        if (!shot) {
+          retry = true
+          continue
+        }
+        const status = shot.videoStatus ?? VIDEO_STATUS_IDLE
+        if (isShotGenerating(status)) continue
+        poll.subscribers.delete(subscriberId)
+        current.onTerminal(status)
+      }
+    } catch {
+      retry = true
+    } finally {
+      poll.inFlight = false
+      poll.delay = retry ? Math.min(poll.delay * 2, SHOT_STATUS_POLL_MAX_INTERVAL_MS) : SHOT_STATUS_POLL_INTERVAL_MS
+      if (poll.subscribers.size) poll.timer = window.setTimeout(check, poll.delay)
+      else disposeIfEmpty()
+    }
+  }
+  if (poll.timer === undefined && !poll.inFlight) poll.timer = window.setTimeout(check, poll.delay)
+  return () => {
+    if (poll.subscribers.get(subscriberKey) !== subscriber) return
+    poll.subscribers.delete(subscriberKey)
+    disposeIfEmpty()
+  }
+}
+
 const ANALYZE_STATE_PROCESSING = 1
 const ANALYZE_STATE_FAILED = 3
 const LINE_ART_STATUS_PROCESSING = 1
@@ -184,7 +265,7 @@ function StatusDot({ data }: { data: LensShotNodeData }): JSX.Element {
   const analyzeState = data.analyzeState ?? 0
   const lineArtStatus = data.lineArtStatus ?? 0
 
-  const generating = videoStatus === 1 || videoStatus === 4
+  const generating = isShotGenerating(videoStatus)
   const success = videoStatus === VIDEO_STATUS_SUCCESS
   const failed = videoStatus === 3
 
@@ -831,6 +912,11 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   // 模型：节点已存 data.model（用户手动切换）优先，其次剧配置 autoGenerateModel，最后由接口默认/首项兜底（见下方 effect）
   const [modelValue, setModelValue] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<string>('')
+  const [submitting, setSubmitting] = useState(false)
+  const submissionLock = useRef(false)
+  const submissionScope = useRef(0)
+  const unsubscribeStatus = useRef<(() => void) | null>(null)
+  const generating = isShotGenerating(data.videoStatus)
   const savingPrompt = useRef(false)
   // 编辑模式：prompt=分镜提示词（默认展示），script=分镜剧本
   const [promptMode, setPromptMode] = useState<'script' | 'prompt'>('prompt')
@@ -1257,13 +1343,57 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     }
   }, [data.refs, id])
 
+  const dramaIdForPolling = String(data.sourceProjectId ?? '')
+  const storyboardIdForPolling = String(data.entityId ?? '')
+  const episodeNumForPolling = Number(data.episodeNum ?? 1)
+  const startStatusPolling = useCallback(() => {
+    if (unsubscribeStatus.current || !dramaIdForPolling || !storyboardIdForPolling) return
+    unsubscribeStatus.current = subscribeShotStatus(dramaIdForPolling, episodeNumForPolling, id, storyboardIdForPolling, (status) => {
+      unsubscribeStatus.current = null
+      const state = useRFStore.getState()
+      const node = state.nodes.find(item => item.id === id)
+      if (!node || String(node.data.entityId) !== storyboardIdForPolling ||
+          String(node.data.sourceProjectId) !== dramaIdForPolling || Number(node.data.episodeNum ?? 1) !== episodeNumForPolling) return
+      if (node.data.videoStatus !== status) state.updateNodeData(id, { videoStatus: status })
+    })
+  }, [id, dramaIdForPolling, storyboardIdForPolling, episodeNumForPolling])
+
+  // 节点身份变化后清理订阅，并拒绝旧提交的响应。
+  useLayoutEffect(() => {
+    setSubmitting(false)
+    return () => {
+      unsubscribeStatus.current?.()
+      unsubscribeStatus.current = null
+      submissionScope.current++
+      submissionLock.current = false
+    }
+  }, [startStatusPolling])
+
+  useLayoutEffect(() => {
+    if (generating) startStatusPolling()
+    else {
+      unsubscribeStatus.current?.()
+      unsubscribeStatus.current = null
+    }
+  }, [generating, startStatusPolling])
+
   /** 提交分镜生视频任务（走 lens /api/storyboardTask/submit，与分镜板一致） */
   const handleGenerate = useCallback(async () => {
+    // 用同步锁防止 React 重渲染前的重复提交。
+    if (submissionLock.current || generating) return
+    const showValidation = (message: string) => {
+      setSaveState(message)
+      toast(message, 'warning')
+    }
     const storyboardId = String(data.entityId ?? '')
     const dramaId = String(data.sourceProjectId ?? '')
-    if (!storyboardId || !dramaId) return
+    const episodeNum = Number(data.episodeNum ?? 1)
+    if (!storyboardId || !dramaId) {
+      showValidation($('缺少分镜身份，无法生成'))
+      return
+    }
     if (savingPrompt.current) {
-      setSaveState($('分镜正在保存，请稍候'))
+      showValidation($('分镜正在保存，请稍候'))
       return
     }
     try {
@@ -1271,20 +1401,20 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
       const assets = collectConfirmedShotPromptRefs(promptDraft, state.nodes, dramaId)
       const savedKeys = new Set(refs.map(referenceKey))
       if (assets.some(asset => !savedKeys.has(referenceKey(asset)))) {
-        setSaveState($('请先保存分镜以关联提示词资产'))
+        showValidation($('请先保存分镜以关联提示词资产'))
         return
       }
     } catch (error) {
-      setSaveState(error instanceof Error ? error.message : $('引用资产无效'))
+      showValidation(error instanceof Error ? error.message : $('引用资产无效'))
       return
     }
     if (!modelValue) {
-      setSaveState($('请先选择生视频模型'))
+      showValidation($('请先选择生视频模型'))
       return
     }
     // 检查模型列表是否加载完成
     if (models.length === 0) {
-      setSaveState($('模型列表加载中，请稍后重试'))
+      showValidation($('模型列表加载中，请稍后重试'))
       return
     }
     // 时长：按秒/按时长计费模型的必填参数，缺失时后端 /api/storyboardTask/submit
@@ -1292,19 +1422,22 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     // 取节点上显式选择的时长（默认回填分镜自身时长），并夹到所选模型的 min~max 区间内。
     const duration = clampDuration(durationValue, minDuration, maxDuration)
     if (duration === null) {
-      setSaveState($('请先选择生成时长'))
+      showValidation($('请先选择生成时长'))
       return
     }
-    setSaveState($('任务提交中…'))
     // 获取所选模型的 channel（后端 StoryboardTaskController.submit 必填参数）
     const selectedModelChannel = selectedModel?.channel || ''
     if (!selectedModelChannel) {
       // 调试信息：列出所有模型的 value 和 channel，便于排查
       const modelDebug = models.map((m) => ({ value: m.value, label: m.label, channel: m.channel }))
       console.warn('[LensShotNode] channel 缺失调试:', { modelValue, models: modelDebug })
-      setSaveState($t('提交失败：模型 {{v1}} 缺少 channel 配置', { v1: modelValue }))
+      showValidation($t('提交失败：模型 {{v1}} 缺少 channel 配置', { v1: modelValue }))
       return
     }
+    const scope = submissionScope.current
+    submissionLock.current = true
+    setSubmitting(true)
+    setSaveState($('任务提交中…'))
     try {
       // 构造 refImages 对象数组（与 RuoYi-Vue3 格式一致）
       const refImagesArray = [
@@ -1346,7 +1479,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
 
       await submitShotVideo({
         dramaId,
-        episodeNum: Number(data.episodeNum ?? 1),
+        episodeNum,
         storyboardId,
         model: modelValue,
         appid: Number(modelValue) || undefined,
@@ -1357,12 +1490,25 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
         duration,
         refImages: JSON.stringify(refImagesArray),
       })
+      if (submissionScope.current !== scope) return
+      const state = useRFStore.getState()
+      if (!state.nodes.some(node => node.id === id && String(node.data.entityId) === storyboardId && String(node.data.sourceProjectId) === dramaId)) return
+      state.updateNodeData(id, { videoStatus: VIDEO_STATUS_GENERATING })
+      startStatusPolling()
       setSaveState($('已提交生视频任务'))
+      toast($('已提交生视频任务，生成中…'), 'success')
     } catch (err) {
-      const msg = err instanceof Error ? err.message : $('未知错误')
-      setSaveState($('提交失败：') + msg)
+      if (submissionScope.current !== scope) return
+      const msg = $('提交失败：') + (err instanceof Error ? err.message : $('未知错误'))
+      setSaveState(msg)
+      toast(msg, 'error')
+    } finally {
+      if (submissionScope.current === scope) {
+        submissionLock.current = false
+        setSubmitting(false)
+      }
     }
-  }, [data.entityId, data.sourceProjectId, data.episodeNum, effectivePrompt, promptDraft, modelValue, models, selectedModel, refs, upstreamExtraRefs, aspectValue, resolutionValue, durationValue, minDuration, maxDuration])
+  }, [id, data.entityId, data.sourceProjectId, data.episodeNum, generating, startStatusPolling, effectivePrompt, promptDraft, modelValue, models, selectedModel, refs, upstreamExtraRefs, aspectValue, resolutionValue, durationValue, minDuration, maxDuration])
 
   /**
    * 剪辑：复用画布视频节点的 WebCut 剪辑入口。
@@ -1473,7 +1619,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   const selectedAccentColor = isDark ? '#4C8DFF' : '#2563eb'
 
   const shell = {
-    background: isDark ? 'rgba(15,20,28,0.96)' : 'rgba(255,255,255,0.98)',
+    background: isDark ? 'var(--canvas-surface-node)' : 'rgba(255,255,255,0.98)',
     border: selected
       ? `${selectedBorderWidth}px solid ${selectedAccentColor}`
       : isDark ? '1px solid rgba(255,255,255,0.06)' : '1px solid rgba(15,23,42,0.08)',
@@ -1495,6 +1641,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
 
   return (
     <div className="tc-task-node lens-shot-node" style={shell}>
+      <GenerationOverlay visible={generating || submitting} status="running" />
       <Handle className="lens-shot-handle" type="target" position={Position.Left} />
       <Handle className="lens-shot-handle" type="source" position={Position.Right} />
 
@@ -1589,7 +1736,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
                 height: '100%',
                 minHeight: 0,
                 borderRadius: 10,
-                background: isDark ? 'rgba(15,20,28,0.96)' : 'rgba(255,255,255,0.98)',
+                background: isDark ? 'var(--canvas-surface-node)' : 'rgba(255,255,255,0.98)',
                 padding: 8,
                 display: 'flex',
                 flexDirection: 'column',
@@ -2107,7 +2254,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
                     aria-label={$("分辨率")}
                   />
                   <Text size="xs" fw={600} style={{ whiteSpace: 'nowrap', padding: '3px 9px', borderRadius: 999, background: 'rgba(127,127,127,0.12)' }}>{consumePoints === null ? $('积分未配置') : String(consumePoints) + $(' 积分')}</Text>
-                  <Button size="xs" variant="filled" onClick={() => void handleGenerate()}>{$('生成')}</Button>
+                  <Button size="xs" variant="filled" loading={submitting} disabled={submitting || generating} onClick={() => void handleGenerate()}>{$('生成')}</Button>
                 </Group>
               </div>
               {saveState && <Text size="xs" c="dimmed" mt={8} style={{ textAlign: 'right' }}>{saveState}</Text>}
