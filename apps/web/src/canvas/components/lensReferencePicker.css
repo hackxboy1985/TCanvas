@@ -134,3 +134,19 @@
   .lens-reference-picker__label { padding: 6px 6px 0; }
   .lens-reference-picker__hover { visibility: visible; }
 }
+
+/* ===== 暗色：资产库弹窗内层灰阶（外壳已经是统一灰底） =====
+   弹窗外壳统一成 --tc-overlay-surface（#2e2e2e 中灰）后，内层必须换一套灰阶，否则会「重新变黑」：
+   分组容器原来用 --mantine-color-default-hover（暗色 #131a22），缩略图原来用
+   --mantine-color-body（暗色 #05070b），在灰壳上就是两块近黑，反而比原来更糊。
+   这里按「外壳中灰 → 分组抬升一档 → 缩略图下沉一档」给出三级层次：
+     分组   = --tc-overlay-surface-raised（dark-5 #3b3b3b，比外壳亮一档，卡片像浮在灰壳上）
+     缩略图 = --tc-overlay-surface-inset（dark-7 #242424，比外壳深一档，给 contain 图片一个深色衬底，
+              同时不会与画布 #05070b 同色到看不见边界）
+   亮色下不定义这两个变量，回退到原来的 default-hover / body，light 模式视觉完全不变。 */
+:root[data-mantine-color-scheme="dark"] .lens-reference-picker__group {
+  background: var(--tc-overlay-surface-raised, var(--mantine-color-default-hover));
+}
+:root[data-mantine-color-scheme="dark"] .lens-reference-picker__thumb {
+  background: var(--tc-overlay-surface-inset, var(--mantine-color-body));
+}

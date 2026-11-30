@@ -1,6 +1,8 @@
 /* 画布内确认弹窗：替代 window.confirm，样式与画布暗色 Mantine 主题一致 */
 .canvas-confirm .mantine-Modal-content {
-  background: var(--mantine-color-body);
+  /* 画布浮层统一灰底：--tc-overlay-surface 只在暗色下定义（= Mantine dark-6 中灰），
+     亮色下回退到 --mantine-color-body（原来就是它），因此 light 模式视觉不变。 */
+  background: var(--tc-overlay-surface, var(--mantine-color-body));
   border: 1px solid var(--mantine-color-default-border);
   border-radius: 12px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);

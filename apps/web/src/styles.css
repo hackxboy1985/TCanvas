@@ -5467,8 +5467,10 @@ body {
   flex: 0 0 auto;
 }
 
-.tc-storyboard-editor__switcher-modal .mantine-Modal-content {
-  background: var(--tc-color-surface, #0b0f14);
+/* 分镜切换弹窗：暗色改用画布浮层统一灰底（--tc-overlay-surface = Mantine dark-6 中灰 #2e2e2e），
+   与近黑画布拉开层次；亮色背景由下方 [data-mantine-color-scheme="light"] 规则单独给出，light 不变。 */
+:root[data-mantine-color-scheme="dark"] .tc-storyboard-editor__switcher-modal .mantine-Modal-content {
+  background: var(--tc-overlay-surface, var(--tc-color-surface, #0b0f14));
 }
 
 .tc-storyboard-editor__switcher-modal .mantine-Modal-header {
@@ -9345,6 +9347,14 @@ body {
   background:
     radial-gradient(circle at 0% 0%, rgba(59, 130, 246, 0.16), transparent 45%),
     linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(2, 6, 23, 0.95));
+}
+
+/* 新增预设能力弹窗（暗色）：底层必须是画布浮层统一灰，不能再用深蓝黑渐变（和画布糊在一起）。
+   保留极弱蓝光径向，只作为装饰层，底色取 --tc-overlay-surface（#2e2e2e 中灰）。 */
+:root[data-mantine-color-scheme="dark"] .task-node-preset-modal .mantine-Modal-content {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(59, 130, 246, 0.12), transparent 45%),
+    var(--tc-overlay-surface, var(--tc-color-surface, #0b0f14));
 }
 
 .task-node-preset-modal__save {

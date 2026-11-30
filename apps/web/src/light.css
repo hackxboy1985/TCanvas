@@ -9,13 +9,16 @@
   --mantine-color-gray-7: #475569;
   --mantine-color-anchor: #2563eb;
 
-  --canvas-node-bg: #ffffff;
+  --canvas-surface-node: #ffffff;
+  --canvas-surface-elevated: #ffffff;
+  --canvas-surface-border: rgba(15, 23, 42, 0.10);
+  --canvas-node-bg: var(--canvas-surface-node);
   --canvas-node-border: rgba(15, 23, 42, 0.08);
   --canvas-node-border-selected: rgba(59, 130, 246, 0.45);
   --canvas-node-shadow: 0 16px 30px rgba(15, 23, 42, 0.12);
   --canvas-node-text: #0f172a;
   --canvas-node-subtext: #64748b;
-  --canvas-node-header-bg: rgba(248, 250, 255, 0.95);
+  --canvas-node-header-bg: var(--canvas-surface-elevated);
   --canvas-node-header-border: rgba(15, 23, 42, 0.06);
   --canvas-node-chip-bg: rgba(15, 23, 42, 0.05);
   --canvas-node-chip-text: #475569;

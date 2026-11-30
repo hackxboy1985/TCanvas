@@ -8,13 +8,17 @@
   --mantine-color-gray-7: #4f5d72;
   --mantine-color-anchor: #9fdcff;
 
-  --canvas-node-bg: rgba(10, 14, 20, 0.98);
+  /* 节点/弹窗统一底色：与台本（剧本）节点默认底色一致（Mantine dark-6 = #2e2e2e） */
+  --canvas-surface-node: var(--mantine-color-dark-6);
+  --canvas-surface-elevated: var(--mantine-color-dark-6);
+  --canvas-surface-border: rgba(226, 232, 240, 0.12);
+  --canvas-node-bg: var(--canvas-surface-node);
   --canvas-node-border: rgba(226, 232, 240, 0.08);
   --canvas-node-border-selected: rgba(125, 211, 252, 0.5);
   --canvas-node-shadow: 0 18px 40px rgba(0, 0, 0, 0.46);
   --canvas-node-text: #edf3ff;
   --canvas-node-subtext: #aab7ca;
-  --canvas-node-header-bg: rgba(6, 9, 15, 0.96);
+  --canvas-node-header-bg: var(--canvas-surface-elevated);
   --canvas-node-header-border: rgba(226, 232, 240, 0.08);
   --canvas-node-chip-bg: rgba(255, 255, 255, 0.04);
   --canvas-node-chip-text: #d8e6ff;
@@ -59,6 +63,21 @@
   --tc-run-error-icon: #fca5a5;
   --tc-run-info-bg: rgba(15, 23, 42, 0.34);
   --tc-run-info-border: rgba(96, 165, 250, 0.24);
+
+  /* ===== 画布浮层（Modal / Drawer）统一底色：单一来源 =====
+     问题：画布背景是近黑（#04060a~#05070b），而弹窗底色此前取 surface=#0b0f14，两者几乎同色，
+     弹窗浮在画布上看不出层次。目标：所有「有尺寸、浮在画布上」的弹窗/抽屉统一成
+     画布「剧本」文本节点的默认底色 var(--mantine-color-dark-6)
+     （TaskNode.tsx 文本节点默认背景，Mantine 7.17 默认色板实测 #2e2e2e 中灰），
+     与近黑画布形成明确区分。light 模式不定义这些变量，因此完全不受影响。
+     三级取值理由（灰底上仍要能看出层级，避免「灰底上一块近黑」）：
+       外壳  --tc-overlay-surface        = dark-6 #2e2e2e：弹窗本体，中灰
+       抬升  --tc-overlay-surface-raised = dark-5 #3b3b3b：比外壳亮一档，用于弹窗内分组/卡片等抬起容器
+       内嵌  --tc-overlay-surface-inset  = dark-7 #242424：比外壳深一档，用于缩略图/输入框/内嵌面板等下沉区域
+     禁止再在单个弹窗里另写近黑色值（#0b0f14 / #10161d / #131a22 / #05070b）。 */
+  --tc-overlay-surface: var(--mantine-color-dark-6);
+  --tc-overlay-surface-raised: var(--mantine-color-dark-5);
+  --tc-overlay-surface-inset: var(--mantine-color-dark-7);
 }
 
 :root[data-mantine-color-scheme="dark"] .mantine-AppShell-main {
@@ -76,6 +95,23 @@
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.34);
+}
+
+/* 弹窗 / 抽屉内部：把 Mantine 的「页面底色」语义重设为一档内嵌灰（dark-7）。
+   原因：弹窗内大量面板、缩略图、Paper 默认底色直接引用 --mantine-color-body，
+   而暗色下它是最深的 #05070b，落到灰色弹窗壳上会变成一块块近黑块，重新「糊」在灰底里。
+   该重设只作用于弹窗/抽屉内容内部，画布本身与 light 模式都不受影响。 */
+:root[data-mantine-color-scheme="dark"] .mantine-Modal-content,
+:root[data-mantine-color-scheme="dark"] .mantine-Drawer-content {
+  --mantine-color-body: var(--tc-overlay-surface-inset);
+}
+
+/* 弹窗内输入框：Mantine 暗色默认底色就是 dark-6（与弹窗外壳同灰），边框又是浅灰，
+   两者会糊在一起。统一下沉到内嵌灰（dark-7），保留默认边框（dark-4），
+   形成「外壳灰 #2e2e2e → 输入框深灰 #242424 → 边框 #424242」三级可辨。 */
+:root[data-mantine-color-scheme="dark"] .mantine-Modal-content .mantine-Input-wrapper,
+:root[data-mantine-color-scheme="dark"] .mantine-Drawer-content .mantine-Input-wrapper {
+  --input-bg: var(--tc-overlay-surface-inset);
 }
 
 button {

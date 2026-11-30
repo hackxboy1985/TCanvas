@@ -84,6 +84,13 @@ const monospaceFontFamily = [
 export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
   const isDark = colorScheme === 'dark'
 
+  // 画布浮层（Modal / Drawer）统一底色来源：暗色下引用 dark.css 定义的语义变量
+  // --tc-overlay-surface（= var(--mantine-color-dark-6)，Mantine 7.17 默认色板实测 #2e2e2e 中灰，
+  // 与画布「剧本」文本节点默认底色一致），让所有弹窗和近黑画布形成明确层次。
+  // 这里只引用变量并在变量缺失时回退到旧 surface 值，禁止在组件里各写一个颜色；
+  // light 分支仍返回 undefined，保持 Mantine 默认白底，不受任何影响。
+  const overlaySurface = `var(--tc-overlay-surface, ${tapCanvasDesignTokens.dark.surface})`
+
   return createTheme({
     focusRing: 'auto',
     cursorType: 'pointer',
@@ -255,11 +262,13 @@ export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
         },
         styles: {
           content: isDark ? {
-            backgroundColor: tapCanvasDesignTokens.dark.surface,
+            // 暗色弹窗统一灰底（单一来源），不再用近黑的 surface
+            backgroundColor: overlaySurface,
             border: `1px solid ${tapCanvasDesignTokens.dark.borderSubtle}`,
           } : undefined,
           header: isDark ? {
-            backgroundColor: tapCanvasDesignTokens.dark.surface,
+            // 头部与内容同色，整个弹窗是一块完整灰面，避免头部再压一条近黑色带
+            backgroundColor: overlaySurface,
           } : undefined
         }
       },
@@ -267,6 +276,16 @@ export function buildTapCanvasTheme(colorScheme: MantineColorScheme) {
         defaultProps: {
           radius: 'sm',
           shadow: 'lg'
+        },
+        styles: {
+          // 抽屉此前没配 styles，走 Mantine 默认 var(--mantine-color-body)=#05070b（与画布同黑），
+          // 这里与 Modal 一样统一用灰底语义变量，light 分支保持默认。
+          content: isDark ? {
+            backgroundColor: overlaySurface,
+          } : undefined,
+          header: isDark ? {
+            backgroundColor: overlaySurface,
+          } : undefined
         }
       },
       Menu: {
