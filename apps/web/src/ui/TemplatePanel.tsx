@@ -526,6 +526,10 @@ export default function TemplatePanel({ className }: { className?: string }): JS
         padding={0}
         radius={24}
         overlayProps={{ backgroundOpacity: 0.62, blur: 2 }}
+        /* 全屏工作台壳弹窗：content 必须透明，背景由内部 .template-space 自绘。
+           主题的 Modal content 灰底会以 Mantine 内联样式落到同一元素（内联优先），
+           只靠 CSS 无法覆盖，必须在这里显式传 transparent。 */
+        styles={{ content: { background: 'transparent', boxShadow: 'none', border: 'none' } }}
       >
         <div className="template-space">
           <aside className={selectedCard ? 'template-space-sidebar template-detail-sidebar' : 'template-space-sidebar'}>

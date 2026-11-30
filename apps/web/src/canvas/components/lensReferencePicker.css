@@ -150,3 +150,9 @@
 :root[data-mantine-color-scheme="dark"] .lens-reference-picker__thumb {
   background: var(--tc-overlay-surface-inset, var(--mantine-color-body));
 }
+/* 「添加」入口缩略图必须是透明的：它只是虚线框内的居中图标，
+   不能被上面的通用 .thumb 规则填成 #242424（否则入口卡变成「框套框 + 深色块」）。
+   选择器多带一个 .lens-reference-picker__thumb--add 类，特异性高于通用规则。 */
+:root[data-mantine-color-scheme="dark"] .lens-reference-picker__thumb.lens-reference-picker__thumb--add {
+  background: transparent;
+}
