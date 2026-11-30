@@ -4557,16 +4557,22 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
      */
     // 剧配置对应的默认模型：视频节点用 autoGenerateModel、
     // 图片编辑节点用 autoImage2ImageModel（图生图）、文生图节点用 autoImageModel
+    // 用户在节点下拉里显式选过模型时，剧配置只作为首次默认值，不能再覆盖用户选择，
+    // 否则每次选择都会被这个同步逻辑弹回配置值（表现为「选了没用」）。
+    // 从 store 读最新节点数据：点击下拉后同一提交里 data 属性可能还是旧的，
+    // 用旧 data 判断会把刚写入的用户选择当成「未选择」，从而被剧配置弹回（首次点击无效、点第二次才生效）。
+    const liveModelData = (useRFStore.getState().nodes.find((node) => node.id === id)?.data ?? data) as Record<string, unknown>
+    const imageModelPickedByUser = liveModelData?.imageModelUserSelected === true
     let configModelValue = ''
     if (isVideoNode) {
       configModelValue = lensProjectConfig?.autoGenerateModel
         ? String(lensProjectConfig.autoGenerateModel).trim()
         : ''
-    } else if (kind === 'imageEdit') {
+    } else if (kind === 'imageEdit' && !imageModelPickedByUser) {
       configModelValue = lensProjectConfig?.autoImage2ImageModel
         ? String(lensProjectConfig.autoImage2ImageModel).trim()
         : ''
-    } else if (coreKind === 'image') {
+    } else if (coreKind === 'image' && !imageModelPickedByUser) {
       configModelValue = lensProjectConfig?.autoImageModel
         ? String(lensProjectConfig.autoImageModel).trim()
         : ''
@@ -4720,8 +4726,12 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
       patch.imageSize = nextImageSize
     }
 
-    // 分辨率优先级：剧配置 imageResolution > 节点已存值 > 模型允许的首项
-    const configImageResolution = typeof lensProjectConfig?.imageResolution === 'string'
+    // 分辨率优先级：用户显式选择 > 剧配置 imageResolution > 节点已存值 > 模型允许的首项
+    // 用户手动选过分辨率后必须以节点为准，否则会被剧配置默认值弹回（表现为「选了没用」）。
+    // 同模型：从 store 读最新标记，避免首次选择被旧 data 判成未选择后弹回剧配置值。
+    const liveResolutionData = (useRFStore.getState().nodes.find((node) => node.id === id)?.data ?? data) as Record<string, unknown>
+    const imageResolutionPickedByUser = liveResolutionData?.imageResolutionUserSelected === true
+    const configImageResolution = !imageResolutionPickedByUser && typeof lensProjectConfig?.imageResolution === 'string'
       ? lensProjectConfig.imageResolution.trim()
       : ''
     const nextImageResolution = pickImageResolutionValue(imageModelConfig, configImageResolution || imageResolution)
