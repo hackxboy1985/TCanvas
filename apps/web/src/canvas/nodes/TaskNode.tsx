@@ -5854,8 +5854,13 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     openCanvasReferencePicker({
       targetNodeId: id,
       blockedSourceNodeIds: upstreamReferenceItems.map((item) => item.sourceNodeId),
+      // 选择模式里点已关联的节点 = 删除该条上游参考连线
+      onRemove: (sourceNodeId) => {
+        const edge = useRFStore.getState().edges.find((item) => item.source === sourceNodeId && item.target === id)
+        if (edge) deleteEdge(edge.id)
+      },
     })
-  }, [canvasReferencePickerActive, closeCanvasReferencePicker, id, openCanvasReferencePicker, upstreamReferenceItems])
+  }, [canvasReferencePickerActive, closeCanvasReferencePicker, deleteEdge, id, openCanvasReferencePicker, upstreamReferenceItems])
   const handleRemoveUpstreamReference = React.useCallback((edgeId: string) => {
     deleteEdge(edgeId)
   }, [deleteEdge])

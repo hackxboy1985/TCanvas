@@ -230,6 +230,8 @@ export type CanvasReferencePickerState = {
   blockedSourceNodeIds: string[]
   /** 由分镜节点完成业务关联后再连线，失败保留选择状态。 */
   onSelect?: (sourceNodeId: string) => Promise<void>
+  /** 点击已关联的节点时取消该参考（不关闭选择模式，方便连续调整）。 */
+  onRemove?: (sourceNodeId: string) => Promise<void> | void
 }
 
 export type NanoComicStoryboardRunState = {
@@ -306,8 +308,10 @@ type UIState = {
   requestAssetPanelStoryboardRun: (request: Omit<AssetPanelStoryboardRunRequest, 'requestKey'>) => void
   clearAssetPanelStoryboardRunRequest: () => void
   canvasReferencePicker: CanvasReferencePickerState | null
-  openCanvasReferencePicker: (payload: { targetNodeId: string; blockedSourceNodeIds?: string[]; onSelect?: (sourceNodeId: string) => Promise<void> }) => void
+  openCanvasReferencePicker: (payload: { targetNodeId: string; blockedSourceNodeIds?: string[]; onSelect?: (sourceNodeId: string) => Promise<void>; onRemove?: (sourceNodeId: string) => Promise<void> | void }) => void
   closeCanvasReferencePicker: () => void
+  /** 取消某个已关联参考后同步选择器状态。 */
+  markCanvasReferencePickerSourceRemoved: (sourceNodeId: string) => void
   nanoComicStoryboardRunState: NanoComicStoryboardRunState | null
   setNanoComicStoryboardRunState: (state: NanoComicStoryboardRunState | null) => void
   panelAnchorY: number | null
@@ -521,10 +525,19 @@ export const useUIStore = create<UIState>((set, get) => ({
         targetNodeId,
         blockedSourceNodeIds,
         onSelect: payload.onSelect,
+        onRemove: payload.onRemove,
       },
     })
   },
   closeCanvasReferencePicker: () => set({ canvasReferencePicker: null }),
+  /** 取消某个已关联参考后，把它从「已选集合」移出，节点立即恢复为可添加状态。 */
+  markCanvasReferencePickerSourceRemoved: (sourceNodeId) => set((state) => {
+    const picker = state.canvasReferencePicker
+    if (!picker) return state
+    const remaining = picker.blockedSourceNodeIds.filter((item) => item !== sourceNodeId)
+    if (remaining.length === picker.blockedSourceNodeIds.length) return state
+    return { canvasReferencePicker: { ...picker, blockedSourceNodeIds: remaining } }
+  }),
   nanoComicStoryboardRunState: null,
   setNanoComicStoryboardRunState: (state) => set({ nanoComicStoryboardRunState: state }),
   panelAnchorY: null,

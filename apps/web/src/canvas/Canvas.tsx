@@ -409,6 +409,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const setRestoreViewport = useUIStore(s => s.setRestoreViewport)
   const canvasReferencePicker = useUIStore((s) => s.canvasReferencePicker)
   const closeCanvasReferencePicker = useUIStore((s) => s.closeCanvasReferencePicker)
+  const markCanvasReferencePickerSourceRemoved = useUIStore((s) => s.markCanvasReferencePickerSourceRemoved)
   const deleteNode = useRFStore(s => s.deleteNode)
   const deleteEdge = useRFStore(s => s.deleteEdge)
   const duplicateNode = useRFStore(s => s.duplicateNode)
@@ -2155,15 +2156,25 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     if (referencePickerTargetId) {
       if (node.id === referencePickerTargetId) return
       if (!isCanvasReferencePickerCandidateNode(node as FlowNode, referencePickerTargetId)) return
-      if (referencePickerBlockedSourceIds.has(node.id)) return
+      if (referencePickerBlockedSourceIds.has(node.id)) {
+        // 已关联的资产：点击取消选择，保持选择模式，方便继续调整参考。
+        const remove = canvasReferencePicker?.onRemove
+        if (!remove) return
+        void Promise.resolve(remove(String(node.id))).then(() => {
+          markCanvasReferencePickerSourceRemoved(String(node.id))
+        }).catch((error: unknown) => {
+          toast(error instanceof Error ? error.message : $('取消参考失败'), 'error')
+        })
+        return
+      }
+      // 对齐竞品：选中资产后继续保持选择模式，只有显式点「返回节点」或关闭才退出。
       if (canvasReferencePicker?.onSelect) {
-        void canvasReferencePicker.onSelect(String(node.id)).then(closeCanvasReferencePicker).catch((error: unknown) => {
+        void canvasReferencePicker.onSelect(String(node.id)).catch((error: unknown) => {
           toast(error instanceof Error ? error.message : $('添加参考失败'), 'error')
         })
         return
       }
-      const connected = quickConnectNodes(String(node.id), referencePickerTargetId, { showInvalidToast: false })
-      if (connected) closeCanvasReferencePicker()
+      quickConnectNodes(String(node.id), referencePickerTargetId, { showInvalidToast: false })
       return
     }
     // “点击节点两步连线”容易误触（尤其在刚创建新节点后点击查看参数时）。
@@ -2195,7 +2206,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       : null
     setTapConnectSource({ nodeId: node.id })
     setConnectingType(derivedType)
-  }, [canvasReferencePicker, closeCanvasReferencePicker, quickConnectNodes, referencePickerBlockedSourceIds, referencePickerTargetId, tapConnectSource])
+  }, [canvasReferencePicker, closeCanvasReferencePicker, markCanvasReferencePickerSourceRemoved, quickConnectNodes, referencePickerBlockedSourceIds, referencePickerTargetId, tapConnectSource])
 
   const onNodeDoubleClick = useCallback((_evt: React.MouseEvent, node: FlowNode) => {
     if (!node?.id) return
@@ -3032,8 +3043,10 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     const isReferencePickerBlocked = isReferencePickerCandidate && referencePickerBlockedSourceIds.has(node.id)
     const dragHandle = node.type === 'groupNode' ? '.tc-group-node__shell' : node.dragHandle
     const visible = isNodeVisibleByFilter(node, nodeVisibility)
+    // 参考选择模式必须进入样式分支：否则节点仍可被选中，点一下就会弹出编辑框，抢掉「点击即加参考」的交互。
     const needsDisplayStyling =
-      focusedNodeId !== null || hasVisibilityFilter || viewOnly || isReferencePickerBlocked
+      focusedNodeId !== null || hasVisibilityFilter || viewOnly || isReferencePickerBlocked ||
+      Boolean(referencePickerTargetId)
     if (!needsDisplayStyling) {
       if (node.type === 'groupNode' && node.dragHandle !== dragHandle) {
         return {
@@ -3048,14 +3061,24 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       return {
         ...node,
         dragHandle,
+        // 参考选择模式：候选节点悬停提示「选择 xxx」，已关联节点提示「取消选择」，
+        // 点击都交给 onNodeClick 处理，不进入节点选中/编辑态。
+        ...(isReferencePickerCandidate
+          ? {
+              className: [node.className, isReferencePickerBlocked ? 'tc-canvas__node--reference-pick-remove' : 'tc-canvas__node--reference-pick'].filter(Boolean).join(' '),
+              ariaLabel: isReferencePickerBlocked
+                ? $('取消选择')
+                : (node.data?.label ? $t('选择 {{v1}}', { v1: String(node.data.label) }) : $('选择该资产')),
+            }
+          : null),
         draggable: node.type === 'ioNode' ? node.draggable : (!viewOnly && !referencePickerTargetId),
         selectable: !viewOnly && !referencePickerTargetId,
         focusable: !viewOnly && !referencePickerTargetId,
         connectable: !viewOnly && !referencePickerTargetId,
         style: {
           ...(node.style || {}),
-          opacity: isReferencePickerBlocked ? 0.3 : 1,
-          filter: isReferencePickerBlocked ? 'grayscale(1) saturate(0.2)' : 'none',
+          opacity: isReferencePickerBlocked ? 0.96 : 1,
+          filter: 'none',
           transition: 'opacity 160ms ease, filter 160ms ease',
         },
       }
@@ -3732,9 +3755,18 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         return slot ? createPortal(breadcrumb, slot) : breadcrumb
       })()}
       {!viewOnly && referencePickerTargetId && (
-        <PanelCard
+        /*
+         * 不能用 PanelCard：它带 .tc-panel-card 类，嵌套场景会被
+         * 「background: var(--tc-color-surface-inline) !important」强制成暗色，
+         * 导致内联底色失效（只改到文字颜色 → 深底深字看不见）。
+         * 这里用普通 div，样式全部内联，行为确定。
+         */
+        <div
           className="tc-canvas__reference-picker-bar"
-          padding="compact"
+          /*
+           * 关键样式直接内联：此前用 class + !important 与主题/面板样式互相覆盖，
+           * 出现过「文字变色但背景没生效」导致整条几乎看不见。内联优先级最高，保证始终可辨。
+           */
           style={{
             position: 'absolute',
             left: '50%',
@@ -3742,23 +3774,71 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
             transform: 'translateX(-50%)',
             zIndex: 340,
             pointerEvents: 'auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 10px 8px 8px',
+            borderRadius: 12,
+            /* A 浅黄浮条：与画布 #05070b 对比 15.5，最醒目；深棕字对比 12+ */
+            background: '#f7e7a8',
+            border: '1px solid rgba(120, 90, 10, 0.35)',
+            boxShadow: '0 18px 44px rgba(0, 0, 0, 0.55)',
+            color: '#2a2205',
           }}
         >
-          <Group className="tc-canvas__reference-picker-bar-group" gap={8} wrap="nowrap">
-            <Text className="tc-canvas__reference-picker-bar-title" size="sm" fw={700}>
-              { $('从画布选择参考') }</Text>
-            <Text className="tc-canvas__reference-picker-bar-meta" size="xs" c="dimmed">
-              { $('点击未连接到当前节点的图片后直接连线') }</Text>
-            <Divider className="tc-canvas__reference-picker-bar-divider" orientation="vertical" style={{ height: 16 }} />
+          <Group className="tc-canvas__reference-picker-bar-group" gap={8} wrap="nowrap" style={{ color: '#2a2205' }}>
+            <span
+              className="tc-canvas__reference-picker-bar-icon"
+              aria-hidden="true"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                background: 'rgba(42, 34, 5, 0.14)',
+                color: '#2a2205',
+                fontSize: 14,
+                fontWeight: 700,
+                lineHeight: 1,
+              }}
+            >＋</span>
+            <Text className="tc-canvas__reference-picker-bar-title" size="sm" fw={700} style={{ color: '#2a2205' }}>
+              { $('从画布或资产管理选择参考') }</Text>
+            <Divider className="tc-canvas__reference-picker-bar-divider" orientation="vertical" style={{ height: 18, borderColor: 'rgba(42, 34, 5, 0.22)' }} />
+            {/* 对齐竞品：选择过程中可随时点「返回节点」结束选择，点击资产本身不会退出 */}
             <Button
-              className="tc-canvas__reference-picker-bar-exit"
+              className="tc-canvas__reference-picker-bar-back"
               size="xs"
-              variant="subtle"
+              variant="filled"
               onClick={() => closeCanvasReferencePicker()}
+              style={{ background: 'rgba(42, 34, 5, 0.12)', color: '#2a2205', border: '1px solid rgba(42, 34, 5, 0.28)' }}
             >
-              { $('退出') }</Button>
+              { $('返回节点') }</Button>
+            <button
+              type="button"
+              className="tc-canvas__reference-picker-bar-close"
+              aria-label={$('退出选择模式')}
+              onClick={() => closeCanvasReferencePicker()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 26,
+                height: 26,
+                padding: 0,
+                border: 'none',
+                borderRadius: 8,
+                background: 'transparent',
+                color: '#2a2205',
+                fontSize: 18,
+                lineHeight: 1,
+                cursor: 'pointer',
+              }}
+            >×</button>
           </Group>
-        </PanelCard>
+        </div>
       )}
       {(guides?.vx !== undefined || guides?.hy !== undefined) && (
         <CanvasViewportOverlays

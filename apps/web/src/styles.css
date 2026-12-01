@@ -175,6 +175,9 @@ body,
 #root {
   width: 100%;
   height: 100%;
+  /* 画布是整屏应用：文档层禁止滚动，避免任何子元素撑高后
+     整个页面被拖动、顶部工具条跟着滚出视野。弹窗/下拉有各自的滚动容器，不受影响。 */
+  overflow: hidden;
 }
 
 html,
@@ -6530,29 +6533,131 @@ body {
   color: rgba(240, 249, 255, 0.98);
 }
 
-.tc-canvas__reference-picker-bar {
-  background: rgba(28, 169, 232, 0.94);
-  border-color: rgba(125, 211, 252, 0.42) !important;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+/*
+ * 参考选择提示条：用主题灰面 + 品牌蓝描边和柔光区分于画布，
+ * 不用竞品那种整块亮蓝，避免与画布蓝色系混淆、也更耐看。
+ */
+/*
+ * 提示条本体样式内联在 Canvas.tsx（避免与面板/主题样式互相覆盖）。
+ * 这里只保留图标块的兜底样式，不再声明 background/color，防止再次出现「文字生效、背景被覆盖」。
+ */
+.tc-canvas__reference-picker-bar-icon {
+  flex: 0 0 auto;
 }
 
 .tc-canvas__reference-picker-bar-group {
-  color: #f8fbff;
+  color: #0f172a;
 }
 
-.tc-canvas__reference-picker-bar-title,
+:root[data-mantine-color-scheme="light"] .tc-canvas__reference-picker-bar-group {
+  color: #0f172a;
+}
+
+.tc-canvas__reference-picker-bar-title {
+  margin: 0;
+  color: #0f172a !important;
+  letter-spacing: 0.01em;
+}
+
 .tc-canvas__reference-picker-bar-meta {
   margin: 0;
-  color: inherit !important;
+  color: #475569 !important;
+}
+
+:root[data-mantine-color-scheme="light"] .tc-canvas__reference-picker-bar-title {
+  color: #0f172a !important;
+}
+
+:root[data-mantine-color-scheme="light"] .tc-canvas__reference-picker-bar-meta {
+  color: #475569 !important;
 }
 
 .tc-canvas__reference-picker-bar-divider {
-  border-color: rgba(240, 249, 255, 0.28) !important;
+  border-color: rgba(15, 23, 42, 0.16) !important;
 }
 
 .tc-canvas__reference-picker-bar-exit {
-  color: #f8fbff;
+  color: #0f172a !important;
+  background: rgba(15, 23, 42, 0.06) !important;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  border-radius: 8px;
+  padding-inline: 10px;
+}
+
+.tc-canvas__reference-picker-bar-exit:hover {
+  background: rgba(15, 23, 42, 0.12) !important;
+}
+
+:root[data-mantine-color-scheme="light"] .tc-canvas__reference-picker-bar-exit {
+  color: #0f172a !important;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+:root[data-mantine-color-scheme="light"] .tc-canvas__reference-picker-bar-exit:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+}
+
+/*
+ * 参考选择模式下的候选节点：可点击、有明确 hover 反馈，
+ * 悬停时用 aria-label 作为「选择 xxx」提示，避免额外挂 tooltip 组件。
+ */
+.tc-canvas__node--reference-pick {
+  cursor: pointer;
+}
+
+.tc-canvas__node--reference-pick:hover {
+  outline: 2px solid var(--canvas-node-border-selected, rgba(125, 211, 252, 0.5));
+  outline-offset: 3px;
+  border-radius: 14px;
+}
+
+.tc-canvas__node--reference-pick-remove {
+  cursor: pointer;
+}
+
+/* 已关联资产：悬停用警示色描边，表达「再点一次会取消」 */
+.tc-canvas__node--reference-pick-remove:hover {
+  outline: 2px solid rgba(248, 113, 113, 0.75);
+  outline-offset: 3px;
+  border-radius: 14px;
+}
+
+/*
+ * 选择模式悬停提示：对齐竞品——直接覆盖在节点中心、字号明显放大、深色实心胶囊，
+ * 保证在任意缩放下都能一眼看到「选择 xxx / 取消选择」。
+ */
+.tc-canvas__node--reference-pick[aria-label]:hover::after,
+.tc-canvas__node--reference-pick-remove[aria-label]:hover::after {
+  content: attr(aria-label);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  /* 反补要设上限：只补偿到 22px，避免缩小画布时字号被无限放大、撑出节点后被裁剪 */
+  max-width: min(88%, 320px);
+  padding: clamp(8px, calc(10px * var(--tc-inv-zoom, 1)), 14px) clamp(12px, calc(16px * var(--tc-inv-zoom, 1)), 22px);
+  border-radius: 10px;
+  background: rgba(8, 11, 16, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-size: clamp(14px, calc(15px * var(--tc-inv-zoom, 1)), 22px);
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  text-align: center;
+  /* 名称过长时换行，不能省略成“取…” */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  pointer-events: none;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+}
+
+/* 取消选择用暖红色描边，和「选择」区分开 */
+.tc-canvas__node--reference-pick-remove[aria-label]:hover::after {
+  border-color: rgba(248, 113, 113, 0.65);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(248, 113, 113, 0.22);
 }
 
 .task-node-prompt__root--media-focus {

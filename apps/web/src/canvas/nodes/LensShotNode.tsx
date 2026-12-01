@@ -887,6 +887,16 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
         if (!source) throw new Error($('参考节点已不存在'))
         await connectShotReferences(id, [referenceFromNode(source)], sourceId)
       },
+      // 选择模式里点已关联的资产 = 取消该参考（不关闭选择模式）
+      onRemove: async (sourceId) => {
+        const source = useRFStore.getState().nodes.find((node) => node.id === sourceId)
+        if (!source) throw new Error($('参考节点已不存在'))
+        const asset = referenceFromNode(source)
+        const current = (useRFStore.getState().nodes.find((node) => node.id === id)?.data.refs ?? []) as LensShotRef[]
+        const ref = current.find((item) => referenceKey(item) === referenceKey(asset))
+        if (!ref) return
+        await disconnectShotReference(id, ref)
+      },
     })
   }, [id])
   useEffect(() => () => {
