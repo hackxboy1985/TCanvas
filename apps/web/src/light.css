@@ -12,6 +12,12 @@
   --canvas-surface-node: #ffffff;
   --canvas-surface-elevated: #ffffff;
   --canvas-surface-border: rgba(15, 23, 42, 0.10);
+  /* 亮色：白面板内输入区用浅灰 #f1f3f8（对比 1.11），靠 1px 边线区分 */
+  --prompt-editor-bg: #f1f3f8;
+  --prompt-editor-border: rgba(15, 23, 42, 0.14);
+  --prompt-editor-border-focus: rgba(37, 99, 235, 0.55);
+  --prompt-editor-ring: rgba(37, 99, 235, 0.12);
+  --prompt-editor-placeholder: #5b647f;
   --canvas-node-bg: var(--canvas-surface-node);
   --canvas-node-border: rgba(15, 23, 42, 0.08);
   --canvas-node-border-selected: rgba(59, 130, 246, 0.45);

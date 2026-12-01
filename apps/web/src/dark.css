@@ -12,6 +12,13 @@
   --canvas-surface-node: var(--mantine-color-dark-6);
   --canvas-surface-elevated: var(--mantine-color-dark-6);
   --canvas-surface-border: rgba(226, 232, 240, 0.12);
+  /* 浮层内输入区：比浮层 #2e2e2e 下沉一个灰阶到 dark-7 #242424（ΔL* 4.7、对比 1.11~1.14），
+     靠 1px 浅灰边线 + 背景差双通道表达“输入区”，聚焦时边框提亮并加柔光。 */
+  --prompt-editor-bg: var(--mantine-color-dark-7);
+  --prompt-editor-border: rgba(226, 232, 240, 0.16);
+  --prompt-editor-border-focus: rgba(226, 232, 240, 0.34);
+  --prompt-editor-ring: rgba(125, 211, 252, 0.12);
+  --prompt-editor-placeholder: #8ea0b8;
   --canvas-node-bg: var(--canvas-surface-node);
   --canvas-node-border: rgba(226, 232, 240, 0.08);
   --canvas-node-border-selected: rgba(125, 211, 252, 0.5);
