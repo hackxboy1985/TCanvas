@@ -44,6 +44,7 @@ import {
 import { IconAlertTriangle, IconCheck, IconCopy, IconEye, IconRefresh } from '@tabler/icons-react'
 import {
   adoptShotResult,
+  associateLensAssetTaskResult,
   listAssetImageTasks,
   LensAssetTaskStatus,
   listShotVideoTasks,
@@ -56,6 +57,7 @@ import {
 import { toast } from '../../ui/toast'
 import { useUIStore } from '../../ui/uiStore'
 import { readLensAssetTaskIdentity } from '../utils/lensAssetTaskIdentity'
+import { syncLensAssetTaskImage } from '../utils/lensAssetTaskAdoption'
 import { loadLensAssetTaskApplications, resolveLensTaskApplicationName } from '../utils/lensAssetTaskApplications'
 import { getLensCanvasFlowId } from '../utils/canvasNodeAssetId'
 import { collectDerivedTaskRows, filterTasksAfterNodeCreated } from '../utils/derivedTasks'
@@ -243,7 +245,17 @@ interface TaskCardModel {
  * <p>分镜节点回写自身分镜（后端 lens_image）；画布自由节点/衍生节点没有业务实体，
  * 采纳即把结果设为该节点自身的当前主图（只写节点 data，不落业务表）。
  */
-type AdoptTargetKind = 'storyboard' | 'canvas'
+type AdoptTargetKind = 'storyboard' | 'canvas' | 'asset'
+
+/**
+ * 业务资产分类（对齐 lens_asset_relation.asset_category）：
+ * 角色=1、场景=2、道具=3，采纳时直接写回对应业务表。
+ */
+const ASSET_CATEGORY_BY_KIND: Partial<Record<TaskResultTarget['kind'], number>> = {
+  role: 1,
+  scene: 2,
+  prop: 3,
+}
 
 /** 「采纳结果」二次确认弹窗的草稿状态（null 表示弹窗关闭） */
 interface AdoptDraft {
@@ -635,12 +647,14 @@ export function TaskResultDrawer({
             ? card.storyboardOrder !== null
               ? $t('分镜{{no}}', { no: card.storyboardOrder })
               : $('当前分镜')
-            : $('该节点'),
+            : targetKind === 'asset'
+              ? target?.title ?? $('资产')
+              : $('该节点'),
         results: card.results,
         resultIndex,
       })
     },
-    [],
+    [target],
   )
 
   /**
@@ -661,7 +675,18 @@ export function TaskResultDrawer({
     try {
       // 画布自由节点/衍生节点没有分镜与业务实体，采纳只把结果设为该节点自身的当前主图，
       // 由宿主写节点 data（不落业务表，因此不调用 addForceSet，避免给不存在的分镜落库）
-      if (adoptDraft.targetKind !== 'canvas') {
+      if (adoptDraft.targetKind === 'asset') {
+        // 业务资产：走关联接口写回 lens 资产表，成功后同步画布投影（不写 flow）
+        if (!target || !assetCategory || !target.entityId) throw new Error($('资产节点缺少采纳目标'))
+        const assetTarget = {
+          category: assetCategory,
+          entityId: target.entityId,
+          dramaId: target.dramaId,
+          label: target.title,
+        }
+        await associateLensAssetTaskResult(assetTarget, media.url)
+        syncLensAssetTaskImage(assetTarget, media.url)
+      } else if (adoptDraft.targetKind !== 'canvas') {
         await adoptShotResult({
           storyboardId: adoptDraft.storyboardId,
           url: media.url,
@@ -682,7 +707,7 @@ export function TaskResultDrawer({
     } finally {
       setAdopting(false)
     }
-  }, [adoptDraft, target, onAdoptResult])
+  }, [adoptDraft, assetCategory, target, onAdoptResult])
 
   // 打开时懒加载第一页；关闭时停止轮询并清空（满足「展开才查、收起即停」）
   React.useEffect(() => {
@@ -760,7 +785,13 @@ export function TaskResultDrawer({
    */
   const adoptStoryboardId = target?.kind === 'storyboard' ? target.storyboardId : undefined
   const canAdoptToCanvas = target?.kind === 'canvas'
-  const canAdopt = Boolean(adoptStoryboardId) || canAdoptToCanvas
+  /**
+   * 业务资产节点（角色/场景/道具）：采纳 = 调关联接口把结果图写回资产，再同步画布投影。
+   * 此前这类节点在右侧抽屉里没有采纳入口，用户只能去节点内嵌面板操作，口径不一致。
+   */
+  const assetCategory = target ? ASSET_CATEGORY_BY_KIND[target.kind] : undefined
+  const canAdoptToAsset = Boolean(target && assetCategory && target.entityId && target.dramaId)
+  const canAdopt = Boolean(adoptStoryboardId) || canAdoptToCanvas || canAdoptToAsset
   /** 当前采纳草稿选中的结果（用于弹窗预览与按钮文案） */
   const adoptSelectedMedia = adoptDraft ? adoptDraft.results[adoptDraft.resultIndex] : undefined
 
@@ -965,9 +996,13 @@ export function TaskResultDrawer({
                         ? card.results.length > 1
                           ? $('选择本任务中的一条结果设为本节点当前图片')
                           : $('把该结果设为本节点当前图片')
-                        : card.results.length > 1
-                          ? $('选择本任务中的一条结果采纳到该分镜')
-                          : $('采纳该结果到本节点对应的分镜')
+                        : canAdoptToAsset
+                          ? card.results.length > 1
+                            ? $t('选择本任务中的一条结果采纳到{{asset}}', { asset: target?.title ?? $('资产') })
+                            : $t('把该结果采纳到{{asset}}', { asset: target?.title ?? $('资产') })
+                          : card.results.length > 1
+                            ? $('选择本任务中的一条结果采纳到该分镜')
+                            : $('采纳该结果到本节点对应的分镜')
                     }
                   >
                     <Button
@@ -979,9 +1014,9 @@ export function TaskResultDrawer({
                       onClick={() =>
                         openAdoptConfirm(
                           card,
-                          canAdoptToCanvas ? 'canvas' : 'storyboard',
+                          canAdoptToCanvas ? 'canvas' : canAdoptToAsset ? 'asset' : 'storyboard',
                           // 画布节点没有分镜，用固定标记让宿主明确按"节点当前图"回写
-                          canAdoptToCanvas ? CANVAS_ADOPT_TARGET_ID : adoptStoryboardId ?? '',
+                          canAdoptToCanvas ? CANVAS_ADOPT_TARGET_ID : canAdoptToAsset ? '' : adoptStoryboardId ?? '',
                           0,
                         )
                       }
