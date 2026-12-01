@@ -6363,6 +6363,15 @@ body {
   min-width: 0;
 }
 
+/* 标题行右上的扩展操作（当前用于「任务结果」），靠自动外边距贴右。 */
+.tc-task-node__upstream-reference-strip-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 .tc-task-node__upstream-reference-strip-title,
 .tc-task-node__upstream-reference-strip-meta {
   margin: 0;

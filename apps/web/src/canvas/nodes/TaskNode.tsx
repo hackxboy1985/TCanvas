@@ -16,6 +16,7 @@ import {
   IconItalic,
   IconList,
   IconListNumbers,
+  IconListSearch,
   IconPalette,
   IconPhotoSearch,
   IconRefresh,
@@ -9598,6 +9599,18 @@ const rewritePromptWithCharacters = React.useCallback(
                     onToggleCanvasReferencePicker={handleToggleCanvasReferencePicker}
                     canvasReferencePickerActive={canvasReferencePickerActive}
                     maskGuideUrl={poseMaskGuideUrl}
+                    // 与分镜视频节点一致：标题行右上角提供「任务结果」入口
+                    headerActions={onOpenTaskResult ? (
+                      <Button
+                        className="tc-task-node__task-results nodrag nopan"
+                        size="compact-xs"
+                        variant="subtle"
+                        color="gray"
+                        leftSection={<IconListSearch size={14} />}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => { event.stopPropagation(); onOpenTaskResult(id) }}
+                      >{$('任务结果')}</Button>
+                    ) : null}
                   />
                 )}
 

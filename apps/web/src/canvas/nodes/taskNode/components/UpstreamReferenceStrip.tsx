@@ -22,6 +22,8 @@ type UpstreamReferenceStripProps = {
   maskGuideUrl?: string | null
   /** 本地引导图的展示名（默认「局部编辑引导图」） */
   maskGuideLabel?: string
+  /** 标题行右侧扩展操作（如「任务结果」），由节点按能力决定是否传入。 */
+  headerActions?: React.ReactNode
 }
 
 export function UpstreamReferenceStrip({
@@ -33,6 +35,7 @@ export function UpstreamReferenceStrip({
   canvasReferencePickerActive,
   maskGuideUrl,
   maskGuideLabel = $('局部编辑引导图'),
+  headerActions,
 }: UpstreamReferenceStripProps) {
   const [draggedEdgeId, setDraggedEdgeId] = React.useState<string | null>(null)
   const normalizedMaskGuideUrl = typeof maskGuideUrl === 'string' ? maskGuideUrl.trim() : ''
@@ -46,6 +49,9 @@ export function UpstreamReferenceStrip({
         <Text className="tc-task-node__upstream-reference-strip-meta" size="xs" c="dimmed">
           {canvasReferencePickerActive ? $('点击画布图片直接连接') : $('拖动调整顺序')}
         </Text>
+        {headerActions ? (
+          <div className="tc-task-node__upstream-reference-strip-actions">{headerActions}</div>
+        ) : null}
       </div>
       <div className="tc-task-node__upstream-reference-strip-list">
         {items.map((item, index) => (
