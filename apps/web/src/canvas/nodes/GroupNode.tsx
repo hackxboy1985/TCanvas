@@ -4,6 +4,8 @@ import { NodeResizeControl } from '@xyflow/react'
 import { IconEdit, IconGripVertical } from '@tabler/icons-react'
 import { useRFStore } from '../store'
 import { $ } from '../i18n'
+import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
+import { resolveNodeLabel } from '../i18n/nodeLabel'
 
 type GroupNodeData = {
   label?: string
@@ -12,7 +14,10 @@ type GroupNodeData = {
 type GroupCanvasNode = Node<GroupNodeData, 'groupNode'>
 
 export default function GroupNode({ id, data, selected, dragging }: NodeProps<GroupCanvasNode>): JSX.Element {
-  const label = String(data?.label || $('组')).trim() || $('组')
+  // 订阅画布语言：组名可能是投影/程序创建的 UI 文案（分镜组、父子分组），切语言后需重渲染
+  useCanvasLanguage()
+  // labelI18nKey 优先按当前语言翻译；业务名（父角色名等）与用户手动改的名原样展示
+  const label = resolveNodeLabel(data, $('组'))
   const borderColor = selected ? 'var(--canvas-group-border-selected)' : 'var(--canvas-group-border)'
   const renameGroup = useRFStore((s) => s.renameGroup)
   const [editing, setEditing] = React.useState(false)

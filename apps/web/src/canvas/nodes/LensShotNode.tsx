@@ -61,6 +61,7 @@ import {
   resolveModelResolutionOptions,
 } from '../utils/lensShotModelParams'
 import { $, $t } from '../i18n'
+import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
 
 /** 上游参考卡片底部名称最多显示的字数，超出部分直接截断并补一个「.」 */
 const REF_NAME_MAX_CHARS = 5
@@ -834,6 +835,8 @@ function ScopedLensShotNode(props: NodeProps<LensShotNodeType>): JSX.Element {
 }
 
 function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.Element {
+  // 订阅画布语言：本组件被 memo 缓存，分镜标题/按钮/提示词区等渲染期 $() 文案需自行订阅才能即时切换
+  const language = useCanvasLanguage()
   // 任务结果抽屉的入口回调（由 LensCanvasApp 注入；未注入则不显示按钮）
   const { onOpenTaskResult } = useCanvasRenderContext()
   const { colorScheme } = useMantineColorScheme()
@@ -1155,7 +1158,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
       imgUrl: item.previewUrl,
     }))
     return [...refs, ...upstreamAsRefs]
-  }, [refs, upstreamStagingRefs])
+  }, [refs, upstreamStagingRefs, language])
 
   /** 提交生成用的提示词：优先分镜提示词草稿，为空回退分镜剧本 */
   const effectivePrompt = useCallback((): string => {

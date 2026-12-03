@@ -589,7 +589,8 @@ function buildCanvasNodes(input: {
     const assetId = roleIdOf(asset)
     const children = roleChildrenByParent.get(assetId) ?? []
     // 角色：只展示三视图（threeImg），全身图/近身图不处理
-    addNode(`role-${assetId}`, 'image', asset.characterName || $('角色'), { x: COL1_X, y: roleCursorY }, {
+    // 标题是业务名称（角色名）时保持原文；缺失才用 UI 类型文案，并记录中文 key 供渲染期翻译
+    addNode(`role-${assetId}`, 'image', asset.characterName || '角色', { x: COL1_X, y: roleCursorY }, {
       roleId: asset.roleId,
       roleName: asset.characterName,
       imageUrl: asset.threeImg,
@@ -598,7 +599,8 @@ function buildCanvasNodes(input: {
       source: 'lens_projection',
       nodeWidth: LENS_ASSET_NODE_WIDTH,
       nodeHeight: LENS_ASSET_MEDIA_HEIGHT,
-      lensTypeLabel: $('角色'),
+      ...(asset.characterName ? null : { labelI18nKey: '角色' }),
+      lensTypeLabel: '角色',
       assetCategory: 1,
       entityId: assetId,
       prompt: asset.description || '',
@@ -610,7 +612,7 @@ function buildCanvasNodes(input: {
       addNode(
         `role-${childId}`,
         'image',
-        child.characterName || $('角色'),
+        child.characterName || '角色',
         { x: COL1_X + (childIndex + 1) * CHILD_GAP_X, y: roleCursorY + ROW_GAP },
         {
           roleId: child.roleId,
@@ -623,7 +625,8 @@ function buildCanvasNodes(input: {
           source: 'lens_projection',
           nodeWidth: LENS_ASSET_NODE_WIDTH,
           nodeHeight: LENS_ASSET_MEDIA_HEIGHT,
-          lensTypeLabel: $('子造型'),
+          ...(child.characterName ? null : { labelI18nKey: '角色' }),
+          lensTypeLabel: '子造型',
           assetCategory: 1,
           entityId: childId,
           parentEntityId: assetId,
@@ -644,13 +647,14 @@ function buildCanvasNodes(input: {
   sceneRoots.forEach((asset) => {
     const assetId = sceneIdOf(asset)
     const children = sceneChildrenByParent.get(assetId) ?? []
-    addNode(`scene-${assetId}`, 'image', asset.imgName || $('场景'), { x: COL2_X, y: sceneCursorY }, {
+    addNode(`scene-${assetId}`, 'image', asset.imgName || '场景', { x: COL2_X, y: sceneCursorY }, {
       imageUrl: asset.imgUrl,
       anchorBindings: [{ kind: 'scene', entityId: assetId, label: asset.imgName, imageUrl: asset.imgUrl }],
       source: 'lens_projection',
       nodeWidth: LENS_ASSET_NODE_WIDTH,
       nodeHeight: LENS_ASSET_MEDIA_HEIGHT,
-      lensTypeLabel: $('场景'),
+      ...(asset.imgName ? null : { labelI18nKey: '场景' }),
+      lensTypeLabel: '场景',
       assetCategory: 2,
       entityId: assetId,
       prompt: asset.description || '',
@@ -662,7 +666,7 @@ function buildCanvasNodes(input: {
       addNode(
         `scene-${childId}`,
         'image',
-        child.imgName || $('场景'),
+        child.imgName || '场景',
         { x: COL2_X + (childIndex + 1) * CHILD_GAP_X, y: sceneCursorY + ROW_GAP },
         {
           imageUrl: child.imgUrl,
@@ -672,7 +676,8 @@ function buildCanvasNodes(input: {
           source: 'lens_projection',
           nodeWidth: LENS_ASSET_NODE_WIDTH,
           nodeHeight: LENS_ASSET_MEDIA_HEIGHT,
-          lensTypeLabel: $('子场景'),
+          ...(child.imgName ? null : { labelI18nKey: '场景' }),
+          lensTypeLabel: '子场景',
           assetCategory: 2,
           entityId: childId,
           parentEntityId: assetId,
@@ -689,13 +694,14 @@ function buildCanvasNodes(input: {
   propAssets.forEach((asset, index) => {
     const y = sceneColumnBottom + index * ROW_GAP
     const assetId = String(asset.assetId || '')
-    addNode(`prop-${assetId}`, 'image', asset.imgName || $('道具'), { x: COL2_X, y }, {
+    addNode(`prop-${assetId}`, 'image', asset.imgName || '道具', { x: COL2_X, y }, {
       imageUrl: asset.imgUrl,
       anchorBindings: [{ kind: 'prop', entityId: assetId, label: asset.imgName, imageUrl: asset.imgUrl }],
       source: 'lens_projection',
       nodeWidth: LENS_ASSET_NODE_WIDTH,
       nodeHeight: LENS_ASSET_MEDIA_HEIGHT,
-      lensTypeLabel: $('道具'),
+      ...(asset.imgName ? null : { labelI18nKey: '道具' }),
+      lensTypeLabel: '道具',
       assetCategory: 3,
       entityId: assetId,
       prompt: asset.description || '',
@@ -714,18 +720,21 @@ function buildCanvasNodes(input: {
   }
   const TEXT_GAP = 40
   let scriptCursorY = lastCol2Y + 3 * 250
-  addNode('script-content', 'text', $('剧本原文'), { x: COL2_X, y: scriptCursorY }, {
+  // 节点标题是 UI 文案：label 存中文原文兜底，labelI18nKey 供渲染期按当前语言翻译
+  addNode('script-content', 'text', '剧本原文', { x: COL2_X, y: scriptCursorY }, {
     prompt: script.content || '',
     hidden: true,
     source: 'lens_projection',
-    lensTypeLabel: $('剧本'),
+    labelI18nKey: '剧本原文',
+    lensTypeLabel: '剧本',
   })
   scriptCursorY += estimateTextNodeHeight(script.content || '') + TEXT_GAP
-  addNode('script-script-content', 'text', $('台本'), { x: COL2_X, y: scriptCursorY }, {
+  addNode('script-script-content', 'text', '台本', { x: COL2_X, y: scriptCursorY }, {
     prompt: script.scriptContent || '',
     hidden: true,
     source: 'lens_projection',
-    lensTypeLabel: $('台本'),
+    labelI18nKey: '台本',
+    lensTypeLabel: '台本',
   })
 
   // 3. 分镜节点（单个 lensShot 节点，参考生视频；按 storyboardOrder 纵向排列）
@@ -746,7 +755,10 @@ function buildCanvasNodes(input: {
       position: { x: SHOT_COL_X, y },
       data: {
         kind: 'lensShot',
-        label: $t('分镜{{order}}', { order: order }),
+        // 分镜标题是 UI 文案（分镜+序号）：label 存中文原文兜底，渲染期按 key 插值翻译
+        label: `分镜${order}`,
+        labelI18nKey: '分镜{{order}}',
+        labelI18nParams: { order },
         entityId: shot.id,
         sourceProjectId: dramaId,
         storyboardOrder: order,
@@ -968,12 +980,18 @@ export default function LensCanvasApp(): JSX.Element {
         return { ...n, position: { x: baseX + idx * 10, y: baseY + idx * 10 } }
       }),
     })
-    const groupId = useRFStore.getState().createGroupForNodeIds(ordered.map((n) => n.id), $('分镜组'))
+    const groupId = useRFStore.getState().createGroupForNodeIds(ordered.map((n) => n.id), '分镜组')
     if (!groupId) return
     shotGroupIdRef.current = groupId
-    // 组内位置固定：禁止拖动
+    // 组名是 UI 文案：label 存中文原文，labelI18nKey 供 GroupNode 渲染期按当前语言翻译；
+    // 同时把组内节点固定为不可拖动。
     useRFStore.setState({
-      nodes: useRFStore.getState().nodes.map((n) => (n.parentId === groupId ? { ...n, draggable: false } : n)),
+      nodes: useRFStore.getState().nodes.map((n) => {
+        if (n.id === groupId) {
+          return { ...n, data: { ...(n.data || {}), labelI18nKey: '分镜组' } }
+        }
+        return n.parentId === groupId ? { ...n, draggable: false } : n
+      }),
     })
     // 等节点渲染测量完成后再排列并适配组框尺寸（竖版节点更高时组框需要跟着变高）
     window.setTimeout(() => {
@@ -1064,23 +1082,46 @@ export default function LensCanvasApp(): JSX.Element {
     if (childGroups.size === 0) return
 
     // assetCategory=1 → 分身；2 → 子场景（3 道具目前无子级，兜底用同构）
-    const groupLabelOf = (parentEntityId: string, category: number): string => {
+    // 组名 = 父级业务名 + UI 后缀：label 存中文原文兜底，labelI18nKey 用带 {{name}} 的模板，
+    // 父级业务名作为参数传入（业务名本身不翻译）。
+    const groupLabelOf = (
+      parentEntityId: string,
+      category: number,
+    ): { label: string; labelI18nKey: string; labelI18nParams?: Record<string, string | number> } => {
       const parent = all.find(
         (n) => String((n.data as { entityId?: string })?.entityId ?? '') === parentEntityId,
       )
-      const label = String((parent?.data as { label?: string })?.label ?? '').trim()
-      const suffix = category === 1 ? $('子造型') : category === 2 ? $('子场景') : $('同构')
-      return label ? `${label} · ${suffix}` : suffix
+      // 父级有 labelI18nKey 说明 label 只是 UI 兜底文案（如“角色”），不能当作业务名参与组名
+      const parentData = (parent?.data ?? {}) as { label?: string; labelI18nKey?: string }
+      const label = parentData.labelI18nKey ? '' : String(parentData.label ?? '').trim()
+      const suffix = category === 1 ? '子造型' : category === 2 ? '子场景' : '同构'
+      if (!label) return { label: suffix, labelI18nKey: suffix }
+      return {
+        label: `${label} · ${suffix}`,
+        labelI18nKey: `{{name}} · ${suffix}`,
+        labelI18nParams: { name: label },
+      }
     }
 
     childGroups.forEach(({ ids, category }, parentEntityId) => {
-      const groupId = useRFStore.getState().createGroupForNodeIds(ids, groupLabelOf(parentEntityId, category))
+      const groupLabel = groupLabelOf(parentEntityId, category)
+      const groupId = useRFStore.getState().createGroupForNodeIds(ids, groupLabel.label)
       if (!groupId) return
       // 顶部留出可拖拽带：子节点固定在组内不可拖，其标题栏紧贴组框顶部时会被误认作
       // 组框标题，用户拖它拖不动。留白后组框顶部本身就是可拖拽区域。
       useRFStore.setState({
         nodes: useRFStore.getState().nodes.map((n) =>
-          n.id === groupId ? { ...n, data: { ...(n.data || {}), topPadding: CHILD_GROUP_DRAG_BAND } } : n,
+          n.id === groupId
+            ? {
+                ...n,
+                data: {
+                  ...(n.data || {}),
+                  topPadding: CHILD_GROUP_DRAG_BAND,
+                  labelI18nKey: groupLabel.labelI18nKey,
+                  ...(groupLabel.labelI18nParams ? { labelI18nParams: groupLabel.labelI18nParams } : null),
+                },
+              }
+            : n,
         ),
       })
       // 设置 topPadding 后立即按新规则重算组框尺寸与位置

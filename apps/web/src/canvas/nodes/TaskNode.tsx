@@ -126,17 +126,22 @@ const VIDEO_FRAME_SOURCE = 'video_frame'
 /** 风格转换类编辑模式集合（对应 node.data.editType：转线稿/转深度图/转白模） */
 const STYLE_CONVERT_EDIT_TYPES = new Set<PoseEditMode>(['sketch', 'depthmap', 'clay'])
 
-/** 锚点类型中文标签（与「锚点绑定」下拉文案保持一致） */
+/**
+ * 锚点类型中文标签（与「锚点绑定」下拉文案保持一致）。
+ *
+ * <p>只存中文原文，调用处再 `$()` 翻译：模块级常量在 import 时求值，
+ * 直接写 `$('角色')` 会把首次加载语言烘焙死，运行时切换语言不会更新。</p>
+ */
 const ANCHOR_KIND_LABELS: Record<string, string> = {
-  character: $('角色'),
-  scene: $('场景'),
-  prop: $('道具'),
-  staging: $('站位参考'),
-  shot: $('分镜'),
-  story: $('剧情'),
-  asset: $('资产'),
-  context: $('上下文'),
-  authority_base_frame: $('权威基底帧'),
+  character: '角色',
+  scene: '场景',
+  prop: '道具',
+  staging: '站位参考',
+  shot: '分镜',
+  story: '剧情',
+  asset: '资产',
+  context: '上下文',
+  authority_base_frame: '权威基底帧',
 }
 import { useImageViewEditor, type ImageViewEditorApplyPayload } from './taskNode/ImageViewEditor'
 import { TaskNodeHandles } from './taskNode/components/TaskNodeHandles'
@@ -235,13 +240,15 @@ import { getCanvasTaskStatus, runTaskByCanvas } from '../../api/lens'
 import { ensureCanvasNodeAssetId, getLensCanvasFlowId, readCanvasNodeAssetId } from '../utils/canvasNodeAssetId'
 import { isLensMode, readLensModelQualities } from '../../config/useModelOptions'
 import { $, $t } from '../i18n'
+import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
+import { resolveNodeLabel, resolveNodeTypeLabel } from '../i18n/nodeLabel'
 
-/** lens 生图质量档位中文名（后端 others.qualities 取值：medium/high/xhigh/max） */
+/** lens 生图质量档位中文名（后端 others.qualities 取值：medium/high/xhigh/max）；存中文原文，渲染时翻译 */
 const LENS_QUALITY_LABELS: Record<string, string> = {
-  medium: $('标准'),
-  high: $('高清'),
-  xhigh: $('超高清'),
-  max: $('最高'),
+  medium: '标准',
+  high: '高清',
+  xhigh: '超高清',
+  max: '最高',
 }
 
 /**
@@ -503,13 +510,14 @@ type ToolbarMetaAction = {
   active?: boolean
 }
 
+// 生产层级中文标签：存中文原文，渲染时再 $() 翻译（模块级常量不能烘焙翻译结果）
 const PRODUCTION_LAYER_LABELS: Record<string, string> = {
-  evidence: $('证据'),
-  constraints: $('约束'),
-  anchors: $('锚点'),
-  expansion: $('扩展'),
-  execution: $('执行'),
-  results: $('结果'),
+  evidence: '证据',
+  constraints: '约束',
+  anchors: '锚点',
+  expansion: '扩展',
+  execution: '执行',
+  results: '结果',
 }
 
 const PRODUCTION_LAYER_BADGE_COLORS: Record<string, string> = {
@@ -521,10 +529,11 @@ const PRODUCTION_LAYER_BADGE_COLORS: Record<string, string> = {
   results: 'grape',
 }
 
+// 审批状态中文标签：存中文原文，渲染时再 $() 翻译
 const APPROVAL_STATUS_LABELS: Record<string, string> = {
-  needs_confirmation: $('待确认'),
-  approved: $('已确认'),
-  rejected: $('已拒绝'),
+  needs_confirmation: '待确认',
+  approved: '已确认',
+  rejected: '已拒绝',
 }
 
 const APPROVAL_STATUS_BADGE_COLORS: Record<string, string> = {
@@ -1231,6 +1240,9 @@ function normalizeTextBackgroundColorToken(value: string): string {
 }
 
 function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>): JSX.Element {
+  // 订阅画布语言：本组件被 React.memo 缓存，语言切换后必须靠自身订阅重渲染，
+  // 节点内渲染期 $() / $t() 文案（标题、按钮、徽标等）才会跟着切换。
+  const language = useCanvasLanguage()
   // 临时调试日志：只打印视频节点渲染，避免图片/文本节点刷屏
   if (data?.kind === 'video') console.warn('[DEBUG] TaskNode 渲染:', { id, kind: data?.kind, selected })
   // 任务列表仅保存界面显隐，不写入节点数据或 flow；原右侧抽屉保持不变。
@@ -1495,7 +1507,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
         errorMessage: error instanceof Error ? error.message : $('structuredPrompt 解析失败'),
       }
     }
-  }, [data, rawPrompt])
+  }, [data, rawPrompt, language])
   const canUseStructuredPromptEditor = coreKind === 'image'
   const isPromptEditorAdmin = usePromptEditorAdmin()
   const isStructuredPromptMode = isPromptEditorAdmin && canUseStructuredPromptEditor && imagePromptExecutionState.execution.mode === 'structured'
@@ -2062,7 +2074,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
         },
       ]),
     })
-    toast($('锚点类型已切换为：') + (ANCHOR_KIND_LABELS[nextKind] || nextKind))
+    toast($('锚点类型已切换为：') + $(ANCHOR_KIND_LABELS[nextKind] || nextKind))
   }, [anchorBindingLabel, data, id, primaryImageForAnchorBinding, primarySemanticAnchor, updateNodeData])
 
   const anchorBindStatusText = React.useMemo(() => {
@@ -2096,7 +2108,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     if (primarySemanticAnchor?.referenceView === 'three_view') parts.push($('参考视图：三视图'))
     if (anchorRefId) parts.push($t('引用ID：{{v1}}', { v1: anchorRefId }))
     return parts.join(' · ')
-  }, [primarySemanticAnchor])
+  }, [primarySemanticAnchor, language])
 
   const legacyImagePrimaryIndex = React.useMemo(() => {
     if (!imageUrl) return null
@@ -3078,7 +3090,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     if (currentRefId) parts.push($t('引用ID：{{v1}}', { v1: currentRefId }))
     if (currentAssetId) parts.push($t('资产ID：{{v1}}', { v1: currentAssetId }))
     return parts.join(' · ')
-  }, [data, primaryBindableAsset])
+  }, [data, primaryBindableAsset, language])
   const handleBindPrimaryAssetReference = React.useCallback(() => {
     const nextRefId = toMentionUsername(assetBindingId)
     if (!nextRefId) {
@@ -3212,9 +3224,10 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     if (!isLensMode()) return []
     return readLensModelQualities(selectedActiveModelOption?.meta).map((quality) => ({
       value: quality,
-      label: LENS_QUALITY_LABELS[quality] || quality,
+      // 质量文案是 UI 文案：渲染期翻译，切换语言后档位下拉立即更新
+      label: $(LENS_QUALITY_LABELS[quality] || quality),
     }))
-  }, [selectedActiveModelOption])
+  }, [selectedActiveModelOption, language])
 
   /** 用户已选质量档位（存节点数据，未选为空串） */
   const [imageQuality, setImageQuality] = React.useState<string>(() => {
@@ -4398,7 +4411,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     if (!polishBillingPreview) return ''
     if (polishBillingPreview.free) return $t('（免费{{v1}}次）', { v1: polishBillingPreview.freeRemain })
     return $t('（{{v1}}积分）', { v1: polishBillingPreview.credit })
-  }, [polishBillingPreview])
+  }, [polishBillingPreview, language])
   const handleRefineImagePrompt = React.useCallback(async () => {
     if (!canUseStructuredPromptEditor || viewOnly || structuredPromptRefineLoading) return
 
@@ -4816,7 +4829,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const summaryVideoResolution = React.useMemo(() => {
     if (!isVideoNode) return ''
     return selectedConfiguredResolutionOption?.label || effectiveVideoResolution || $('未设定')
-  }, [effectiveVideoResolution, isVideoNode, selectedConfiguredResolutionOption])
+  }, [effectiveVideoResolution, isVideoNode, selectedConfiguredResolutionOption, language])
   // 图片比例显示当前比例，不能复用图片编辑节点的像素尺寸说明。
   const summaryResolution = isVideoNode
     ? summaryVideoSize
@@ -4826,7 +4839,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
       configuredOrientationOptions.find((option) => option.value === orientation)?.label || ''
     if (configuredLabel) return configuredLabel
     return orientation === 'portrait' ? $('竖屏') : $('横屏')
-  }, [configuredOrientationOptions, orientation])
+  }, [configuredOrientationOptions, orientation, language])
   const summaryExec = `${sampleCount} x`
   const billingNodeKind = React.useMemo<NodeKind>(() => {
     if (isVideoNode) return 'video'
@@ -4867,14 +4880,14 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     if (!(isVideoNode || coreKind === 'image')) return null
     if (requiredGenerationCredits === null || (isLensMode() && !selectedActiveModelOption?.pricing)) return $('积分未配置')
     return $t('{{v1}}积分', { v1: requiredGenerationCredits })
-  }, [coreKind, isVideoNode, requiredGenerationCredits, selectedActiveModelOption])
+  }, [coreKind, isVideoNode, requiredGenerationCredits, selectedActiveModelOption, language])
   const promptPresetOptions = React.useMemo(
     () =>
       presetItems.map((item) => ({
         value: item.id,
         label: `${item.title}${item.scope === 'base' ? $('（基础）') : ''}`,
       })),
-    [presetItems],
+    [presetItems, language],
   )
   const allowNodePresetForPrompt = !isStoryboardNode
   const durationOptions = React.useMemo(() => {
@@ -5124,6 +5137,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     summaryVideoResolution,
     summaryVideoSize,
     videoModelConfig,
+    language,
   ])
 
   const mappedVideoControlBindings = React.useMemo(() => {
@@ -5191,6 +5205,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     selectedConfiguredImageResolutionOption,
     selectedConfiguredImageSizeOption,
     updateNodeData,
+    language,
   ])
 
   const mappedImageControlBindings = React.useMemo(() => {
@@ -7773,6 +7788,8 @@ const rewritePromptWithCharacters = React.useCallback(
   }, [
     hasImageResults,
     kind,
+    // 工具标签在 memo 内用 $() 生成：语言变化时必须重算，否则工具栏 tooltip 中英混排
+    language,
     openCameraEditor,
     openLightingEditor,
     openPoseEditor,
@@ -7940,11 +7957,12 @@ const rewritePromptWithCharacters = React.useCallback(
     if (isAudioNode) return $('音频节点')
     if (isSubtitleNode) return $('字幕节点')
     return 'Task'
-  }, [hasImageResults, hasVideo, hasVideoResults, isComposerNode, isAudioNode, isSubtitleNode, schema.category])
+  }, [hasImageResults, hasVideo, hasVideoResults, isComposerNode, isAudioNode, isSubtitleNode, schema.category, language])
   const currentLabel = React.useMemo(() => {
-    const text = (data?.label ?? '').trim()
-    return text || defaultLabel
-  }, [data?.label, defaultLabel])
+    // 投影节点可能带 labelI18nKey：优先按当前语言翻译；业务名称没有 key，原样展示。
+    // data 进依赖：用户手动改名/节点数据更新时标题立即刷新。
+    return resolveNodeLabel(data, defaultLabel)
+  }, [data, defaultLabel, language])
   const [labelDraft, setLabelDraft] = React.useState(currentLabel)
   const labelInputRef = React.useRef<HTMLInputElement | null>(null)
   React.useEffect(() => {
@@ -7959,8 +7977,12 @@ const rewritePromptWithCharacters = React.useCallback(
   const commitLabel = React.useCallback(() => {
     const next = (labelDraft || '').trim() || defaultLabel
     updateNodeLabel(id, next)
+    // 用户手动改名后清掉 i18n key：否则标题仍按词表翻译，改名不生效
+    if (typeof (data as { labelI18nKey?: unknown })?.labelI18nKey === 'string') {
+      updateNodeData(id, { labelI18nKey: undefined, labelI18nParams: undefined })
+    }
     setEditing(false)
-  }, [labelDraft, defaultLabel, id, updateNodeLabel])
+  }, [data, defaultLabel, id, updateNodeData, updateNodeLabel])
   const handleCancelRun = React.useCallback(() => {
     cancelNodeExecution(id)
     setNodeStatus(id, 'error', { progress: 0, lastError: $('任务已取消') })
@@ -8041,7 +8063,7 @@ const rewritePromptWithCharacters = React.useCallback(
 
     const typeText = parts.join('+')
     return sourceLabel ? `${sourceLabel} · ${typeText}` : typeText
-  }, [id, kind, data])
+  }, [id, kind, data, language])
 
   // 图片节点类型角标：业务资产（角色/分身/场景/子场景/道具）、编辑、自由各用一种颜色，
   // 解决四类图片节点外观完全一致、只能靠文字辨认的问题。非图片节点返回 null。
@@ -8067,13 +8089,13 @@ const rewritePromptWithCharacters = React.useCallback(
     let badgeLabel = ''
     if (category === 1) {
       paletteKey = hasParent ? 'clone' : 'role'
-      badgeLabel = String(nodeData.lensTypeLabel || '').trim() || (hasParent ? $('子造型') : $('角色'))
+      badgeLabel = resolveNodeTypeLabel(nodeData, hasParent ? $('子造型') : $('角色'))
     } else if (category === 2) {
       paletteKey = hasParent ? 'subscene' : 'scene'
-      badgeLabel = String(nodeData.lensTypeLabel || '').trim() || (hasParent ? $('子场景') : $('场景'))
+      badgeLabel = resolveNodeTypeLabel(nodeData, hasParent ? $('子场景') : $('场景'))
     } else if (category === 3) {
       paletteKey = 'prop'
-      badgeLabel = String(nodeData.lensTypeLabel || '').trim() || $('道具')
+      badgeLabel = resolveNodeTypeLabel(nodeData, $('道具'))
     } else if (category === 4) {
       // assetCategory=4：站位参考图（如视频抽帧），与 Lens 的站位参考分类一致
       paletteKey = 'free'
@@ -8134,7 +8156,7 @@ const rewritePromptWithCharacters = React.useCallback(
     const productionLayer = productionMeta.productionLayer
     if (productionLayer && PRODUCTION_LAYER_LABELS[productionLayer]) {
       badges.push({
-        label: PRODUCTION_LAYER_LABELS[productionLayer],
+        label: $(PRODUCTION_LAYER_LABELS[productionLayer]),
         color: PRODUCTION_LAYER_BADGE_COLORS[productionLayer] || 'gray',
         variant: 'light',
       })
@@ -8142,13 +8164,13 @@ const rewritePromptWithCharacters = React.useCallback(
     const approvalStatus = productionMeta.approvalStatus
     if (approvalStatus && APPROVAL_STATUS_LABELS[approvalStatus]) {
       badges.push({
-        label: APPROVAL_STATUS_LABELS[approvalStatus],
+        label: $(APPROVAL_STATUS_LABELS[approvalStatus]),
         color: APPROVAL_STATUS_BADGE_COLORS[approvalStatus] || 'gray',
         variant: approvalStatus === 'approved' ? 'light' : 'outline',
       })
     }
     return badges
-  }, [productionMeta.approvalStatus, productionMeta.productionLayer])
+  }, [productionMeta.approvalStatus, productionMeta.productionLayer, language])
   const handleUnsetAnchor = React.useCallback(() => {
     updateNodeData(id, {
       productionLayer: inferredProductionMeta.productionLayer,
@@ -8187,6 +8209,7 @@ const rewritePromptWithCharacters = React.useCallback(
     handleUnsetAnchor,
     isExplicitAnchor,
     productionMeta.approvalStatus,
+    language,
   ])
 
   const visibleDefs = uniqueDefs
@@ -8257,7 +8280,7 @@ const rewritePromptWithCharacters = React.useCallback(
             { id: 'lilac', label: $('淡紫'), color: '#d5cade' },
           ]
     ),
-    [isDarkUi],
+    [isDarkUi, language],
   )
   /**
    * 命中的自定义背景色预设：仅认当前主题的 5 个固定色，默认项不参与（默认=无自定义色）。
@@ -8939,7 +8962,7 @@ const rewritePromptWithCharacters = React.useCallback(
   const imageCardSubtitleText = derivedSubtitle
     ? (schema.label || $('图片编辑'))
     : (isLensProjectionNode
-      ? String((data as { lensTypeLabel?: string })?.lensTypeLabel || schema.label || defaultLabel)
+      ? resolveNodeTypeLabel(data, schema.label || defaultLabel)
       : subtitle)
   // 用布尔常量判别，避免 imageCategoryBadge 被 TS 收窄成 never。
   // 胶囊模式（画布配置→通用）：角标已渲染进标题胶囊，不再叠居中浮层；overlay 模式保持原样。
@@ -9032,7 +9055,7 @@ const rewritePromptWithCharacters = React.useCallback(
             derivedSubtitle
               ? (schema.label || $('图片编辑'))
               : (isLensProjectionNode
-                ? String((data as { lensTypeLabel?: string })?.lensTypeLabel || schema.label || defaultLabel)
+                ? resolveNodeTypeLabel(data, schema.label || defaultLabel)
                 : subtitle)
           }
           subtitleBadge={imageCategoryBadge}

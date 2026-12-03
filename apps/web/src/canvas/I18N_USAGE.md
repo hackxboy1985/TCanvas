@@ -1,6 +1,6 @@
 # Canvas 国际化（i18n）使用与状态
 
-> 更新：2026-11-10（画布全量 i18n 恢复推进）。源码词表在 `src/canvas/i18n/`，构建产物由 lens 后端 `/canvas/` 托管。
+> 更新：2026-12-03（画布节点文案支持运行时切换即时生效）。源码词表在 `src/canvas/i18n/`，构建产物由 lens 后端 `/canvas/` 托管。
 
 ## 1. 语言来源与优先级
 
@@ -16,11 +16,14 @@ lens 入口（`RuoYi-Vue3/src/utils/canvasEntry.js`）已按当前页面语言�
 **手动切换**：
 - Lens 画布（`/canvas/?dramaId=...`，LensCanvasApp 顶栏）：右上角 **🌐 语言按钮**（`lens-canvas-lang-toggle`），点击在 zh/en 间切换，并同步更新 URL `lang` 参数（刷新/重开保持）。
 - 通用画布（非 dramaId 模式，App.tsx 顶栏）：右上角语言图标 `app-language-toggle`，行为相同。
-- 因为画布 i18n 在加载时确定（非响应式），模块级常量文案在切换后需要刷新页面才能全部更新。
+- 画布节点（TaskNode / LensShotNode / GroupNode / IONode）已改为响应式：切换语言后节点内渲染期文案立即更新，无需刷新页面。
+- 仍是非响应式的是**模块级常量**（`const X = $('...')` 在 import 时求值）与**投影时烘焙进持久化数据的字符串**；新增代码不要把翻译结果存进模块常量/节点数据，详见第 3 节。
 
 ## 2. 词表结构
 
-- `src/canvas/i18n/index.ts`：i18n 运行时（`$` / `$t` / `useI18n` / `getCurrentLanguage` / `setLanguage` / `initLanguage`）+ 内置基础词表 `builtinEnTranslations`（历史通用词汇）。
+- `src/canvas/i18n/index.ts`：i18n 运行时（`$` / `$t` / `useI18n` / `subscribeLanguage` / `getCurrentLanguage` / `setLanguage` / `initLanguage`）+ 内置基础词表 `builtinEnTranslations`（历史通用词汇）。
+- `src/canvas/i18n/useCanvasLanguage.ts`：React 订阅 Hook（必须从这里导入；index.ts 保持零 React 依赖，避免 api/store 早期导入造成分块循环）。
+- `src/canvas/i18n/nodeLabel.ts`：节点标题渲染辅助（`resolveNodeLabel` / `resolveNodeTypeLabel`），处理投影节点烘焙 label 的运行时翻译。
 - `src/canvas/i18n/locales/*.ts`：分批英文词表（按模块拆分，便于并行维护），由 `index.ts` 统一 spread 合并：
   ```
   appShell  — App 壳层/登录/账户/资产小面板
@@ -46,11 +49,26 @@ import { $, $t } from '../canvas/i18n' // 相对路径按文件位置
 
 // 变量插值（key 里用 {{x}}，源码写中文原文）
 $t('共 {{count}} 个节点', { count: nodes.length })
+
+// 需要「切换语言立即重渲染」的组件：调用 useCanvasLanguage 订阅即可（节点组件已内置）
+import { useCanvasLanguage } from '../canvas/i18n/useCanvasLanguage'
+function MyPanel() {
+  const language = useCanvasLanguage() // 仅用于触发重渲染，也可按需读取当前语言
+  return <span>{$('我的项目')}</span>
+}
+
+// 非 React 场景可手动订阅（返回取消订阅函数）
+import { subscribeLanguage } from '../canvas/i18n'
+const unsubscribe = subscribeLanguage(() => {/* 语言已变，刷新缓存/重算文案 */})
+unsubscribe()
 ```
 
 - key 一律使用**中文原文逐字**（含 `{{占位符}}`），英文 value 由各 locale 文件提供。
 - 英文词表未命中时原样回退中文，不会报错；新增文案时**必须同时补英文词条**才算完成。
-- 语言在加载时确定（非响应式）：渲染期调用的 `$` 在刷新后生效；模块级常量里的 `$` 同样需要刷新页面。若后续需要“不刷新即时切换”，需把相关常量改为渲染期函数/订阅语言事件。
+- 语言切换语义（2026-12-03 起）：
+  - **渲染期**在 React 组件里调用的 `$` / `$t`：组件通过 `useCanvasLanguage()` 订阅后，`setLanguage` 会立即重渲染并生效（画布 4 类节点与 GenerationOverlay 已内置）。
+  - **模块级常量**里的 `$`（如 `const LABELS = { a: $('角色') }`）：在 import 时求值，切换语言不会更新。应改为存中文原文 + 渲染期 `$()`，或改成函数。
+  - **烘焙进节点 data 的 UI 文案**：投影/程序创建节点时不要写 `$('剧本原文')` 这类翻译结果，改为 `label: '剧本原文'` + `labelI18nKey: '剧本原文'`（有占位符再加 `labelI18nParams`），渲染处用 `resolveNodeLabel(data)`；业务名称（角色名/场景名等）不设 key，保持原文。详见 `src/canvas/i18n/nodeLabel.ts`。
 
 ## 4. 新增翻译流程
 

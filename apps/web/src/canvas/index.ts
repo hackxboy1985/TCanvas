@@ -5,6 +5,7 @@
 
 // 国际化功能
 export { $, $t, useI18n, setLanguage, getCurrentLanguage, initLanguage } from './i18n';
+export { useCanvasLanguage } from './i18n/useCanvasLanguage';
 export { LanguageSwitcher } from './components/shared/LanguageSwitcher';
 export {
   GitHubLanguageButton,

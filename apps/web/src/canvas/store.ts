@@ -1409,7 +1409,10 @@ function createGroupForNodeIdsInNodes(
   const groupWidth = Math.max(GROUP_MIN_WIDTH, (maxX - minX) + padding * 2)
   const groupHeight = Math.max(GROUP_MIN_HEIGHT, (maxY - minY) + padding * 2)
   const parentAbs = parentNode ? getNodeAbsPosition(parentNode, nodesById) : { x: 0, y: 0 }
-  const groupLabel = typeof name === 'string' && name.trim() ? name.trim() : $t('组 {{no}}', { no: nextGroupNo })
+  // 默认组名是 UI 文案：label 存中文原文兜底 + labelI18nKey/Params，由 GroupNode 渲染期翻译；
+  // 用户显式命名的组属于用户数据，不设置 key。
+  const customGroupName = typeof name === 'string' && name.trim() ? name.trim() : ''
+  const groupLabel = customGroupName || ('组 ' + nextGroupNo)
 
   const groupNode = enforceNodeSelectability({
     id: groupId,
@@ -1421,6 +1424,7 @@ function createGroupForNodeIdsInNodes(
     focusable: true,
     data: {
       label: groupLabel,
+      ...(customGroupName ? null : { labelI18nKey: '组 {{no}}', labelI18nParams: { no: nextGroupNo } }),
       isGroup: true,
     },
     selected: false,
@@ -2919,7 +2923,10 @@ export const useRFStore = create<RFState>((set, get) => ({
     const groupWidth = Math.max(GROUP_MIN_WIDTH, (maxX - minX) + padding * 2)
     const groupHeight = Math.max(GROUP_MIN_HEIGHT, (maxY - minY) + padding * 2)
     const parentAbs = parentNode ? getNodeAbsPosition(parentNode, nodesById) : { x: 0, y: 0 }
-    const groupLabel = typeof name === 'string' && name.trim() ? name.trim() : $t('组 {{no}}', { no: nextGroupNo })
+    // 默认组名是 UI 文案：label 存中文原文兜底 + labelI18nKey/Params，由 GroupNode 渲染期翻译；
+    // 用户显式命名的组属于用户数据，不设置 key。
+    const customGroupName = typeof name === 'string' && name.trim() ? name.trim() : ''
+    const groupLabel = customGroupName || ('组 ' + nextGroupNo)
 
     const groupNode = enforceNodeSelectability({
       id: groupId,
@@ -2931,6 +2938,7 @@ export const useRFStore = create<RFState>((set, get) => ({
       focusable: true as any,
       data: {
         label: groupLabel,
+        ...(customGroupName ? null : { labelI18nKey: '组 {{no}}', labelI18nParams: { no: nextGroupNo } }),
         isGroup: true,
       },
       selected: true,

@@ -2,10 +2,13 @@ import React from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { Handle, Position } from '@xyflow/react'
 import { $ } from '../i18n'
+import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
 
 type Data = { label?: string; kind: 'io-in' | 'io-out'; types?: string[] }
 
 export default function IONode(props: NodeProps): JSX.Element {
+  // 订阅画布语言：入口/出口是渲染期 $() 文案，语言切换后需重渲染
+  useCanvasLanguage()
   const { selected } = props
   const data = (props.data || {}) as Data
   const isIn = data.kind === 'io-in'

@@ -1,6 +1,7 @@
 import React from 'react'
 import { Group, Loader, Progress, Text } from '@mantine/core'
 import { $ } from '../../../i18n'
+import { useCanvasLanguage } from '../../../i18n/useCanvasLanguage'
 
 type GenerationOverlayProps = {
   visible: boolean
@@ -15,6 +16,8 @@ function clampProgress(value: unknown): number | null {
 }
 
 export function GenerationOverlay({ visible, status, progress }: GenerationOverlayProps) {
+  // 订阅画布语言：本组件被 React.memo 缓存且含 $('生成中') 等文案，必须自行订阅才能即时切换
+  useCanvasLanguage()
   if (!visible) return null
   const pct = clampProgress(progress)
   const label =

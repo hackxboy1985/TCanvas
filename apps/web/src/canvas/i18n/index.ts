@@ -494,26 +494,71 @@ const LENS_LOCALE_STORAGE_KEY = 'lens_locale'
 /** 画布自身语言偏好键（历史行为，保留） */
 const CANVAS_LANGUAGE_STORAGE_KEY = 'tapcanvas-language'
 
+/** 画布支持的语言（与词表一一对应） */
+export type CanvasLanguage = 'zh' | 'en';
+
 // 当前语言
-let currentLanguage: 'zh' | 'en' = 'zh';
+let currentLanguage: CanvasLanguage = 'zh';
+
+/**
+ * 语言订阅监听器集合。
+ *
+ * <p>语言切换是运行时行为（顶栏语言按钮），需要让已挂载的 React 组件重新渲染，
+ * 因此用「订阅 + useSyncExternalStore」代替轮询；未订阅时保持原先的同步读取语义。</p>
+ */
+const languageListeners = new Set<() => void>();
+
+/**
+ * 订阅语言变化（供 useCanvasLanguage 内部使用，也可手动订阅）。
+ *
+ * @param listener 语言真正变化时被调用的监听器
+ * @returns 取消订阅函数；重复调用安全
+ */
+export function subscribeLanguage(listener: () => void): () => void {
+  languageListeners.add(listener);
+  return () => {
+    languageListeners.delete(listener);
+  };
+}
+
+/** 通知所有语言监听器（只在语言真正变化时调用） */
+function notifyLanguageChange(): void {
+  // 复制一份再遍历：监听器内部退订不应影响本轮通知
+  const listeners = Array.from(languageListeners);
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      // 单个监听器异常不能阻断其它订阅者
+      console.error('[i18n] 语言变化监听器执行失败:', error);
+    }
+  }
+}
 
 /**
  * 获取当前语言
  */
-export function getCurrentLanguage(): 'zh' | 'en' {
+export function getCurrentLanguage(): CanvasLanguage {
   return currentLanguage;
 }
 
 /**
- * 设置当前语言
+ * 设置当前语言。
+ *
+ * <p>仅当语言真正变化时才通知订阅者：重复设置同一语言不会触发多余渲染。
+ * localStorage 写入行为保持不变（历史行为：每次设置都落盘）。</p>
  */
-export function setLanguage(lang: 'zh' | 'en'): void {
+export function setLanguage(lang: CanvasLanguage): void {
+  const changed = lang !== currentLanguage;
   currentLanguage = lang;
   // 保存到本地存储
   if (typeof window !== 'undefined') {
     localStorage.setItem(CANVAS_LANGUAGE_STORAGE_KEY, lang);
   }
+  if (changed) notifyLanguageChange();
 }
+
+
 
 /** 把各种来源的语言标识归一化为画布支持的 zh/en（如 en-US → en、zh-CN → zh） */
 function normalizeLanguage(raw: string | null | undefined): 'zh' | 'en' | null {
@@ -612,7 +657,9 @@ export function $t(text: string, params?: Record<string, string | number>): stri
 }
 
 /**
- * React Hook
+ * React Hook（历史行为：非响应式，返回值不随 setLanguage 重新渲染）。
+ *
+ * <p>需要「切换语言后立即刷新」的组件请使用 ./useCanvasLanguage 里的 useCanvasLanguage。</p>
  */
 export function useI18n() {
   return {
