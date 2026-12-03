@@ -17,6 +17,8 @@ function isTextInputElement(target: EventTarget | null) {
 function handleDeleteShortcut(e: KeyboardEvent, isTextInput: boolean, removeSelected: () => void) {
   if ((e.key === 'Delete' || e.key === 'Backspace') && !isTextInput) {
     e.preventDefault()
+    // 参考选择期间不执行删除：目标节点被固定在选中态，避免误删正在添加参考的分镜
+    if (useUIStore.getState().canvasReferencePicker) return
     removeSelected()
   }
 }

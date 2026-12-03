@@ -60,6 +60,7 @@ import { formatErrorMessage } from './utils/formatErrorMessage'
 import { getPointToRectDistance, screenPathIntersectsRect } from './utils/connectionAutoSnap'
 import { getNodeAbsPosition, getNodeAbsRect, getNodeSize } from './utils/nodeBounds'
 import { focusNodeInViewport } from './utils/nodeFocus'
+import { resolveReferencePickerSelected } from './utils/referencePickerSelection'
 import { downloadGroupAssets } from './utils/groupAssetDownload'
 import { GroupTemplateModal, type TemplateSaveMode, type TemplateVisibility } from './components/GroupTemplateModal'
 import { CanvasBottomToolbar } from './components/CanvasBottomToolbar'
@@ -409,6 +410,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const setRestoreViewport = useUIStore(s => s.setRestoreViewport)
   const canvasReferencePicker = useUIStore((s) => s.canvasReferencePicker)
   const closeCanvasReferencePicker = useUIStore((s) => s.closeCanvasReferencePicker)
+  // 参考选择的目标节点身份提前声明：节点变更锁定与投影高亮都要在组件前段使用
+  const referencePickerTargetId = canvasReferencePicker?.targetNodeId ?? ''
   const markCanvasReferencePickerSourceRemoved = useUIStore((s) => s.markCanvasReferencePickerSourceRemoved)
   const deleteNode = useRFStore(s => s.deleteNode)
   const deleteEdge = useRFStore(s => s.deleteEdge)
@@ -1885,15 +1888,22 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     const safeChanges = (changes || []).filter((ch) => ch?.type !== 'remove')
     if (safeChanges.length === 0) return
 
+    // 参考选择期间锁定选中：点空白/框选产生的 select 变更不写入 store，
+    // 否则会把目标节点的高亮清掉，并向撤销历史塞入无意义的快照。
+    const effectiveChanges = referencePickerTargetId
+      ? safeChanges.filter((ch) => ch?.type !== 'select')
+      : safeChanges
+    if (effectiveChanges.length === 0) return
+
     // Some drag sequences can emit position changes without an explicit `dragging` flag.
     // Normalize them while the local drag lifecycle is active so store-side history and
     // layout logic do not misclassify drag ticks as ordinary position updates.
     const normalizedChanges = dragging
-      ? safeChanges.map((ch) => {
+      ? effectiveChanges.map((ch) => {
         if (ch?.type !== 'position' || !ch?.position || typeof ch?.dragging === 'boolean') return ch
         return { ...ch, dragging: true }
       })
-      : safeChanges
+      : effectiveChanges
 
     const threshold = 6
     const positionChanges = normalizedChanges.filter((ch) => ch?.type === 'position' && ch?.position)
@@ -1947,7 +1957,18 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     })
     if (!compacted.length) return
     onNodesChange(compacted)
-  }, [dragging, onNodesChange])
+  }, [dragging, onNodesChange, referencePickerTargetId])
+
+  // 参考选择期间同样锁定连线选中：框选产生的 edge select 变更不写入 store，
+  // 避免每次框选都往撤销历史里塞一条快照。
+  const handleEdgesChange = useCallback((changes: Parameters<typeof onEdgesChange>[0]) => {
+    if (!referencePickerTargetId) {
+      onEdgesChange(changes)
+      return
+    }
+    const filtered = changes.filter((change) => change.type !== 'select')
+    if (filtered.length) onEdgesChange(filtered)
+  }, [onEdgesChange, referencePickerTargetId])
 
   const computeBestSnapTarget = useCallback((client: { x: number; y: number }): SnapTarget | null => {
     const from = connectFromRef.current
@@ -2141,7 +2162,6 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     return true
   }, [createsCycle, edges, handleConnect, nodes, pickDefaultSourceHandle, pickDefaultTargetHandle])
 
-  const referencePickerTargetId = canvasReferencePicker?.targetNodeId ?? ''
   const referencePickerBlockedSourceIds = useMemo(() => {
     if (!referencePickerTargetId) return new Set<string>()
     const blocked = new Set<string>(canvasReferencePicker?.blockedSourceNodeIds ?? [])
@@ -3061,6 +3081,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       return {
         ...node,
         dragHandle,
+        // 目标高亮与顶部提示共用选择器身份，不随普通选择事件丢失或转移到参考节点。
+        selected: resolveReferencePickerSelected(node, referencePickerTargetId),
         // 参考选择模式：候选节点悬停提示「选择 xxx」，已关联节点提示「取消选择」，
         // 点击都交给 onNodeClick 处理，不进入节点选中/编辑态。
         ...(isReferencePickerCandidate
@@ -3087,6 +3109,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     return {
       ...node,
       dragHandle,
+      // 被可见性过滤的目标节点同样保持选中态语义（仍以 0.12 透明度弱化显示）
+      selected: resolveReferencePickerSelected(node, referencePickerTargetId),
       draggable: false,
       selectable: false,
       focusable: false,
@@ -3106,6 +3130,26 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     const targetExists = nodes.some((node) => node.id === referencePickerTargetId)
     if (!targetExists) closeCanvasReferencePicker()
   }, [closeCanvasReferencePicker, nodes, referencePickerTargetId])
+
+  // 参考选择期间目标节点始终处于选中态（与顶部提示一致）：
+  // 进入时收敛为「只选目标」，被其他选择行为改动时立即拉回，保证高亮与真实选中不分叉。
+  useEffect(() => {
+    if (!referencePickerTargetId) return
+    useRFStore.setState((state) => {
+      const targetExists = state.nodes.some((node) => node.id === referencePickerTargetId)
+      if (!targetExists) return state
+      const onlyTargetSelected = state.nodes.every(
+        (node) => Boolean(node.selected) === (node.id === referencePickerTargetId),
+      )
+      if (onlyTargetSelected) return state
+      return {
+        nodes: state.nodes.map((node) => ({
+          ...node,
+          selected: node.id === referencePickerTargetId,
+        })),
+      }
+    })
+  }, [referencePickerTargetId, selectedNodeIds])
 
   // Edge highlight when connected to a selected node
   const selectedIds = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds])
@@ -3472,6 +3516,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
 
           if ((e.key === 'Delete' || e.key === 'Backspace') && !isTextInput) {
             e.preventDefault()
+            // 参考选择期间不执行删除，避免误删正在添加参考的目标分镜
+            if (referencePickerTargetId) return
             useRFStore.getState().removeSelected()
           }
         }}
@@ -3547,7 +3593,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         nodes={styledViewNodes}
         edges={viewEdges}
         onNodesChange={viewOnly ? undefined : handleNodesChange}
-        onEdgesChange={viewOnly ? undefined : onEdgesChange}
+        onEdgesChange={viewOnly ? undefined : handleEdgesChange}
         onConnect={viewOnly ? undefined : handleConnect}
         onEdgeMouseEnter={viewOnly ? undefined : (_evt, edge) => useUIStore.getState().hoverEdge(edge.id)}
         onEdgeMouseLeave={viewOnly ? undefined : () => useUIStore.getState().unhoverEdgeSoon()}
