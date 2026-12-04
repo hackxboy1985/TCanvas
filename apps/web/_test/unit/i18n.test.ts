@@ -23,6 +23,15 @@ describe('i18n helpers', () => {
     expect($t('你好，{{name}}', { name: 'TapCanvas' })).toBe('你好，TapCanvas')
   })
 
+  it('translates skill earnings terms and interpolates pagination', () => {
+    setLanguage('en')
+    expect($('收益明细')).toBe('Earnings details')
+    expect($('合计积分')).toBe('Total credits')
+    expect($('收益积分')).toBe('Credits earned')
+    expect($t('第 {{num}} 集', { num: 3 })).toBe('Episode 3')
+    expect($t('第 {{page}} / {{pages}} 页', { page: 2, pages: 5 })).toBe('Page 2 of 5')
+  })
+
   it('persists selected language to localStorage', () => {
     setLanguage('en')
     expect(getCurrentLanguage()).toBe('en')
