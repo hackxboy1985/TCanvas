@@ -2,6 +2,10 @@
 node_modules/
 .pnpm-store/
 dist/
+# 画布构建时临时创建的带后缀产物目录（dist-release-* / dist-stage-* / dist.old-* / dist.bak-*），
+# 仅用于部署前暂存，不参与版本管理；此前未忽略导致仓库里堆积了 53MB 未跟踪目录。
+apps/web/dist-*/
+apps/web/dist.*/
 # pnpm --filter agents deploy 生成的自包含部署目录（Docker 构建上下文，构建产物不入库，脚本每次重建）
 agents-deploy/
 .graphify-venv
