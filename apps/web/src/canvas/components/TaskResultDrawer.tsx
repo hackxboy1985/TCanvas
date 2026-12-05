@@ -657,6 +657,10 @@ export function TaskResultDrawer({
     [target],
   )
 
+  // 资产分类必须声明在 confirmAdopt 之前：confirmAdopt 的依赖数组会读取它，
+  // 原实现声明在 useCallback 之后，构建后会触发 TDZ「Cannot access before initialization」。
+  const assetCategory = target ? ASSET_CATEGORY_BY_KIND[target.kind] : undefined
+
   /**
    * 提交采纳：调后端落库，成功后通知宿主同步画布节点。
    *
@@ -785,11 +789,8 @@ export function TaskResultDrawer({
    */
   const adoptStoryboardId = target?.kind === 'storyboard' ? target.storyboardId : undefined
   const canAdoptToCanvas = target?.kind === 'canvas'
-  /**
-   * 业务资产节点（角色/场景/道具）：采纳 = 调关联接口把结果图写回资产，再同步画布投影。
-   * 此前这类节点在右侧抽屉里没有采纳入口，用户只能去节点内嵌面板操作，口径不一致。
-   */
-  const assetCategory = target ? ASSET_CATEGORY_BY_KIND[target.kind] : undefined
+  // 业务资产节点（角色/场景/道具）：采纳 = 调关联接口把结果图写回资产，再同步画布投影。
+  // 此前这类节点在右侧抽屉里没有采纳入口，用户只能去节点内嵌面板操作，口径不一致。
   const canAdoptToAsset = Boolean(target && assetCategory && target.entityId && target.dramaId)
   const canAdopt = Boolean(adoptStoryboardId) || canAdoptToCanvas || canAdoptToAsset
   /** 当前采纳草稿选中的结果（用于弹窗预览与按钮文案） */
