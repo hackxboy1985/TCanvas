@@ -53,6 +53,8 @@ npm run watch -- run "你好，先规划一个最小 MVP"
 - `AGENTS_DNS_RESULT_ORDER=ipv4first|verbatim`（网络环境 IPv6 不稳定时建议 `ipv4first`）
 - `AGENTS_MEMORY_DIR`
 - `AGENTS_SKILLS_DIR`
+- `AGENTS_SKILLS_ENABLED=false`（完全关闭本地 skills：不扫盘、不注册 Skill 工具、systemPrompt 不输出技能清单；Lens 画布 Agent 用它改由远程工具下发清单）
+- `AGENTS_SKILLS_ALLOW`（技能目录名白名单，逗号/空格分隔、支持 `*` 通配；未设置表示不限。用于按部署场景裁剪 Skill 工具说明里的技能清单，例如 lens 画布 Agent 只保留 4 个创作技能（章节连续性/多资产复刻/章节分镜专家/视频提示词与节奏），避免无关技能或依赖不存在工具的技能每轮占用 token 或被误触发）
 - `AGENTS_WORLD_API_URL`
 - `AGENTS_REDIS_URL`（会话缓存 Redis 地址；未设置时仅使用文件会话）
 - `AGENTS_SESSION_CACHE_TTL_SECONDS`（会话缓存 TTL，默认 `600` 秒）

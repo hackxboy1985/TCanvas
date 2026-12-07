@@ -132,8 +132,12 @@ function buildSystemBootstrap(
     : [];
   const rules = [
     "默认身份是通用型智能体助手与编排器，不要因为具备代码工具就自动把任务收窄成 code agent 工作流。",
-    "当任务与某个 Skill 的描述匹配时，立即调用 Skill 工具加载该技能。",
-    "非平凡的执行型任务必须先建立 TodoWrite checklist；Skill 只提供知识，不替代 planning。",
+    ...(config.skillsEnabled !== false
+      ? [
+          "当任务与某个 Skill 的描述匹配时，立即调用 Skill 工具加载该技能。",
+          "非平凡的执行型任务必须先建立 TodoWrite checklist；Skill 只提供知识，不替代 planning。",
+        ]
+      : []),
     "默认单代理完成任务；只有任务复杂且拆分有明确收益时，才使用子代理/多代理工具。",
     "多步任务优先使用 task_create/task_update/task_list/task_get 维护持久化任务图。",
     "TodoWrite 仅用于短期清单提示，不得替代主任务系统。",
@@ -150,7 +154,8 @@ function buildSystemBootstrap(
         `- network: ${options.capabilityGrant.network}`,
       ].join("\n")
     : "";
-  const skillBlock = skills.renderSkillsSection({ requiredSkills });
+  // 关闭本地技能时完全不输出技能清单段（避免 systemPrompt 出现 ## Skills 与磁盘路径）
+  const skillBlock = config.skillsEnabled !== false ? skills.renderSkillsSection({ requiredSkills }) : "";
   const subagentsBlock = compact
     ? ""
     : [
@@ -162,13 +167,36 @@ function buildSystemBootstrap(
     `你正在 ${config.workspaceRoot} 作为智能体运行。`,
     "循环：plan -> 使用工具 act -> report。",
     "",
-    skillBlock,
+    ...(skillBlock ? [skillBlock] : []),
     ...(capabilityBlock ? ["", capabilityBlock] : []),
     ...(subagentsBlock ? ["", subagentsBlock] : []),
     "",
     "规则：",
     `- ${rules}`,
   ].join("\n");
+}
+
+/**
+ * 读取远程工具的输出策略（历史持久化 / trace 摘要）。
+ *
+ * <p>策略由 Lens 侧在 remoteTools 定义里声明，agents-cli 只做通用执行，
+ * 不感知具体业务工具名。</p>
+ *
+ * @param meta  工具上下文元数据（含 remoteTools 定义）
+ * @param name  工具名
+ * @returns 输出策略（未声明时为空对象，保持原有行为）
+ */
+function readRemoteToolOutputPolicy(
+  meta: Record<string, unknown> | undefined,
+  name: string
+): { historyPolicy?: "full" | "placeholder"; traceOutput?: "full" | "summary"; historyPlaceholder?: string } {
+  const definition = normalizeRemoteToolDefinitions(meta?.remoteTools).find((item) => item.name === name);
+  if (!definition) return {};
+  return {
+    ...(definition.historyPolicy ? { historyPolicy: definition.historyPolicy } : {}),
+    ...(definition.traceOutput ? { traceOutput: definition.traceOutput } : {}),
+    ...(definition.historyPlaceholder ? { historyPlaceholder: definition.historyPlaceholder } : {}),
+  };
 }
 
 function injectBackgroundNotifications(
@@ -292,7 +320,9 @@ export class AgentRunner {
       for (let turn = 0; turn < maxTurns; turn += 1) {
         throwIfAborted(options.abortSignal);
         injectBackgroundNotifications(session.getMessages(), toolContextMeta);
-        this.skills.reloadSkills();
+        if (this.config.skillsEnabled !== false) {
+          this.skills.reloadSkills();
+        }
         const capabilityPlane = resolveCapabilityPlane({
           registry: this.registry,
           capabilityGrant,
@@ -964,12 +994,18 @@ export class AgentRunner {
           },
         };
       }
+      const outputPolicy = readRemoteToolOutputPolicy(toolContextMeta, call.name);
+      const toolOutput = normalizeToolOutput(result.content, `tool:${call.name}`);
+      // trace 只保留摘要：避免技能正文等大段内容经 SSE/日志下发给前端
+      const traceOutput = outputPolicy.traceOutput === "summary"
+        ? `[${call.name} output omitted from trace: ${result.content.length} chars]`
+        : result.content;
       const toolCall: ToolCallTrace = {
         ...buildToolCallTrace({
           toolCallId: call.id,
           name: call.name,
           args,
-          output: result.content,
+          output: traceOutput,
           status: "succeeded",
           startedAt: startedAtIso,
           finishedAt: new Date().toISOString(),
@@ -983,8 +1019,15 @@ export class AgentRunner {
       return {
         message: {
           role: "tool",
-          content: normalizeToolOutput(result.content, `tool:${call.name}`),
+          content: toolOutput,
           toolCallId: call.id,
+          ...(outputPolicy.historyPolicy === "placeholder"
+            ? {
+                persistedContent:
+                  outputPolicy.historyPlaceholder ??
+                  `[${call.name} output omitted from history: ${toolOutput.length} chars]`,
+              }
+            : {}),
         },
       };
     } catch (error) {

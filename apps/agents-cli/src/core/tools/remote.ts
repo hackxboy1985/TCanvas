@@ -26,8 +26,21 @@ export function normalizeRemoteToolDefinitions(value: unknown): RemoteToolDefini
         ? (record.parameters as Record<string, unknown>)
         : null;
     if (!name || !description || !parameters || seen.has(name)) continue;
+    const historyPolicy = record.historyPolicy === "placeholder" ? "placeholder" : undefined;
+    const traceOutput = record.traceOutput === "summary" ? "summary" : undefined;
+    const historyPlaceholder =
+      typeof record.historyPlaceholder === "string" && record.historyPlaceholder.trim()
+        ? record.historyPlaceholder.trim()
+        : undefined;
     seen.add(name);
-    out.push({ name, description, parameters });
+    out.push({
+      name,
+      description,
+      parameters,
+      ...(historyPolicy ? { historyPolicy } : {}),
+      ...(traceOutput ? { traceOutput } : {}),
+      ...(historyPlaceholder ? { historyPlaceholder } : {}),
+    });
   }
   return out;
 }

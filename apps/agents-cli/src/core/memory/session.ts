@@ -31,13 +31,30 @@ export function loadSessionMessages(store: SessionStore): Message[] {
   return readSessionMessagesFromFile(sessionFilePath(store), store.maxMessages ?? DEFAULT_MAX_MESSAGES);
 }
 
+/**
+ * 落盘/外部序列化投影：persistedContent 存在时替换 content。
+ *
+ * <p>远程工具（如技能正文）只在当前 run 内让模型看到全文，持久层只保留占位，
+ * 避免上下文随会话无限增长；assistant.toolCalls 与 tool 消息保持成对。</p>
+ *
+ * @param message 原始消息
+ * @returns 投影后的消息（不修改原对象）
+ */
+export function projectMessageForPersistence(message: Message): Message {
+  if (message.persistedContent == null) return message;
+  const { persistedContent, ...rest } = message;
+  return { ...rest, content: persistedContent };
+}
+
 export function saveSessionMessages(store: SessionStore, messages: Message[]) {
   const filePath = sessionFilePath(store);
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
 
   const clamped = clampMessages(
-    messages.filter((message) => message.ephemeral !== true),
+    messages
+      .filter((message) => message.ephemeral !== true)
+      .map(projectMessageForPersistence),
     store.maxMessages ?? DEFAULT_MAX_MESSAGES,
   );
   const out = clamped.map((m) => JSON.stringify(m)).join("\n");

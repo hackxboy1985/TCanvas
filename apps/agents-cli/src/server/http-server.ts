@@ -11,7 +11,7 @@ import type {
   Message,
   ToolPolicySummary,
 } from "../types/index.js";
-import { listSessionSummaries, loadSessionMessages, saveSessionMessages } from "../core/memory/session.js";
+import { listSessionSummaries, loadSessionMessages, projectMessageForPersistence, saveSessionMessages } from "../core/memory/session.js";
 import path from "node:path";
 import { createClient } from "redis";
 import type { CollabAgentManager } from "../core/tools/collab.js";
@@ -1724,7 +1724,11 @@ export function startAgentsHttpServer(
       await client.setEx(
         key,
         redisTtlSeconds,
-        JSON.stringify(history.filter((message) => message.ephemeral !== true)),
+        JSON.stringify(
+          history
+            .filter((message) => message.ephemeral !== true)
+            .map(projectMessageForPersistence),
+        ),
       );
       console.log(`[agents] redis session saved key=${key} messages=${history.length} ttlSeconds=${redisTtlSeconds}`);
     } catch (err: unknown) {
@@ -1890,7 +1894,16 @@ export function startAgentsHttpServer(
       const pathname = url.pathname || "/";
 
       if (method === "GET" && pathname === "/health") {
-        return json(res, 200, { ok: true });
+        // 能力声明：Lens 侧发布前会校验，避免旧镜像静默丢失新能力
+        const skillsEnabled = String(process.env.AGENTS_SKILLS_ENABLED || "true").trim().toLowerCase() !== "false";
+        return json(res, 200, {
+          ok: true,
+          capabilities: {
+            skillsEnabled,
+            remoteToolHistoryPolicy: true,
+            remoteToolTracePolicy: true,
+          },
+        });
       }
 
       if (!requireAuth(req)) {

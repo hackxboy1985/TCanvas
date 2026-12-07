@@ -6,6 +6,8 @@ export type Message = {
   toolCallId?: string;
   toolCalls?: ToolCall[];
   ephemeral?: boolean;
+  /** 落盘/对外序列化时用于替换 content 的文本（远程工具正文不进历史） */
+  persistedContent?: string;
 };
 
 export type ToolDefinition = {
@@ -14,7 +16,14 @@ export type ToolDefinition = {
   parameters: Record<string, unknown>;
 };
 
-export type RemoteToolDefinition = ToolDefinition;
+export type RemoteToolDefinition = ToolDefinition & {
+  /** 历史持久化策略：placeholder=落盘时用占位文本替换结果正文（当前 run 内仍可见全文） */
+  historyPolicy?: "full" | "placeholder";
+  /** trace/SSE 输出策略：summary=只输出摘要，不下发正文 */
+  traceOutput?: "full" | "summary";
+  /** historyPolicy=placeholder 时的占位文本（由远程工具定义提供） */
+  historyPlaceholder?: string;
+};
 
 export type ToolCall = {
   id: string;
@@ -178,6 +187,8 @@ export type AgentConfig = {
   stream: boolean;
   memoryDir: string;
   skillsDir: string;
+  /** 是否启用本地 skills 目录与 Skill 工具（false 时完全关闭该能力；未设置视为启用） */
+  skillsEnabled?: boolean;
   workspaceRoot: string;
   worldApiUrl: string;
   maxTurns: number;

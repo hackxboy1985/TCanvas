@@ -1111,6 +1111,8 @@ export interface LensCanvasEntryConfig {
   storyboardEntryVisible: boolean
   /** 画布右下角是否显示「展开AI对话」气泡入口 */
   agentChatEntryVisible: boolean
+  /** 画布 AI 对话标题区是否显示「SKILL 超市」按钮（默认隐藏，需管理端开启） */
+  skillMarketEntryVisible: boolean
 }
 
 /**
@@ -1128,6 +1130,8 @@ export async function getCanvasEntryConfig(): Promise<LensCanvasEntryConfig | nu
     projectEntryVisible: data.projectEntryVisible !== false,
     storyboardEntryVisible: data.storyboardEntryVisible !== false,
     agentChatEntryVisible: data.agentChatEntryVisible !== false,
+    // SKILL 超市按钮默认隐藏：后端返回显式 true 才显示
+    skillMarketEntryVisible: data.skillMarketEntryVisible === true,
   }
 }
 

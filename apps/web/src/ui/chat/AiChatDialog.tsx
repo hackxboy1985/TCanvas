@@ -2,7 +2,7 @@ import React from 'react'
 import { createEmptyLensChatComposerState, isLensChatHistoryRequestCurrent } from './lensChatSessionState'
 import { ChatMentionComposer, type ChatMention, type ChatMentionComposerHandle } from './ChatMentionComposer'
 import { ActionIcon, Badge, Button, Group, Menu, Modal, Paper, ScrollArea, Stack, Text, Tooltip } from '@mantine/core'
-import { IconArrowsMaximize, IconArrowsMinimize, IconBook2, IconChevronDown, IconChevronUp, IconHistory, IconMessageCircle, IconMessagePlus, IconPaperclip, IconPhoto, IconSend2, IconSparkles, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
+import { IconArrowsMaximize, IconArrowsMinimize, IconBook2, IconBuildingStore, IconChevronDown, IconChevronUp, IconHistory, IconMessageCircle, IconMessagePlus, IconPaperclip, IconPhoto, IconSend2, IconSparkles, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
 import ReactMarkdown from 'react-markdown'
 import {
   normalizeStoryboardSelectionContext,
@@ -37,6 +37,7 @@ import {
 } from '../../api/lensAgentChat'
 import type { LensChatHistoryMessage, LensChatSessionSummary } from '../../api/lensAgentChat'
 import type { LensAgentSkill } from './lensAgentSkills'
+import { LensSkillMarketModal, formatSkillDescriptionPlainText, type SkillMarketItem } from './lens-skill-market'
 import { toast } from '../toast'
 import { resolveNonOverlappingPosition, useRFStore } from '../../canvas/store'
 import { isImageKind } from '../../canvas/utils/edgeRules'
@@ -1264,6 +1265,8 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   gycanvas_executions_list: $('查询任务进度'),
   gycanvas_split_storyboard: $('拆分镜'),
   gycanvas_run_canvas_nodes: $('生成图片/视频'),
+  gycanvas_skill_load: $('加载技能'),
+  gycanvas_skill_unload: $('卸载技能'),
   // 旧前缀兜底（历史会话/tapcanvas 主站协议仍可能带旧名）
   tapcanvas_flow_get: $('读取画布'),
   tapcanvas_flow_patch: $('修改画布'),
@@ -1988,7 +1991,7 @@ function ChatBubble({
   )
 }
 
-export default function AiChatDialog({ className }: { className?: string }): JSX.Element | null {
+export default function AiChatDialog({ className, skillMarketEntryVisible = false }: { className?: string; skillMarketEntryVisible?: boolean }): JSX.Element | null {
   const cardRef = React.useRef<HTMLDivElement | null>(null)
   const initialLayoutPreference = React.useMemo(() => readAiChatLayoutPreference(), [])
   const [mode, setMode] = React.useState<'compact' | 'expanded' | 'maximized'>(initialLayoutPreference.mode)
@@ -2060,6 +2063,21 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
   const [lensAgentSkills, setLensAgentSkills] = React.useState<LensAgentSkill[]>([])
   const [lensAgentSkillsLoading, setLensAgentSkillsLoading] = React.useState(false)
   const [lensActiveSkill, setLensActiveSkill] = React.useState<LensAgentSkill | null>(null)
+  // SKILL 超市弹层（lens 画布专属入口）
+  const [skillMarketOpened, setSkillMarketOpened] = React.useState(false)
+
+  // 超市「使用」：复用现有 lensActiveSkill/skillKey 流程，不新增聊天请求字段
+  const handleUseMarketSkill = React.useCallback((item: SkillMarketItem) => {
+    // 输入区只展示纯文本摘要，避免把 Markdown/HTML 原文带进技能徽标提示
+    setLensActiveSkill({ key: item.skillKey, name: item.name, description: formatSkillDescriptionPlainText(item.description) })
+    setSkillMarketOpened(false)
+    toast($t('已启用技能：{{name}}', { name: item.name }), 'success')
+  }, [])
+
+  // 删除自己的技能：若删的是当前技能，立即清空输入区徽标
+  const handleMarketSkillDeleted = React.useCallback((skillKey: string) => {
+    setLensActiveSkill((prev) => (prev?.key === skillKey ? null : prev))
+  }, [])
   // 用户 @ 引用的画布节点（最多 5 个，随对话请求传 contextNodeIds）
   const [lensMentionedNodes, setLensMentionedNodes] = React.useState<ChatMention[]>([])
   // @ 弹层候选项与当前查询串（null=未在 @ 输入态）
@@ -4172,6 +4190,26 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
     </Menu>
   )
 
+  // SKILL 超市入口：lens 画布专属，点击打开超市大弹层
+  // SKILL 超市按钮：画布模式 + 管理端开关开启时才渲染（默认隐藏）
+  const skillMarketButton = lensCanvasMode && skillMarketEntryVisible ? (
+    <Tooltip className="tc-ai-chat__tooltip" label={sending ? $('正在对话中，请稍后') : $('浏览 SKILL 超市')} withArrow>
+      <Button
+        className="tc-ai-chat__skill-market-toggle"
+        size="xs"
+        radius="sm"
+        variant="light"
+        color="gray"
+        leftSection={<IconBuildingStore className="tc-ai-chat__skill-market-icon" size={14} />}
+        onClick={() => setSkillMarketOpened(true)}
+        disabled={sending}
+        data-testid="skill-market-entry"
+      >
+        {$('SKILL 超市')}
+      </Button>
+    </Tooltip>
+  ) : null
+
   if (activePanel === 'nanoComic') {
     return null
   }
@@ -4347,6 +4385,15 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
           ))}
         </Stack>
       </Modal>
+      {lensCanvasMode ? (
+        <LensSkillMarketModal
+          opened={skillMarketOpened}
+          onClose={() => setSkillMarketOpened(false)}
+          onUse={handleUseMarketSkill}
+          onDeleted={handleMarketSkillDeleted}
+          useDisabled={sending}
+        />
+      ) : null}
       {isMaximized && (
         <div
           aria-hidden="true"
@@ -4432,19 +4479,23 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
                   wrap="nowrap"
                   mt={referenceImages.length > 0 ? 50 : 0}
                 >
-                  <button
-                    type="button"
-                    className="tc-ai-chat__title-button"
-                    aria-label={$('展开对话')}
-                    onClick={expandChat}
-                  >
-                    <Group className="tc-ai-chat__title-group tc-ai-chat__compact-left" gap={10} align="center" wrap="nowrap">
-                      <IconMessageCircle className="tc-ai-chat__title-icon" size={18} />
-                      <Text className="tc-ai-chat__title" size="sm" fw={700}>
-                        {$('AI 对话')}
-                      </Text>
-                    </Group>
-                  </button>
+                  <Group className="tc-ai-chat__compact-left-slot" gap={6} align="center" wrap="nowrap">
+                    <button
+                      type="button"
+                      className="tc-ai-chat__title-button"
+                      aria-label={$('展开对话')}
+                      onClick={expandChat}
+                    >
+                      <Group className="tc-ai-chat__title-group tc-ai-chat__compact-left" gap={10} align="center" wrap="nowrap">
+                        <IconMessageCircle className="tc-ai-chat__title-icon" size={18} />
+                        <Text className="tc-ai-chat__title" size="sm" fw={700}>
+                          {$('AI 对话')}
+                        </Text>
+                      </Group>
+                    </button>
+                    {/* compact 顶部标题行：SKILL 超市入口紧随标题（lens 画布专属） */}
+                    {skillMarketButton}
+                  </Group>
 
                   <div className={composerShellClassName}>
                     <PanelCard className="tc-ai-chat__compact-composer tc-ai-chat__composer" padding="compact">
@@ -4590,6 +4641,25 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
               </Group>
             </Group>
 
+            {/* lens 画布：对话面板顶部工具条，SKILL 超市入口固定在标题下方 */}
+            {lensCanvasMode ? (
+              <Group className="tc-ai-chat__header-toolbar" justify="flex-start" align="center" gap={8} wrap="nowrap">
+                {skillMarketButton}
+                {lensActiveSkill ? (
+                  <Badge
+                    className="tc-ai-chat__header-toolbar-skill-badge"
+                    size="xs"
+                    radius="sm"
+                    variant="light"
+                    color="blue"
+                    title={lensActiveSkill.name}
+                  >
+                    {lensActiveSkill.name}
+                  </Badge>
+                ) : null}
+              </Group>
+            ) : null}
+
             <div className={['tc-ai-chat__body', isEmptyConversation ? 'tc-ai-chat__body--empty' : ''].filter(Boolean).join(' ')}>
               {canShowHistory && (
                 isEmptyConversation ? (
@@ -4693,29 +4763,6 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
                     </Tooltip>
                   </Group>
                 )}
-                {lensCanvasMode && lensActiveSkill ? (
-                  <Group className="tc-ai-chat__active-skill" justify="space-between" align="center" gap={10} mb={8} wrap="nowrap">
-                    <Group className="tc-ai-chat__active-skill-left" gap={8} align="center" wrap="nowrap">
-                      <Badge className="tc-ai-chat__active-skill-badge" size="sm" radius="sm" variant="light" color="blue">
-                        {lensActiveSkill.name}
-                      </Badge>
-                      <Text className="tc-ai-chat__active-skill-hint" size="xs" c="dimmed" lineClamp={1}>
-                        {lensActiveSkill.description}
-                      </Text>
-                    </Group>
-                    <Tooltip className="tc-ai-chat__active-skill-clear-tooltip" label={$('关闭当前技能')} withArrow>
-                      <ActionIcon
-                        className="tc-ai-chat__active-skill-clear"
-                        size="sm"
-                        variant="subtle"
-                        aria-label="clear-lens-skill"
-                        onClick={() => setLensActiveSkill(null)}
-                      >
-                        <IconX className="tc-ai-chat__active-skill-clear-icon" size={14} />
-                      </ActionIcon>
-                    </Tooltip>
-                  </Group>
-                ) : null}
                 {activeSkill ? (
                   <div className="tc-ai-chat__replicate-panel">
                     <Text className="tc-ai-chat__replicate-title" size="xs" fw={700}>
@@ -4772,6 +4819,32 @@ export default function AiChatDialog({ className }: { className?: string }): JSX
                       </button>
                     ))}
                   </div>
+                ) : null}
+                {lensCanvasMode && lensActiveSkill ? (
+                  <Group className="tc-ai-chat__composer-topbar" justify="space-between" align="center" gap={8} mb={8} wrap="nowrap">
+                    <Group className="tc-ai-chat__composer-topbar-left" gap={8} align="center" wrap="nowrap">
+                      <Text className="tc-ai-chat__composer-topbar-label" size="xs" c="dimmed">
+                        {$('当前技能')}
+                      </Text>
+                      <Badge className="tc-ai-chat__active-skill-badge" size="sm" radius="sm" variant="light" color="blue">
+                        {lensActiveSkill.name}
+                      </Badge>
+                      <Text className="tc-ai-chat__active-skill-hint tc-ai-chat__composer-topbar-hint" size="xs" c="dimmed" lineClamp={1}>
+                        {lensActiveSkill.description}
+                      </Text>
+                    </Group>
+                    <Tooltip className="tc-ai-chat__tooltip" label={$('关闭当前技能')} withArrow>
+                      <ActionIcon
+                        className="tc-ai-chat__active-skill-clear"
+                        size="sm"
+                        variant="subtle"
+                        aria-label={$('关闭当前技能')}
+                        onClick={() => setLensActiveSkill(null)}
+                      >
+                        <IconX className="tc-ai-chat__active-skill-clear-icon" size={14} />
+                      </ActionIcon>
+                    </Tooltip>
+                  </Group>
                 ) : null}
                 <Group className="tc-ai-chat__composer-row" gap={10} align="flex-end" wrap="nowrap">
                   <div className="tc-ai-chat__composer-tools">

@@ -13,6 +13,7 @@ const DEFAULT_CONFIG: AgentConfig = {
   stream: true,
   memoryDir: ".agents/memory",
   skillsDir: "skills",
+  skillsEnabled: true,
   workspaceRoot: "",
   worldApiUrl: "",
   maxTurns: 24,
@@ -67,6 +68,10 @@ export function loadConfig(cwd: string): AgentConfig {
       : undefined,
     memoryDir: process.env.AGENTS_MEMORY_DIR,
     skillsDir: process.env.AGENTS_SKILLS_DIR,
+    skillsEnabled:
+      typeof process.env.AGENTS_SKILLS_ENABLED === "string" && process.env.AGENTS_SKILLS_ENABLED.trim()
+        ? process.env.AGENTS_SKILLS_ENABLED.trim().toLowerCase() !== "false"
+        : undefined,
     worldApiUrl: process.env.AGENTS_WORLD_API_URL,
     workspaceRoot: process.env.AGENTS_WORKSPACE_ROOT,
   });

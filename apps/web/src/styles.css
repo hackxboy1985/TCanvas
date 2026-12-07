@@ -7847,6 +7847,108 @@ body {
   min-width: 0;
 }
 
+/* SKILL 超市入口：输入框上方工具条（lens 画布专属） */
+.tc-ai-chat__composer-topbar {
+  padding: 0 2px 8px;
+}
+
+.tc-ai-chat__composer-topbar-left {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tc-ai-chat__composer-topbar-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.tc-ai-chat__composer-topbar-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 当前技能徽标不能被长说明挤成「口…」：徽标不收缩，说明文本负责截断 */
+.tc-ai-chat__composer-topbar-left .tc-ai-chat__active-skill-badge {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tc-ai-chat .tc-ai-chat__skill-market-toggle {
+  flex: 0 0 auto;
+  height: 30px;
+  padding-inline: 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--mantine-color-blue-6) 26%, transparent);
+  background: color-mix(in srgb, var(--mantine-color-blue-6) 11%, transparent);
+  color: var(--mantine-color-blue-6);
+  font-weight: 650;
+}
+
+.tc-ai-chat .tc-ai-chat__skill-market-toggle:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--mantine-color-blue-6) 44%, transparent);
+  background: color-mix(in srgb, var(--mantine-color-blue-6) 18%, transparent);
+}
+
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat .tc-ai-chat__skill-market-toggle {
+  border-color: rgba(96, 165, 250, 0.28);
+  background: rgba(96, 165, 250, 0.12);
+  color: #bfdbfe;
+}
+
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat .tc-ai-chat__skill-market-toggle:hover:not(:disabled) {
+  border-color: rgba(96, 165, 250, 0.46);
+  background: rgba(96, 165, 250, 0.2);
+}
+
+.tc-ai-chat__skill-market-icon {
+  color: currentColor;
+  flex: 0 0 auto;
+}
+
+/* compact 顶部标题行：入口与「AI 对话」标题同一行，不再占用输入区 */
+.tc-ai-chat__compact-left-slot {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.tc-ai-chat__compact-left-slot .tc-ai-chat__skill-market-toggle {
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* 展开/聚焦：标题下方顶部工具条（lens 画布专属），仅一行入口，尽量不挤压消息区 */
+.tc-ai-chat__header-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin-top: -4px;
+  padding: 0 4px 2px;
+  overflow: hidden;
+}
+
+.tc-ai-chat__header-toolbar-skill-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat__header-toolbar {
+  background: transparent;
+}
+
 .tc-ai-chat__send-mode-toggle {
   display: inline-flex;
   align-items: center;

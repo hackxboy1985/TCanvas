@@ -860,6 +860,8 @@ export default function LensCanvasApp(): JSX.Element {
   const batchGeneratingRef = useRef(false)
   // 画布右下角「展开AI对话」气泡入口显隐：默认显示；读取配置失败也保持显示（入口不能因配置接口异常消失）
   const [aiChatEntryVisible, setAiChatEntryVisible] = useState<boolean>(true)
+  // SKILL 超市按钮默认隐藏，由「提示词设置-画布配置」开关显式开启
+  const [skillMarketEntryVisible, setSkillMarketEntryVisible] = useState<boolean>(false)
   // 画布「配置」弹窗（顶部工具栏入口；数据与 lens 配置页同源）
   const [configModalOpened, setConfigModalOpened] = useState<boolean>(false)
 
@@ -1814,7 +1816,10 @@ export default function LensCanvasApp(): JSX.Element {
     void (async () => {
       try {
         const config = await getCanvasEntryConfig()
-        if (alive && config) setAiChatEntryVisible(config.agentChatEntryVisible)
+        if (alive && config) {
+          setAiChatEntryVisible(config.agentChatEntryVisible)
+          setSkillMarketEntryVisible(config.skillMarketEntryVisible)
+        }
       } catch (error) {
         // 读取失败保持默认显示，避免配置接口异常导致对话入口意外消失
         console.warn('[lens-canvas] 读取画布入口配置失败，AI 对话入口按默认显示', error)
@@ -2751,7 +2756,9 @@ export default function LensCanvasApp(): JSX.Element {
       {/* 右下角 AI 对话：复用 tapcanvas 的 AiChatDialog 组件，对话后端在 lens 画布模式下
           由 api/lensAgentChat.ts 改道到 lens 的 /api/canvas/agent/chat。
           入口显隐由「提示词设置-画布配置 → 画布 Agent 对话入口」控制（默认显示）。 */}
-      {aiChatEntryVisible ? <AiChatDialog className="lens-canvas-ai-chat" /> : null}
+      {aiChatEntryVisible ? (
+        <AiChatDialog className="lens-canvas-ai-chat" skillMarketEntryVisible={skillMarketEntryVisible} />
+      ) : null}
     </div>
   )
 }

@@ -54,6 +54,8 @@ export class SkillLoader {
   }
 
   private loadSkills() {
+    // 每次加载都重新读取白名单环境变量，保证 reloadSkills() 后配置变化也能生效
+    const allowPatterns = parseSkillAllowPatterns();
     for (const skillsDir of this.skillDirs) {
       if (!fs.existsSync(skillsDir)) continue;
       const dirs = fs
@@ -62,6 +64,8 @@ export class SkillLoader {
         .map((d) => d.name);
 
       for (const dir of dirs) {
+        // 白名单未配置时不过滤；配置后只加载目录名命中的技能（如 tapcanvas-*）
+        if (allowPatterns.length > 0 && !allowPatterns.some((pattern) => pattern.test(dir))) continue;
         const skillPath = path.join(skillsDir, dir, "SKILL.md");
         try {
           if (!fs.existsSync(skillPath)) continue;
@@ -193,6 +197,30 @@ export class SkillLoader {
 
 function normalizeSkillPath(skillPath: string): string {
   return String(skillPath || "").replace(/\\/g, "/");
+}
+
+/** 技能目录白名单环境变量：逗号或空格分隔，支持 * 通配 */
+const SKILL_ALLOW_ENV = "AGENTS_SKILLS_ALLOW";
+
+/**
+ * 解析技能目录白名单（AGENTS_SKILLS_ALLOW）。
+ *
+ * <p>用于按部署场景裁剪 Skill 工具说明里的技能清单：例如 lens 画布 Agent 只保留
+ * tapcanvas-* 技能，避免写作/PDF/MCP 等无关技能每轮占用 token 或被误触发。</p>
+ *
+ * @returns 匹配技能目录名的正则列表；未配置时返回空数组表示不限制
+ */
+function parseSkillAllowPatterns(): RegExp[] {
+  const raw = String(process.env[SKILL_ALLOW_ENV] || "").trim();
+  if (!raw) return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0)
+    .map((token) => {
+      const escaped = token.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp("^" + escaped.replace(/\*/g, ".*") + "$");
+    });
 }
 
 function unquote(value: string): string {

@@ -1,0 +1,2264 @@
+/**
+ * SKILL 超市样式。
+ *
+ * 视觉对齐 doc/canvas-agent/mockups/skill-market-public.html：
+ * 深色为主、蓝色强调；亮色下使用同一套语义 token 覆盖。
+ * 所有颜色走 CSS 变量，不写死单一主题；卡片/详情只保留一层圆角边框。
+ */
+
+.tc-skill-market {
+  /* 亮色 token（默认） */
+  --tc-sm-bg: linear-gradient(180deg, #ffffff 0%, #f8faff 100%);
+  --tc-sm-panel-solid: #ffffff;
+  --tc-sm-card-bg: #ffffff;
+  --tc-sm-card-hover: #f4f8ff;
+  --tc-sm-card-selected: #edf5ff;
+  --tc-sm-field-bg: #ffffff;
+  --tc-sm-field-hover: #f7faff;
+  --tc-sm-text-1: #111321;
+  --tc-sm-text-2: #4e5969;
+  --tc-sm-text-3: #5b6b82;
+  --tc-sm-text-4: #5f6f84;
+  --tc-sm-line-1: rgba(15, 23, 42, 0.09);
+  --tc-sm-line-2: rgba(15, 23, 42, 0.16);
+  --tc-sm-line-3: rgba(15, 23, 42, 0.24);
+  --tc-sm-accent: #2563eb;
+  --tc-sm-accent-strong: #1d4ed8;
+  --tc-sm-accent-text: #1d4ed8;
+  --tc-sm-accent-soft: #e9f2ff;
+  --tc-sm-accent-soft-strong: #dbeafe;
+  --tc-sm-cyan: #0e7490;
+  --tc-sm-cyan-soft: #e6f9fd;
+  --tc-sm-success: #047857;
+  --tc-sm-success-soft: #e8f8f1;
+  --tc-sm-warning: #b45309;
+  --tc-sm-warning-soft: #fdf3e3;
+  --tc-sm-danger: #dc2626;
+  --tc-sm-danger-soft: #fdecec;
+  --tc-sm-violet: #6d28d9;
+  --tc-sm-violet-soft: #f2edff;
+  --tc-sm-rose: #e11d48;
+  --tc-sm-rose-soft: #fdecf3;
+  --tc-sm-primary-grad: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  --tc-sm-primary-shadow: 0 6px 16px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --tc-sm-modal-shadow: 0 28px 70px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.06);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 14px;
+  background: var(--tc-sm-bg);
+  color: var(--tc-sm-text-1);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  box-shadow: var(--tc-sm-modal-shadow);
+}
+
+:root[data-mantine-color-scheme="dark"] .tc-skill-market {
+  --tc-sm-bg: linear-gradient(180deg, rgba(17, 24, 37, 0.99) 0%, rgba(9, 14, 23, 0.995) 100%);
+  --tc-sm-panel-solid: #0c121c;
+  --tc-sm-card-bg: rgba(255, 255, 255, 0.028);
+  --tc-sm-card-hover: rgba(96, 165, 250, 0.075);
+  --tc-sm-card-selected: rgba(96, 165, 250, 0.12);
+  --tc-sm-field-bg: rgba(255, 255, 255, 0.035);
+  --tc-sm-field-hover: rgba(255, 255, 255, 0.05);
+  --tc-sm-text-1: #edf3ff;
+  --tc-sm-text-2: #aab7ca;
+  --tc-sm-text-3: #8b9bb3;
+  --tc-sm-text-4: #86909c;
+  --tc-sm-line-1: rgba(148, 163, 184, 0.13);
+  --tc-sm-line-2: rgba(148, 163, 184, 0.22);
+  --tc-sm-line-3: rgba(148, 163, 184, 0.32);
+  --tc-sm-accent: #60a5fa;
+  --tc-sm-accent-strong: #3b82f6;
+  --tc-sm-accent-text: #93c5fd;
+  --tc-sm-accent-soft: rgba(96, 165, 250, 0.13);
+  --tc-sm-accent-soft-strong: rgba(96, 165, 250, 0.2);
+  --tc-sm-cyan: #22d3ee;
+  --tc-sm-cyan-soft: rgba(34, 211, 238, 0.12);
+  --tc-sm-success: #34d399;
+  --tc-sm-success-soft: rgba(52, 211, 153, 0.12);
+  --tc-sm-warning: #fbbf24;
+  --tc-sm-warning-soft: rgba(251, 191, 36, 0.11);
+  --tc-sm-danger: #f87171;
+  --tc-sm-danger-soft: rgba(248, 113, 113, 0.11);
+  --tc-sm-violet: #a78bfa;
+  --tc-sm-violet-soft: rgba(167, 139, 250, 0.12);
+  --tc-sm-rose: #fb7185;
+  --tc-sm-rose-soft: rgba(251, 113, 133, 0.14);
+  --tc-sm-primary-grad: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  --tc-sm-primary-shadow: 0 6px 16px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --tc-sm-modal-shadow: 0 32px 90px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+/* Modal 外壳：内容区透明，圆角/边框由 .tc-skill-market 自己承担 */
+.tc-skill-market__modal-content {
+  height: min(86vh, 820px);
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  overflow: hidden;
+  background: transparent !important;
+  box-shadow: none;
+}
+
+.tc-skill-market__modal-body {
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* ---------- 头部 ---------- */
+.tc-skill-market__header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 64px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tc-skill-market__logo {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--tc-sm-accent-soft);
+  color: var(--tc-sm-accent-text);
+}
+
+.tc-skill-market__logo-icon {
+  color: var(--tc-sm-accent-text);
+}
+
+.tc-skill-market__head-copy {
+  min-width: 0;
+}
+
+.tc-skill-market__title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 21px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--tc-sm-text-1);
+}
+
+.tc-skill-market__subtitle {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--tc-sm-text-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tc-skill-market__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.tc-skill-market__head-stat {
+  font-size: 10px;
+  color: var(--tc-sm-text-4);
+  white-space: nowrap;
+}
+
+.tc-skill-market__head-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tc-sm-text-2);
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.tc-skill-market__head-icon:hover:not(:disabled) {
+  background: var(--tc-sm-card-hover);
+  border-color: var(--tc-sm-line-3);
+  color: var(--tc-sm-text-1);
+}
+
+.tc-skill-market__head-icon:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tc-skill-market__head-icon-svg {
+  color: currentColor;
+}
+
+/* 弹层内提示：toast 的 z-index 低于弹层，操作结果必须显示在弹层内部 */
+.tc-skill-market__notice {
+  flex: none;
+  margin: 8px 20px 0;
+  padding: 7px 10px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 8px;
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__notice--success {
+  border-color: var(--tc-sm-success);
+  background: var(--tc-sm-success-soft);
+  color: var(--tc-sm-success);
+}
+
+.tc-skill-market__notice--error {
+  border-color: var(--tc-sm-danger);
+  background: var(--tc-sm-danger-soft);
+  color: var(--tc-sm-danger);
+}
+
+/* ---------- 浏览视图 ---------- */
+.tc-skill-market__browse {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tc-skill-market__tabs-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--tc-sm-text-3);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.tc-skill-market__tab::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tc-sm-accent);
+  opacity: 0;
+  transform: scaleX(0.6);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.tc-skill-market__tab:hover {
+  color: var(--tc-sm-text-2);
+}
+
+.tc-skill-market__tab--active {
+  color: var(--tc-sm-text-1);
+}
+
+.tc-skill-market__tab--active::after {
+  opacity: 1;
+  transform: none;
+}
+
+.tc-skill-market__tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 99px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__tab--active .tc-skill-market__tab-count {
+  color: var(--tc-sm-accent-text);
+  background: var(--tc-sm-accent-soft);
+  border-color: transparent;
+}
+
+.tc-skill-market__tabs-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.tc-skill-market__tabs-note-icon {
+  color: var(--tc-sm-text-4);
+}
+
+/* ---------- 筛选 ---------- */
+.tc-skill-market__filters-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 24px 4px;
+}
+
+.tc-skill-market__search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 238px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.tc-skill-market__search:focus-within {
+  border-color: var(--tc-sm-accent);
+  background: var(--tc-sm-field-hover);
+}
+
+.tc-skill-market__search-icon {
+  color: var(--tc-sm-text-4);
+  flex: none;
+}
+
+.tc-skill-market__search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tc-sm-text-1);
+  font-size: 11.5px;
+  font-family: inherit;
+}
+
+.tc-skill-market__search-input::placeholder {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__select-wrap {
+  position: relative;
+  width: 138px;
+  height: 34px;
+  flex: none;
+}
+
+.tc-skill-market__select {
+  width: 100%;
+  height: 100%;
+  padding: 0 28px 0 10px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-2);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: 0;
+  cursor: pointer;
+}
+
+.tc-skill-market__select:hover {
+  background: var(--tc-sm-field-hover);
+}
+
+.tc-skill-market__select-icon {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--tc-sm-text-4);
+  pointer-events: none;
+}
+
+.tc-skill-market__option {
+  background: var(--tc-sm-panel-solid);
+  color: var(--tc-sm-text-1);
+}
+
+.tc-skill-market__select-wrap--sort {
+  width: 118px;
+}
+
+.tc-skill-market__filters-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tc-skill-market__new-btn {
+  margin-left: 0;
+}
+
+/* ---------- 标签筛选 ---------- */
+.tc-skill-market__tags-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 2px 24px 6px;
+}
+
+.tc-skill-market__tag-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.tc-skill-market__tag-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.tc-skill-market__chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 99px;
+  background: transparent;
+  color: var(--tc-sm-text-3);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+
+.tc-skill-market__chip:hover {
+  border-color: var(--tc-sm-line-3);
+  color: var(--tc-sm-text-2);
+}
+
+.tc-skill-market__chip--active {
+  color: var(--tc-sm-accent-text);
+  border-color: var(--tc-sm-accent);
+  background: var(--tc-sm-accent-soft);
+}
+
+.tc-skill-market__tags-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.tc-skill-market__result-count {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__clear-filters {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--tc-sm-accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tc-skill-market__clear-filters:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 主体 ---------- */
+.tc-skill-market__main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.tc-skill-market__list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 20px 0 24px;
+}
+
+.tc-skill-market__skill-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 4px 12px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tc-sm-line-2) transparent;
+}
+
+.tc-skill-market__skill-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tc-skill-market__skill-scroll::-webkit-scrollbar-thumb {
+  background: var(--tc-sm-line-2);
+  border-radius: 99px;
+}
+
+.tc-skill-market__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 150px);
+  grid-auto-rows: 172px;
+  gap: 12px;
+  align-content: start;
+}
+
+/* ---------- 卡片 ---------- */
+.tc-skill-market__card {
+  position: relative;
+  width: 150px;
+  height: 172px;
+  padding: 9px 9px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 10px;
+  background: var(--tc-sm-card-bg);
+  color: var(--tc-sm-text-1);
+  text-align: center;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+.tc-skill-market__card:hover {
+  background: var(--tc-sm-card-hover);
+  border-color: var(--tc-sm-accent);
+  transform: translateY(-1px);
+}
+
+.tc-skill-market__card--selected {
+  background: var(--tc-sm-card-selected);
+  border-color: var(--tc-sm-accent);
+  box-shadow: 0 0 0 2px var(--tc-sm-accent-soft);
+}
+
+.tc-skill-market__card:focus-visible {
+  outline: 2px solid var(--tc-sm-accent);
+  outline-offset: 2px;
+}
+
+.tc-skill-market__card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tc-skill-market__card-badges-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.tc-skill-market__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.tc-skill-market__badge--system {
+  color: var(--tc-sm-cyan);
+  background: var(--tc-sm-cyan-soft);
+}
+
+.tc-skill-market__badge--mine {
+  color: var(--tc-sm-accent-text);
+  background: var(--tc-sm-accent-soft);
+}
+
+.tc-skill-market__badge--community {
+  color: var(--tc-sm-text-3);
+  background: var(--tc-sm-field-bg);
+  border: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__badge--free {
+  color: var(--tc-sm-success);
+  background: var(--tc-sm-success-soft);
+}
+
+.tc-skill-market__badge--paid {
+  color: var(--tc-sm-warning);
+  background: var(--tc-sm-warning-soft);
+}
+
+.tc-skill-market__badge--private {
+  color: var(--tc-sm-violet);
+  background: var(--tc-sm-violet-soft);
+}
+
+.tc-skill-market__badge--public {
+  color: var(--tc-sm-success);
+  background: var(--tc-sm-success-soft);
+}
+
+.tc-skill-market__card-name {
+  width: 100%;
+  min-height: 36px;
+  max-height: 36px;
+  margin: 6px 0 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--tc-sm-text-1);
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.tc-skill-market__card-desc {
+  width: 100%;
+  min-height: 28px;
+  max-height: 28px;
+  margin: 3px 0 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--tc-sm-text-3);
+  font-size: 10.5px;
+  line-height: 14px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__card-meta {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: auto;
+  overflow: hidden;
+}
+
+.tc-skill-market__card-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 66px;
+  height: 17px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tc-sm-text-3);
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tc-skill-market__card-chip--category {
+  color: var(--tc-sm-accent-text);
+  border-color: var(--tc-sm-accent-soft-strong);
+  background: var(--tc-sm-accent-soft);
+}
+
+/* 卡片底部社交计数：使用数只读，收藏/点赞是可点击的小图标按钮 */
+.tc-skill-market__card-social {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 5px;
+  flex: none;
+}
+
+.tc-skill-market__card-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 3px;
+  color: var(--tc-sm-text-4);
+  font-size: 9px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tc-skill-market__card-stat-icon {
+  color: var(--tc-sm-text-4);
+  flex: none;
+}
+
+.tc-skill-market__card-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 4px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tc-sm-text-4);
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.tc-skill-market__card-action:hover:not(:disabled) {
+  background: var(--tc-sm-field-hover);
+  border-color: var(--tc-sm-line-1);
+  color: var(--tc-sm-text-2);
+}
+
+.tc-skill-market__card-action--favorite.tc-skill-market__card-action--active {
+  color: var(--tc-sm-rose);
+  background: var(--tc-sm-rose-soft);
+  border-color: transparent;
+}
+
+.tc-skill-market__card-action--like.tc-skill-market__card-action--active {
+  color: var(--tc-sm-accent-text);
+  background: var(--tc-sm-accent-soft);
+  border-color: transparent;
+}
+
+.tc-skill-market__card-action:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.tc-skill-market__card-action:focus-visible {
+  outline: 2px solid var(--tc-sm-accent);
+  outline-offset: 1px;
+}
+
+/* ---------- 列表底部 / 空态 / 骨架 ---------- */
+.tc-skill-market__load-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+
+.tc-skill-market__list-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 30px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__list-foot::before,
+.tc-skill-market__list-foot::after {
+  content: "";
+  width: 42px;
+  height: 1px;
+  background: var(--tc-sm-line-1);
+}
+
+.tc-skill-market__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 380px;
+  text-align: center;
+}
+
+.tc-skill-market__empty-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 13px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__empty-icon-svg {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__empty-title {
+  color: var(--tc-sm-text-2);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.tc-skill-market__empty-desc {
+  max-width: 280px;
+  color: var(--tc-sm-text-4);
+  font-size: 10.5px;
+  line-height: 17px;
+}
+
+.tc-skill-market__skeleton {
+  display: block;
+  width: 150px;
+  height: 172px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 10px;
+  background: linear-gradient(100deg, var(--tc-sm-field-bg) 30%, var(--tc-sm-card-hover) 50%, var(--tc-sm-field-bg) 70%);
+  background-size: 200% 100%;
+  animation: tcSkillMarketSkeleton 1.4s ease-in-out infinite;
+}
+
+@keyframes tcSkillMarketSkeleton {
+  0% { background-position: 120% 0; }
+  100% { background-position: -20% 0; }
+}
+
+/* ---------- 详情 ---------- */
+.tc-skill-market__detail {
+  flex: 0 0 400px;
+  width: 400px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--tc-sm-line-1);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 42%);
+}
+
+:root[data-mantine-color-scheme="light"] .tc-skill-market__detail {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), transparent 42%);
+}
+
+.tc-skill-market__detail-head {
+  flex: none;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__detail-eyebrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+}
+
+.tc-skill-market__detail-sep {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__detail-owner {
+  color: var(--tc-sm-text-3);
+}
+
+.tc-skill-market__detail-title {
+  margin: 8px 0 0;
+  color: var(--tc-sm-text-1);
+  font-size: 17px;
+  line-height: 23px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__detail-sub {
+  margin: 4px 0 0;
+  color: var(--tc-sm-text-4);
+  font-size: 10.5px;
+}
+
+.tc-skill-market__detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tc-sm-line-2) transparent;
+}
+
+.tc-skill-market__detail-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tc-skill-market__detail-scroll::-webkit-scrollbar-thumb {
+  background: var(--tc-sm-line-2);
+  border-radius: 99px;
+}
+
+.tc-skill-market__detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+
+.tc-skill-market__detail-badges .tc-skill-market__badge {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 9.5px;
+}
+
+/* 详情里的使用/收藏/点赞计数 */
+.tc-skill-market__detail-social {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.tc-skill-market__detail-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 7px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tc-skill-market__detail-stat-icon {
+  color: var(--tc-sm-text-4);
+  flex: none;
+}
+
+.tc-skill-market__social-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 7px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.tc-skill-market__social-btn:hover:not(:disabled) {
+  background: var(--tc-sm-field-hover);
+  color: var(--tc-sm-text-2);
+}
+
+.tc-skill-market__social-btn--favorite.tc-skill-market__social-btn--active {
+  color: var(--tc-sm-rose);
+  background: var(--tc-sm-rose-soft);
+  border-color: transparent;
+}
+
+.tc-skill-market__social-btn--like.tc-skill-market__social-btn--active {
+  color: var(--tc-sm-accent-text);
+  background: var(--tc-sm-accent-soft);
+  border-color: transparent;
+}
+
+.tc-skill-market__social-btn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.tc-skill-market__social-btn:focus-visible {
+  outline: 2px solid var(--tc-sm-accent);
+  outline-offset: 1px;
+}
+
+.tc-skill-market__charge-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--tc-sm-warning);
+  border-radius: 9px;
+  background: var(--tc-sm-warning-soft);
+  color: var(--tc-sm-text-2);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.tc-skill-market__charge-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--tc-sm-warning);
+}
+
+.tc-skill-market__charge-text {
+  min-width: 0;
+}
+
+.tc-skill-market__charge-text strong {
+  color: var(--tc-sm-warning);
+  font-weight: 700;
+}
+
+.tc-skill-market__detail-empty-desc {
+  margin: 0;
+  color: var(--tc-sm-text-4);
+  font-size: 11px;
+}
+
+.tc-skill-market__detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__detail-tags-label {
+  margin-right: 2px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__detail-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 5px;
+  color: var(--tc-sm-text-3);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.tc-skill-market__detail-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__detail-key-label {
+  flex: none;
+}
+
+.tc-skill-market__detail-key-value {
+  padding: 1px 5px;
+  overflow: hidden;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 4px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-skill-market__detail-footer {
+  flex: none;
+  padding: 11px 20px 14px;
+  border-top: 1px solid var(--tc-sm-line-1);
+  background: color-mix(in srgb, var(--tc-sm-panel-solid) 55%, transparent);
+}
+
+.tc-skill-market__price-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 9px;
+}
+
+.tc-skill-market__price-big {
+  color: var(--tc-sm-success);
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+}
+
+.tc-skill-market__price-big--paid {
+  color: var(--tc-sm-warning);
+}
+
+.tc-skill-market__price-hint {
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tc-skill-market__detail-use {
+  flex: 1;
+}
+
+.tc-skill-market__detail-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__detail-note-icon {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__detail-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.tc-skill-market__detail-state--error {
+  color: var(--tc-sm-danger);
+}
+
+.tc-skill-market__detail-state-icon-wrap {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 12px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__detail-state-icon {
+  color: currentColor;
+}
+
+.tc-skill-market__detail-state-title {
+  color: var(--tc-sm-text-2);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.tc-skill-market__detail-state-text {
+  max-width: 280px;
+  color: var(--tc-sm-text-4);
+  font-size: 10.5px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__loader {
+  color: var(--tc-sm-accent);
+}
+
+/* ---------- 通用按钮 ---------- */
+.tc-skill-market .tc-skill-market__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-1);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.tc-skill-market .tc-skill-market__btn:hover:not(:disabled) {
+  background: var(--tc-sm-card-hover);
+  border-color: var(--tc-sm-line-3);
+}
+
+.tc-skill-market .tc-skill-market__btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.tc-skill-market .tc-skill-market__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tc-skill-market .tc-skill-market__btn--primary {
+  border-color: transparent;
+  background: var(--tc-sm-primary-grad);
+  color: #ffffff;
+  box-shadow: var(--tc-sm-primary-shadow);
+}
+
+.tc-skill-market .tc-skill-market__btn--primary:hover:not(:disabled) {
+  background: var(--tc-sm-primary-grad);
+  border-color: transparent;
+  filter: brightness(1.06);
+}
+
+.tc-skill-market .tc-skill-market__btn--danger {
+  border-color: var(--tc-sm-danger);
+  background: transparent;
+  color: var(--tc-sm-danger);
+}
+
+.tc-skill-market .tc-skill-market__btn--danger:hover:not(:disabled) {
+  background: var(--tc-sm-danger-soft);
+  border-color: var(--tc-sm-danger);
+}
+
+.tc-skill-market .tc-skill-market__btn-icon-only {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex: none;
+}
+
+.tc-skill-market__btn-icon {
+  flex: none;
+  color: currentColor;
+}
+
+.tc-skill-market__tooltip {
+  flex: none;
+}
+
+/* ---------- Markdown ---------- */
+.tc-skill-market__markdown {
+  color: var(--tc-sm-text-2);
+  font-size: 12px;
+  line-height: 19.5px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__markdown h1,
+.tc-skill-market__markdown h2 {
+  margin: 0 0 7px;
+  color: var(--tc-sm-text-1);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+}
+
+.tc-skill-market__markdown h3,
+.tc-skill-market__markdown h4,
+.tc-skill-market__markdown h5,
+.tc-skill-market__markdown h6 {
+  margin: 14px 0 6px;
+  color: var(--tc-sm-text-1);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 700;
+}
+
+.tc-skill-market__markdown p {
+  margin: 0 0 9px;
+}
+
+.tc-skill-market__markdown ul,
+.tc-skill-market__markdown ol {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+
+.tc-skill-market__markdown li {
+  margin: 3px 0;
+}
+
+.tc-skill-market__markdown li::marker {
+  color: var(--tc-sm-accent);
+}
+
+.tc-skill-market__markdown strong {
+  color: var(--tc-sm-text-1);
+  font-weight: 650;
+}
+
+.tc-skill-market__markdown blockquote {
+  margin: 10px 0;
+  padding: 7px 10px;
+  border-left: 2px solid var(--tc-sm-accent);
+  border-radius: 0 7px 7px 0;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.tc-skill-market__markdown-link {
+  color: var(--tc-sm-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tc-skill-market__markdown-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+
+.tc-skill-market__markdown code {
+  padding: 1px 4px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 4px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.tc-skill-market__markdown pre {
+  margin: 8px 0;
+  padding: 9px 10px;
+  overflow-x: auto;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 7px;
+  background: var(--tc-sm-field-bg);
+}
+
+.tc-skill-market__markdown pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.tc-skill-market__markdown table {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 10.5px;
+}
+
+.tc-skill-market__markdown th,
+.tc-skill-market__markdown td {
+  padding: 4px 6px;
+  border: 1px solid var(--tc-sm-line-1);
+  text-align: left;
+}
+
+.tc-skill-market__markdown--detail {
+  font-size: 12px;
+}
+
+.tc-skill-market__markdown--preview {
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.tc-skill-market__markdown--preview p {
+  margin: 0 0 3px;
+}
+
+.tc-skill-market__markdown--preview h1,
+.tc-skill-market__markdown--preview h2,
+.tc-skill-market__markdown--preview h3 {
+  margin: 0 0 3px;
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.tc-skill-market__markdown--preview ul,
+.tc-skill-market__markdown--preview ol {
+  margin: 0 0 3px;
+  padding-left: 13px;
+}
+
+/* ---------- 表单 ---------- */
+.tc-skill-market__editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 24px 0;
+}
+
+.tc-skill-market__editor-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.tc-skill-market__editor-title {
+  margin: 0;
+  color: var(--tc-sm-text-1);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.tc-skill-market__editor-sub {
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+}
+
+.tc-skill-market__alert {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--tc-sm-danger);
+  border-radius: 8px;
+  background: var(--tc-sm-danger-soft);
+  color: var(--tc-sm-text-2);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.tc-skill-market__alert-title {
+  color: var(--tc-sm-danger);
+  font-weight: 700;
+}
+
+.tc-skill-market__alert-text {
+  color: var(--tc-sm-text-2);
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__alert-hint {
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__editor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 24px;
+  overflow: hidden;
+}
+
+.tc-skill-market__editor-left {
+  width: 520px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tc-sm-line-2) transparent;
+}
+
+.tc-skill-market__editor-left::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tc-skill-market__editor-left::-webkit-scrollbar-thumb {
+  background: var(--tc-sm-line-2);
+  border-radius: 99px;
+}
+
+.tc-skill-market__editor-right {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tc-skill-market__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tc-skill-market__field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tc-skill-market__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tc-sm-text-2);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.tc-skill-market__required {
+  color: var(--tc-sm-danger);
+  font-size: 10px;
+  font-style: normal;
+}
+
+.tc-skill-market__counter {
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__counter--near {
+  color: var(--tc-sm-warning);
+}
+
+.tc-skill-market__input,
+.tc-skill-market__textarea {
+  width: 100%;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-1);
+  font-family: inherit;
+  font-size: 12px;
+  outline: 0;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.tc-skill-market__input {
+  height: 36px;
+  padding: 0 10px;
+}
+
+.tc-skill-market__textarea {
+  padding: 8px 10px;
+  resize: none;
+  line-height: 18.5px;
+}
+
+.tc-skill-market__input::placeholder,
+.tc-skill-market__textarea::placeholder {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__input:focus,
+.tc-skill-market__textarea:focus {
+  border-color: var(--tc-sm-accent);
+  background: var(--tc-sm-field-hover);
+}
+
+.tc-skill-market__textarea--description {
+  height: 154px;
+}
+
+.tc-skill-market__textarea--content {
+  flex: 1;
+  min-height: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 18px;
+  tab-size: 2;
+}
+
+.tc-skill-market__field-hint {
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.tc-skill-market__field-hint--price {
+  margin-top: -6px;
+}
+
+.tc-skill-market__field-code {
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+  line-height: 14px;
+}
+
+.tc-skill-market__inline-code {
+  padding: 0 3px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 4px;
+  background: var(--tc-sm-field-bg);
+  color: var(--tc-sm-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+}
+
+.tc-skill-market__inline-code--block {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-skill-market__form-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.tc-skill-market__field--category {
+  width: 150px;
+  flex: none;
+}
+
+.tc-skill-market__field--tags {
+  flex: 1;
+  min-width: 0;
+}
+
+.tc-skill-market__field--price {
+  width: 128px;
+  flex: none;
+}
+
+.tc-skill-market__field--category .tc-skill-market__select-wrap {
+  width: 100%;
+  height: 36px;
+}
+
+.tc-skill-market__tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+}
+
+.tc-skill-market__tag-input:focus-within {
+  border-color: var(--tc-sm-accent);
+}
+
+.tc-skill-market__tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--tc-sm-accent-soft);
+  color: var(--tc-sm-accent-text);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.tc-skill-market__tag-pill-remove {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tc-skill-market__tag-pill-icon {
+  color: currentColor;
+}
+
+.tc-skill-market__tag-input-field {
+  flex: 1;
+  min-width: 52px;
+  height: 24px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tc-sm-text-1);
+  font-family: inherit;
+  font-size: 10.5px;
+}
+
+.tc-skill-market__tag-input-field::placeholder {
+  color: var(--tc-sm-text-4);
+}
+
+.tc-skill-market__price-wrap {
+  position: relative;
+}
+
+.tc-skill-market__input--price {
+  padding-right: 34px;
+}
+
+.tc-skill-market__price-suffix {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+  pointer-events: none;
+}
+
+.tc-skill-market__visibility-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tc-skill-market__visibility-row .tc-skill-market__field-hint {
+  flex: 1;
+}
+
+.tc-skill-market__segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: fit-content;
+  height: 36px;
+  padding: 3px;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+}
+
+.tc-skill-market__segmented-btn {
+  height: 28px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tc-sm-text-3);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.tc-skill-market__segmented-btn--active {
+  background: var(--tc-sm-accent-soft-strong);
+  color: var(--tc-sm-accent-text);
+  box-shadow: inset 0 0 0 1px var(--tc-sm-accent);
+}
+
+.tc-skill-market__desc-preview {
+  height: 64px;
+  overflow-y: auto;
+  padding: 5px 9px;
+  border: 1px solid var(--tc-sm-line-1);
+  border-radius: 8px;
+  background: var(--tc-sm-field-bg);
+  mask-image: linear-gradient(180deg, #000 70%, rgba(0, 0, 0, 0.15) 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 70%, rgba(0, 0, 0, 0.15) 100%);
+}
+
+.tc-skill-market__preview-empty {
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+}
+
+.tc-skill-market__editor-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 64px;
+  margin: 12px -24px 0;
+  padding: 0 24px;
+  border-top: 1px solid var(--tc-sm-line-1);
+  background: color-mix(in srgb, var(--tc-sm-panel-solid) 58%, transparent);
+}
+
+.tc-skill-market__audit-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+}
+
+.tc-skill-market__audit-icon {
+  color: var(--tc-sm-text-3);
+}
+
+.tc-skill-market__editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tc-skill-market__editor-actions .tc-skill-market__btn {
+  height: 36px;
+  padding: 0 16px;
+}
+
+.tc-skill-market__btn--save {
+  min-width: 108px;
+}
+
+/* ---------- 确认弹层 ---------- */
+.tc-skill-market__confirm-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(2, 4, 9, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.tc-skill-market__confirm-card {
+  width: 376px;
+  max-width: 100%;
+  padding: 18px 18px 16px;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 14px;
+  background: var(--tc-sm-bg);
+  box-shadow: var(--tc-sm-modal-shadow);
+}
+
+.tc-skill-market__confirm-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--tc-sm-warning-soft);
+  color: var(--tc-sm-warning);
+}
+
+.tc-skill-market__confirm-icon--danger {
+  background: var(--tc-sm-danger-soft);
+  color: var(--tc-sm-danger);
+}
+
+.tc-skill-market__confirm-icon-svg {
+  color: currentColor;
+}
+
+.tc-skill-market__confirm-title {
+  margin: 0 0 6px;
+  color: var(--tc-sm-text-1);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.tc-skill-market__confirm-desc {
+  margin: 0;
+  color: var(--tc-sm-text-2);
+  font-size: 11px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__confirm-strong {
+  color: var(--tc-sm-warning);
+  font-weight: 700;
+}
+
+.tc-skill-market__confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.tc-skill-market__confirm-actions .tc-skill-market__btn {
+  height: 36px;
+  padding: 0 14px;
+}
+
+/* ---------- 收益明细弹层 ---------- */
+.tc-skill-market__income-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: rgba(2, 4, 9, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.tc-skill-market__income-card {
+  width: min(940px, 100%);
+  height: min(600px, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--tc-sm-line-2);
+  border-radius: 14px;
+  background: var(--tc-sm-bg);
+  box-shadow: var(--tc-sm-modal-shadow);
+}
+
+.tc-skill-market__income-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 64px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+}
+
+.tc-skill-market__income-logo {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--tc-sm-success-soft);
+  color: var(--tc-sm-success);
+}
+
+.tc-skill-market__income-logo-icon {
+  color: currentColor;
+}
+
+.tc-skill-market__income-head-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.tc-skill-market__income-title {
+  margin: 0;
+  color: var(--tc-sm-text-1);
+  font-size: 16px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+}
+
+.tc-skill-market__income-sub {
+  margin: 2px 0 0;
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+}
+
+.tc-skill-market__income-summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+  background: color-mix(in srgb, var(--tc-sm-panel-solid) 45%, transparent);
+}
+
+.tc-skill-market__income-summary-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--tc-sm-text-3);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.tc-skill-market__income-summary-value {
+  color: var(--tc-sm-text-1);
+  font-size: 15px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__income-summary-value--amount {
+  color: var(--tc-sm-success);
+}
+
+.tc-skill-market__income-summary-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--tc-sm-line-1);
+}
+
+.tc-skill-market__income-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 18px;
+}
+
+.tc-skill-market__income-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tc-skill-market__income-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.tc-skill-market__income-th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+  background: var(--tc-sm-panel-solid);
+  color: var(--tc-sm-text-4);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.tc-skill-market__income-th--num {
+  width: 84px;
+  text-align: right;
+}
+
+.tc-skill-market__income-th--id {
+  width: 96px;
+}
+
+.tc-skill-market__income-th--episode {
+  width: 70px;
+}
+
+.tc-skill-market__income-row:hover {
+  background: var(--tc-sm-card-hover);
+}
+
+.tc-skill-market__income-td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--tc-sm-line-1);
+  color: var(--tc-sm-text-2);
+  font-size: 10.5px;
+  vertical-align: middle;
+}
+
+.tc-skill-market__income-row:last-child .tc-skill-market__income-td {
+  border-bottom: 0;
+}
+
+.tc-skill-market__income-td--time {
+  width: 118px;
+  color: var(--tc-sm-text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__income-td--num {
+  text-align: right;
+}
+
+.tc-skill-market__income-amount {
+  color: var(--tc-sm-success);
+  font-size: 11.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__income-td--mono {
+  color: var(--tc-sm-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+}
+
+.tc-skill-market__income-td--session {
+  min-width: 0;
+}
+
+.tc-skill-market__income-ellipsis {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-skill-market__income-td--session .tc-skill-market__income-ellipsis {
+  max-width: 160px;
+  color: var(--tc-sm-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+}
+
+.tc-skill-market__income-td--episode {
+  color: var(--tc-sm-text-3);
+  white-space: nowrap;
+}
+
+.tc-skill-market__income-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.tc-skill-market__income-state--error {
+  color: var(--tc-sm-danger);
+}
+
+.tc-skill-market__income-state-icon {
+  color: currentColor;
+}
+
+.tc-skill-market__income-state-title {
+  color: var(--tc-sm-text-2);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.tc-skill-market__income-state-text {
+  max-width: 320px;
+  color: var(--tc-sm-text-4);
+  font-size: 10.5px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.tc-skill-market__income-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 54px;
+  padding: 0 18px;
+  border-top: 1px solid var(--tc-sm-line-1);
+  background: color-mix(in srgb, var(--tc-sm-panel-solid) 45%, transparent);
+}
+
+.tc-skill-market__income-page-text {
+  color: var(--tc-sm-text-4);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-skill-market__income-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tc-skill-market__income-page-btn {
+  height: 30px;
+  padding: 0 10px;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1100px) {
+  .tc-skill-market__detail {
+    flex-basis: 360px;
+    width: 360px;
+  }
+
+  .tc-skill-market__editor-left {
+    width: 460px;
+  }
+
+  .tc-skill-market__tabs-note {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .tc-skill-market__list {
+    padding-right: 14px;
+  }
+
+  .tc-skill-market__grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+
+  .tc-skill-market__card {
+    width: 100%;
+  }
+
+  .tc-skill-market__editor-left {
+    width: 50%;
+  }
+
+  .tc-skill-market__search {
+    width: 180px;
+  }
+}

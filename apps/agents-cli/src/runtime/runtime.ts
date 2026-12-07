@@ -204,8 +204,15 @@ export function createAssistantRuntime(input: CreateAssistantRuntimeInput): Assi
   );
   const terminalSessionManager = new TerminalSessionManager();
 
-  const skills = new SkillLoader(resolveSkillsDirs(cwd, config.workspaceRoot, config.skillsDir));
-  registry.register(createSkillTool(skills));
+  // AGENTS_SKILLS_ENABLED=false 时完全不启用本地 skills：不扫盘、不注册 Skill 工具，
+  // 让 systemPrompt 与工具列表都不含本地技能（Lens 画布 Agent 由远程工具下发清单）。
+  const skillsEnabled = config.skillsEnabled !== false;
+  const skills = skillsEnabled
+    ? new SkillLoader(resolveSkillsDirs(cwd, config.workspaceRoot, config.skillsDir))
+    : new SkillLoader(path.join(config.workspaceRoot, ".agents", "skills-disabled"));
+  if (skillsEnabled) {
+    registry.register(createSkillTool(skills));
+  }
 
   if (profile !== "general") {
     registry.register(createSpawnAgentTool());
