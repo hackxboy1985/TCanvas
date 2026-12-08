@@ -1,8 +1,9 @@
 import React from 'react'
+import { createPortal } from 'react-dom'
 import { createEmptyLensChatComposerState, isLensChatHistoryRequestCurrent } from './lensChatSessionState'
 import { ChatMentionComposer, type ChatMention, type ChatMentionComposerHandle } from './ChatMentionComposer'
 import { ActionIcon, Badge, Button, Group, Menu, Modal, Paper, ScrollArea, Stack, Text, Tooltip } from '@mantine/core'
-import { IconArrowsMaximize, IconArrowsMinimize, IconBook2, IconBuildingStore, IconChevronDown, IconChevronUp, IconHistory, IconMessageCircle, IconMessagePlus, IconPaperclip, IconPhoto, IconSend2, IconSparkles, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
+import { IconArrowsMaximize, IconArrowsMinimize, IconBook2, IconBuildingStore, IconChevronDown, IconChevronUp, IconHistory, IconMessageCircle, IconMessagePlus, IconPhoto, IconPlus, IconSend2, IconSparkles, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
 import ReactMarkdown from 'react-markdown'
 import {
   normalizeStoryboardSelectionContext,
@@ -37,6 +38,8 @@ import {
 } from '../../api/lensAgentChat'
 import type { LensChatHistoryMessage, LensChatSessionSummary } from '../../api/lensAgentChat'
 import type { LensAgentSkill } from './lensAgentSkills'
+import { SkillPickerPanel } from './lens-skill-picker/SkillPickerPanel'
+import { buildQuickTaskSections } from './lens-skill-picker/skillPickerModel'
 import { LensSkillMarketModal, formatSkillDescriptionPlainText, type SkillMarketItem } from './lens-skill-market'
 import { toast } from '../toast'
 import { resolveNonOverlappingPosition, useRFStore } from '../../canvas/store'
@@ -1668,18 +1671,75 @@ function buildImplicitChatRequest(input: {
   }
 }
 
-type AttachMenuTargetProps = React.ComponentPropsWithoutRef<typeof ActionIcon> & {
+/** 技能弹层固定宽度（与 styles.css 中 .tc-ai-chat__skill-picker-popover 保持一致） */
+const SKILL_PICKER_PANEL_WIDTH = 452
+/** 弹层与触发按钮的间距 */
+const SKILL_PICKER_PANEL_OFFSET = 10
+/** 弹层与视口边缘最小间距 */
+const SKILL_PICKER_VIEWPORT_GAP = 8
+
+type AttachMenuTargetProps = {
+  /** 悬停提示文案 */
   tooltip: string
+  /** 无障碍名称，未传时默认「参考图」 */
+  ariaLabel?: string
+  /** 由 Menu.Target 注入的额外类名，需与组件自身类名合并 */
+  className?: string
+  /** 是否禁用 */
+  disabled?: boolean
 }
 
 const AttachMenuTarget = React.forwardRef<HTMLButtonElement, AttachMenuTargetProps>(function AttachMenuTarget(
-  { tooltip, ...props },
+  { tooltip, ariaLabel, className, ...props },
   ref,
 ): JSX.Element {
+  // Menu.Target 会向子元素注入 className：先合并，再展开其余 props，避免组件自身样式类被覆盖
+  const attachTargetClassName = ['tc-ai-chat__attach', className].filter(Boolean).join(' ')
+
   return (
     <Tooltip className="tc-ai-chat__tooltip" label={tooltip} withArrow>
-      <ActionIcon ref={ref} className="tc-ai-chat__attach" variant="subtle" aria-label={ $('参考图') } {...props}>
-        <IconPaperclip className="tc-ai-chat__attach-icon" size={16} />
+      <ActionIcon ref={ref} className={attachTargetClassName} variant="subtle" aria-label={ariaLabel ?? $('参考图')} {...props}>
+        <IconPlus className="tc-ai-chat__attach-icon" size={16} />
+      </ActionIcon>
+    </Tooltip>
+  )
+})
+
+type SkillMenuTargetProps = {
+  /** 悬停提示文案 */
+  tooltip: string
+  /** 是否已激活技能，用于高亮 */
+  active: boolean
+  /** 外层注入的额外类名，需与组件自身类名合并 */
+  className?: string
+  /** 是否禁用 */
+  disabled?: boolean
+  /** 点击触发器（由调用方接管开关） */
+  onClick?: () => void
+  /** 弹层类型（无障碍：手工弹层不再由 Popover.Target 注入） */
+  'aria-haspopup'?: 'dialog'
+  /** 弹层是否展开 */
+  'aria-expanded'?: boolean
+  /** 弹层元素 id */
+  'aria-controls'?: string
+}
+
+/** 技能按钮触发器：纯图标 + 激活高亮；forwardRef 便于外层锚点/定位复用 */
+const SkillMenuTarget = React.forwardRef<HTMLButtonElement, SkillMenuTargetProps>(function SkillMenuTarget(
+  { tooltip, active, className, ...props },
+  ref,
+): JSX.Element {
+  // 合并外层注入的 className，保留 tc-ai-chat__skill-toggle 稳定样式类
+  const skillToggleClassName = [
+    'tc-ai-chat__skill-toggle',
+    active ? 'tc-ai-chat__skill-toggle--active' : '',
+    className,
+  ].filter(Boolean).join(' ')
+
+  return (
+    <Tooltip className="tc-ai-chat__tooltip" label={tooltip} withArrow>
+      <ActionIcon ref={ref} className={skillToggleClassName} variant="subtle" aria-label={ $('技能') } {...props}>
+        <IconSparkles className="tc-ai-chat__skill-toggle-icon" size={16} />
       </ActionIcon>
     </Tooltip>
   )
@@ -2063,13 +2123,29 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
   const [lensAgentSkills, setLensAgentSkills] = React.useState<LensAgentSkill[]>([])
   const [lensAgentSkillsLoading, setLensAgentSkillsLoading] = React.useState(false)
   const [lensActiveSkill, setLensActiveSkill] = React.useState<LensAgentSkill | null>(null)
+  // 技能弹层开关（底部技能按钮触发；打开时重新拉取技能，保证收藏/快捷开关变更即时可见）
+  const [skillPickerOpened, setSkillPickerOpened] = React.useState(false)
+  // 技能弹层改为手工 Portal（不进 Mantine Popover/Transition，避免画布内过渡不挂载导致弹层不显示）
+  const skillPickerAnchorRef = React.useRef<HTMLDivElement | null>(null)
+  const skillPickerPopoverRef = React.useRef<HTMLDivElement | null>(null)
+  const [skillPickerPosition, setSkillPickerPosition] = React.useState<{ left: number; top: number } | null>(null)
+  // 弹层元素 id（无障碍：触发按钮 aria-controls 指向它）
+  const skillPickerPanelId = `tc-skill-picker-${React.useId()}`
   // SKILL 超市弹层（lens 画布专属入口）
   const [skillMarketOpened, setSkillMarketOpened] = React.useState(false)
 
   // 超市「使用」：复用现有 lensActiveSkill/skillKey 流程，不新增聊天请求字段
   const handleUseMarketSkill = React.useCallback((item: SkillMarketItem) => {
     // 输入区只展示纯文本摘要，避免把 Markdown/HTML 原文带进技能徽标提示
-    setLensActiveSkill({ key: item.skillKey, name: item.name, description: formatSkillDescriptionPlainText(item.description) })
+    // 超市「使用」不参与弹层分组过滤，quickMenu/favorite/mine 一律 false（仅用于当前技能徽标）
+    setLensActiveSkill({
+      key: item.skillKey,
+      name: item.name,
+      description: formatSkillDescriptionPlainText(item.description),
+      quickMenu: false,
+      favorite: false,
+      mine: false,
+    })
     setSkillMarketOpened(false)
     toast($t('已启用技能：{{name}}', { name: item.name }), 'success')
   }, [])
@@ -2119,29 +2195,41 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
   // lens 画布模式：URL 带 dramaId 时对话走 lens 后端，tapcanvas 专属接口/菜单需要跳过
   const lensCanvasMode = React.useMemo(() => isLensCanvasMode(), [])
 
-  // lens 画布：加载后端内置能力列表（12 个 tapcanvas skills 拷贝；失败显式提示，不静默空菜单）
-  React.useEffect(() => {
+  // lens 画布：技能列表请求版本号，避免弹层反复打开时旧请求覆盖新结果
+  const lensAgentSkillsRequestRef = React.useRef(0)
+
+  /**
+   * 拉取 lens 后端内置能力列表（12 个 tapcanvas skills 拷贝）。
+   *
+   * @param options.notifyEmpty 是否在列表为空时提示（首次加载提示，弹层刷新不重复打扰）
+   */
+  const reloadLensAgentSkills = React.useCallback(async (options?: { notifyEmpty?: boolean }): Promise<void> => {
     if (!lensCanvasMode) return
-    let cancelled = false
+    const requestVersion = ++lensAgentSkillsRequestRef.current
     setLensAgentSkillsLoading(true)
-    void (async () => {
-      try {
-        const items = await listLensAgentSkills()
-        if (cancelled) return
-        setLensAgentSkills(items)
-        if (items.length === 0) {
-          toast($('画布 Agent 技能列表为空，请检查后端 skill 资源'), 'warning')
-        }
-      } catch (error) {
-        if (cancelled) return
-        const message = error instanceof Error ? error.message : $('未知错误')
-        toast($t('加载画布 Agent 技能失败：{{message}}', { message: message }), 'error')
-      } finally {
-        if (!cancelled) setLensAgentSkillsLoading(false)
+    try {
+      const items = await listLensAgentSkills()
+      if (lensAgentSkillsRequestRef.current !== requestVersion) return
+      setLensAgentSkills(items)
+      if (items.length === 0 && options?.notifyEmpty) {
+        toast($('画布 Agent 技能列表为空，请检查后端 skill 资源'), 'warning')
       }
-    })()
-    return () => { cancelled = true }
+    } catch (error) {
+      if (lensAgentSkillsRequestRef.current !== requestVersion) return
+      const message = error instanceof Error ? error.message : $('未知错误')
+      toast($t('加载画布 Agent 技能失败：{{message}}', { message: message }), 'error')
+    } finally {
+      if (lensAgentSkillsRequestRef.current === requestVersion) setLensAgentSkillsLoading(false)
+    }
   }, [lensCanvasMode])
+
+  // 首次进入 lens 画布加载技能列表（失败显式提示，不静默空面板）
+  React.useEffect(() => {
+    void reloadLensAgentSkills({ notifyEmpty: true })
+  }, [reloadLensAgentSkills])
+
+  // 卸载时让在途技能请求失效，避免卸载后仍更新状态/弹 toast
+  React.useEffect(() => () => { lensAgentSkillsRequestRef.current += 1 }, [])
 
   // 卸载时让所有在途历史请求失效，包括菜单触发的切换请求。
   React.useEffect(() => () => { historyLoadVersionRef.current += 1 }, [])
@@ -3840,12 +3928,6 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     if (isEmptyConversation) return $('从一句创意开始，先整理思路，再决定执行方式')
     return $('继续基于当前画布与项目上下文协作')
   }, [isEmptyConversation, lensActiveSkill, lensCanvasMode, sending])
-  const taskEntryLabel = React.useMemo(() => {
-    const skillName = lensCanvasMode
-      ? String(lensActiveSkill?.name || '').trim()
-      : String(activeSkill?.name || activeSkill?.key || '').trim()
-    return skillName || $('任务')
-  }, [activeSkill, lensActiveSkill, lensCanvasMode])
 
   const runQuickPreset = React.useCallback(async (preset: {
     prompt: string
@@ -3908,7 +3990,7 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
   const attachMenu = lensCanvasMode ? (
     <Menu className="tc-ai-chat__attach-menu" position="top-start" zIndex={10050}>
       <Menu.Target>
-        <AttachMenuTarget tooltip={$('添加附件（图片/mp4，仅本轮有效）')} />
+        <AttachMenuTarget tooltip={$('添加附件（图片/mp4，仅本轮有效）')} ariaLabel={$('上传附件')} />
       </Menu.Target>
       <Menu.Dropdown className="tc-ai-chat__attach-dropdown">
         <Menu.Label className="tc-ai-chat__attach-label">{$('对话附件')}</Menu.Label>
@@ -4029,167 +4111,107 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     </Menu>
   ) : null
 
-  // 快捷任务菜单：快捷任务由本地预设生成（不依赖 tapcanvas 项目接口），lens 画布也保留；
-  // 仅「能力 / skills」区在 lens 画布没有数据源，菜单里单独隐藏。
-  const taskEntryMenuButton = (
-    <Menu className="tc-ai-chat__experience-menu" withinPortal position="top-start" shadow="md" zIndex={10050}>
-      <Menu.Target>
-        <Tooltip className="tc-ai-chat__tooltip" label={$('选择快捷任务或技能')} withArrow>
-          <Button
-            className="tc-ai-chat__experience-toggle"
-            size="xs"
-            radius="sm"
-            variant="light"
-            color={activeSkill ? 'blue' : 'gray'}
-            rightSection={<IconChevronDown className="tc-ai-chat__experience-toggle-icon" size={14} />}
-            disabled={sending || agentLoading}
-          >
-            <IconBook2 className="tc-ai-chat__experience-toggle-spark" size={14} />
-            {taskEntryLabel}
-          </Button>
-        </Tooltip>
-      </Menu.Target>
-      <Menu.Dropdown className="tc-ai-chat__experience-dropdown">
-        {contextQuickActions.length > 0 ? (
-          <>
-            <Menu.Label>{$('当前上下文')}</Menu.Label>
-            {contextQuickActions.map((action) => (
-              <Menu.Item
-                key={action.key}
-                className="tc-ai-chat__experience-menu-item"
-                onClick={() => { void runQuickPreset(action) }}
-                disabled={sending || action.disabled === true}
-              >
-                <div className="tc-ai-chat__experience-menu-content">
-                  <span className="tc-ai-chat__experience-menu-title">{action.label}</span>
-                  <span className="tc-ai-chat__experience-menu-description">{action.description}</span>
-                </div>
-              </Menu.Item>
-            ))}
-          </>
-        ) : null}
-        {projectQuickActions.length > 0 ? (
-          <>
-            {contextQuickActions.length > 0 ? <Menu.Divider /> : null}
-            <Menu.Label>{$('项目任务')}</Menu.Label>
-            {projectQuickActions.map((action) => (
-              <Menu.Item
-                key={action.key}
-                className="tc-ai-chat__experience-menu-item"
-                onClick={() => { void runQuickPreset(action) }}
-                disabled={sending || action.disabled === true}
-              >
-                <div className="tc-ai-chat__experience-menu-content">
-                  <span className="tc-ai-chat__experience-menu-title">{action.label}</span>
-                  <span className="tc-ai-chat__experience-menu-description">{action.description}</span>
-                </div>
-              </Menu.Item>
-            ))}
-          </>
-        ) : null}
-        {starterQuickActions.length > 0 ? (
-          <>
-            {(contextQuickActions.length > 0 || projectQuickActions.length > 0) ? <Menu.Divider /> : null}
-            <Menu.Label>{$('起步建议')}</Menu.Label>
-            {starterQuickActions.map((action) => (
-              <Menu.Item
-                key={action.key}
-                className="tc-ai-chat__experience-menu-item"
-                onClick={() => { void runQuickPreset(action) }}
-                disabled={sending || action.disabled === true}
-              >
-                <div className="tc-ai-chat__experience-menu-content">
-                  <span className="tc-ai-chat__experience-menu-title">{action.label}</span>
-                  <span className="tc-ai-chat__experience-menu-description">{action.description}</span>
-                </div>
-              </Menu.Item>
-            ))}
-          </>
-        ) : null}
-        {(contextQuickActions.length > 0 || projectQuickActions.length > 0 || starterQuickActions.length > 0) ? <Menu.Divider /> : null}
-        {lensCanvasMode ? (
-          <>
-            <Menu.Label>{$('技能/Skill')}</Menu.Label>
-            <Menu.Item
-              className="tc-ai-chat__experience-menu-item"
-              onClick={() => { setLensActiveSkill(null); toast($('已关闭当前技能'), 'success') }}
-              disabled={sending || !lensActiveSkill}
-            >
-              <div className="tc-ai-chat__experience-menu-content">
-                <span className="tc-ai-chat__experience-menu-title">{$('关闭当前技能')}</span>
-                <span className="tc-ai-chat__experience-menu-description">{$('回到普通对话，不保留当前技能上下文')}</span>
-              </div>
-            </Menu.Item>
-            {lensAgentSkillsLoading ? (
-              <Menu.Item className="tc-ai-chat__experience-menu-item" disabled>
-                <div className="tc-ai-chat__experience-menu-content">
-                  <span className="tc-ai-chat__experience-menu-title">{$('加载技能中…')}</span>
-                </div>
-              </Menu.Item>
-            ) : null}
-            {!lensAgentSkillsLoading && lensAgentSkills.length === 0 ? (
-              <Menu.Item className="tc-ai-chat__experience-menu-item" disabled>
-                <div className="tc-ai-chat__experience-menu-content">
-                  <span className="tc-ai-chat__experience-menu-title">{$('暂无可用技能')}</span>
-                  <span className="tc-ai-chat__experience-menu-description">{$('后端未返回技能列表，请检查 canvas-agent/skills 资源')}</span>
-                </div>
-              </Menu.Item>
-            ) : null}
-            {lensAgentSkills.map((skill) => {
-              const selected = lensActiveSkill?.key === skill.key
-              return (
-                <Menu.Item
-                  key={skill.key}
-                  className="tc-ai-chat__experience-menu-item"
-                  onClick={() => {
-                    setLensActiveSkill(skill)
-                    toast($t('已启用技能：{{name}}', { name: skill.name }), 'success')
-                  }}
-                  disabled={sending}
-                >
-                  <div className="tc-ai-chat__experience-menu-content">
-                    <span className="tc-ai-chat__experience-menu-title">{selected ? `✓ ${skill.name}` : skill.name}</span>
-                    <span className="tc-ai-chat__experience-menu-description">{skill.description}</span>
-                  </div>
-                </Menu.Item>
-              )
-            })}
-          </>
-        ) : (
-          <>
-            <Menu.Label>{$('技能/Skill')}</Menu.Label>
-            <Menu.Item
-              className="tc-ai-chat__experience-menu-item"
-              onClick={clearSkill}
-              disabled={sending || agentLoading || !activeSkill}
-            >
-              <div className="tc-ai-chat__experience-menu-content">
-                <span className="tc-ai-chat__experience-menu-title">{$('关闭当前技能')}</span>
-                <span className="tc-ai-chat__experience-menu-description">{$('回到普通对话，不保留当前技能上下文')}</span>
-              </div>
-            </Menu.Item>
-            {agentSkills.map((skill) => {
-              const selected = activeSkill?.id === skill.id
-              return (
-                <Menu.Item
-                  key={skill.id}
-                  className="tc-ai-chat__experience-menu-item"
-                  onClick={() => selectSkillById(skill.id)}
-                  disabled={sending || agentLoading}
-                >
-                  <div className="tc-ai-chat__experience-menu-content">
-                    <span className="tc-ai-chat__experience-menu-title">{selected ? `✓ ${skill.name || skill.key || $('技能')}` : (skill.name || skill.key || $('技能'))}</span>
-                    <span className="tc-ai-chat__experience-menu-description">{skill.description || $('启用后后续对话将优先按该技能处理')}</span>
-                  </div>
-                </Menu.Item>
-              )
-            })}
-          </>
-        )}
-      </Menu.Dropdown>
-    </Menu>
+  // 技能弹层：底部技能按钮触发，弹层内展示 3 Tab（通用/收藏/我的）+ 搜索 + 快捷任务
+  // 打开时重新拉取技能列表，保证管理端「对话快捷展示/收藏」变更即时可见
+  const handleSkillPickerOpenedChange = React.useCallback((opened: boolean) => {
+    if (opened) {
+      const anchor = skillPickerAnchorRef.current
+      if (anchor) {
+        const rect = anchor.getBoundingClientRect()
+        // 弹层宽度与 CSS 保持一致（窄屏由 CSS 改为接近满宽），贴按钮左缘向上弹出并限制在视口内
+        const panelWidth = Math.min(SKILL_PICKER_PANEL_WIDTH, Math.max(240, window.innerWidth - SKILL_PICKER_VIEWPORT_GAP * 2))
+        const left = Math.max(
+          SKILL_PICKER_VIEWPORT_GAP,
+          Math.min(rect.left, window.innerWidth - panelWidth - SKILL_PICKER_VIEWPORT_GAP),
+        )
+        setSkillPickerPosition({ left, top: rect.top - SKILL_PICKER_PANEL_OFFSET })
+      }
+    }
+    setSkillPickerOpened(opened)
+    if (opened) void reloadLensAgentSkills()
+  }, [reloadLensAgentSkills])
+
+  // 技能弹层挂到 body：点击外部或按 Esc 关闭（不依赖 Mantine Transition）
+  React.useEffect(() => {
+    if (!skillPickerOpened) return undefined
+    const handleMouseDown = (event: MouseEvent) => {
+      // 注意：本文件内的 Node 是 @xyflow/react 节点类型；这里用 DOM Element 判定，
+      // 内联 tabler 图标是 SVGElement（不是 HTMLElement），必须在 Element 层判断才能正确关闭
+      const target = event.target
+      if (target instanceof Element) {
+        if (skillPickerAnchorRef.current?.contains(target)) return
+        if (skillPickerPopoverRef.current?.contains(target)) return
+      }
+      setSkillPickerOpened(false)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      // 面板打开时 Esc 只关闭面板，避免同时触发对话自身的 Esc（如退出 maximized）
+      event.stopPropagation()
+      setSkillPickerOpened(false)
+    }
+    document.addEventListener('mousedown', handleMouseDown, true)
+    document.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown, true)
+      document.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [skillPickerOpened])
+
+  // 弹层技能源：lens 画布用后端内置技能；tapcanvas 模式复用公开 agent 技能（统一入口，不再保留旧菜单）
+  const skillPickerSkills = React.useMemo<LensAgentSkill[]>(() => {
+    if (lensCanvasMode) return lensAgentSkills
+    return agentSkills.map((skill) => ({
+      key: String(skill.id),
+      name: skill.name || skill.key || $('技能'),
+      description: skill.description || $('启用后后续对话将优先按该技能处理'),
+      quickMenu: true,
+      favorite: false,
+      mine: false,
+    }))
+  }, [agentSkills, lensAgentSkills, lensCanvasMode])
+  // 当前已启用技能 key：lens 用 skill key，tapcanvas 用技能 id（与弹层行 key 对齐）
+  const skillPickerActiveKey = lensCanvasMode ? (lensActiveSkill?.key || null) : (activeSkill?.id || null)
+  // 快捷任务分组：仅「通用」Tab 且搜索为空时展示（当前上下文/项目任务/起步建议）
+  const skillPickerQuickTaskSections = React.useMemo(
+    () => buildQuickTaskSections({
+      context: contextQuickActions,
+      project: projectQuickActions,
+      starter: starterQuickActions,
+    }),
+    [contextQuickActions, projectQuickActions, starterQuickActions],
   )
 
+  /** 选中技能：lens 画布直接启用；tapcanvas 模式走原 selectSkillById（含开关切换） */
+  const handleSkillPickerSelect = React.useCallback((skill: LensAgentSkill) => {
+    setSkillPickerOpened(false)
+    if (lensCanvasMode) {
+      setLensActiveSkill(skill)
+      toast($t('已启用技能：{{name}}', { name: skill.name }), 'success')
+      return
+    }
+    selectSkillById(skill.key)
+  }, [lensCanvasMode, selectSkillById])
+
+  /** 执行快捷任务：复用原 runQuickPreset（技能为空，保持与旧菜单一致） */
+  const handleSkillPickerRunQuickTask = React.useCallback((action: ChatQuickActionPreset) => {
+    setSkillPickerOpened(false)
+    void runQuickPreset({ prompt: action.prompt, skill: null, group: action.group })
+  }, [runQuickPreset])
+
+  const skillPickerButton = (
+    <div className="tc-ai-chat__skill-picker-anchor" ref={skillPickerAnchorRef}>
+      <SkillMenuTarget
+        tooltip={$('技能/Skill')}
+        active={lensCanvasMode ? Boolean(lensActiveSkill) : Boolean(activeSkill)}
+        disabled={sending || agentLoading}
+        aria-haspopup="dialog"
+        aria-expanded={skillPickerOpened}
+        aria-controls={skillPickerPanelId}
+        onClick={() => handleSkillPickerOpenedChange(!skillPickerOpened)}
+      />
+    </div>
+  )
   // SKILL 超市入口：lens 画布专属，点击打开超市大弹层
   // SKILL 超市按钮：画布模式 + 管理端开关开启时才渲染（默认隐藏）
   const skillMarketButton = lensCanvasMode && skillMarketEntryVisible ? (
@@ -4405,6 +4427,29 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
         />
       )}
       <div aria-hidden="true" className={auraClassName} />
+      {skillPickerOpened && skillPickerPosition && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              id={skillPickerPanelId}
+              className="tc-ai-chat__skill-picker-popover"
+              ref={skillPickerPopoverRef}
+              role="dialog"
+              aria-label={$('技能')}
+              style={{ left: skillPickerPosition.left, top: skillPickerPosition.top }}
+            >
+              <SkillPickerPanel
+                skills={skillPickerSkills}
+                loading={lensCanvasMode ? lensAgentSkillsLoading : agentLoading}
+                activeSkillKey={skillPickerActiveKey}
+                disabled={sending}
+                quickTaskSections={skillPickerQuickTaskSections}
+                onSelect={handleSkillPickerSelect}
+                onRunQuickTask={handleSkillPickerRunQuickTask}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
       <Paper
         ref={cardRef}
         className={[
@@ -4502,7 +4547,7 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
                       <Group className="tc-ai-chat__composer-row" gap={10} align="center" wrap="nowrap">
                         <div className="tc-ai-chat__composer-tools">
                           {attachMenu}
-                          {taskEntryMenuButton}
+                          {skillPickerButton}
                         </div>
 
                         <div className="tc-ai-chat__input-slot">
@@ -4849,7 +4894,7 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
                 <Group className="tc-ai-chat__composer-row" gap={10} align="flex-end" wrap="nowrap">
                   <div className="tc-ai-chat__composer-tools">
                     {attachMenu}
-                    {taskEntryMenuButton}
+                    {skillPickerButton}
                   </div>
 
                   <div className="tc-ai-chat__input-slot">
@@ -4882,19 +4927,6 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
                       </ActionIcon>
                     </Tooltip>
                   </div>
-                </Group>
-
-                <Group className="tc-ai-chat__hint" justify="space-between" align="center" gap={10} mt={8} wrap="nowrap">
-                  <Text className="tc-ai-chat__hint-text" size="xs" c="dimmed" lineClamp={1}>
-                    {sending
-                      ? $('对话中…点击右侧可中断')
-                      : (shortcutConfig.submit === 'enter'
-                        ? $('Enter 发送，Ctrl+Enter 换行')
-                        : $('Enter 换行，Ctrl+Enter 发送'))}
-                  </Text>
-                  <Badge className="tc-ai-chat__hint-badge" size="xs" radius="sm" variant="outline" color="gray">
-                    {activeSkill ? $('Agent') : $('Chat')}
-                  </Badge>
                 </Group>
               </PanelCard>
             </div>

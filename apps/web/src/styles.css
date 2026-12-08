@@ -8256,7 +8256,6 @@ body {
   border-color: transparent;
 }
 
-.tc-ai-chat__hint-text,
 .tc-ai-chat__active-skill-hint {
   min-width: 0;
 }
@@ -8393,38 +8392,37 @@ body {
   width: 100%;
 }
 
-.tc-ai-chat__experience-toggle {
-  gap: 6px;
-  min-height: 34px;
-  padding-inline: 12px;
-  border-radius: 12px;
-  border: 1px solid rgba(148, 163, 184, 0.06);
-  background: transparent;
+/* 技能按钮：纯图标 34x34、subtle，与附件 + 按钮同尺寸同色；有激活技能时蓝色淡底 */
+.tc-ai-chat .tc-ai-chat__skill-toggle[data-variant='subtle'] {
+  width: 34px;
+  height: 34px;
+  /* 暗色主题由 dark.css 全局统一为 6px 圆角，此处 10px 只在亮色/无全局覆盖时生效 */
+  border-radius: 10px;
+  border: none;
   box-shadow: none;
-  transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
+  background: transparent;
+  transition: background 160ms ease, color 160ms ease;
 }
 
-.tc-ai-chat__experience-toggle:hover {
-  transform: none;
-  border-color: rgba(148, 163, 184, 0.08);
+.tc-ai-chat .tc-ai-chat__skill-toggle[data-variant='subtle']:hover {
   background: var(--tc-color-surface-inline-weak);
+  color: var(--mantine-color-text);
 }
 
-.tc-ai-chat__experience-toggle-spark,
-.tc-ai-chat__experience-toggle-icon {
+.tc-ai-chat .tc-ai-chat__skill-toggle--active[data-variant='subtle'],
+.tc-ai-chat .tc-ai-chat__skill-toggle--active[data-variant='subtle']:hover {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat .tc-ai-chat__skill-toggle--active[data-variant='subtle'],
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat .tc-ai-chat__skill-toggle--active[data-variant='subtle']:hover {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93c5fd;
+}
+
+.tc-ai-chat__skill-toggle-icon {
   flex: 0 0 auto;
-}
-
-/* 任务/能力菜单：固定宽高 + 内部滚动，避免 12 个能力 + 快捷任务把弹窗撑满屏幕 */
-.tc-ai-chat__experience-dropdown {
-  width: 400px;
-  max-width: min(400px, calc(100vw - 24px));
-  max-height: min(460px, calc(100dvh - 120px));
-  overflow-y: auto;
-  /* 只允许垂直滚动：水平方向一律裁掉，避免长文本撑出横向滚动条 */
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  padding: 6px;
 }
 
 /* lens 对话附件：缩略图/视频名 + 移除按钮（仅本轮有效） */
@@ -8475,57 +8473,387 @@ body {
   cursor: pointer;
 }
 
-/* 小屏/窄屏：占满可用宽度，高度进一步收紧 */
-@media (max-width: 640px) {
-  .tc-ai-chat__experience-dropdown {
-    width: calc(100vw - 20px);
-    max-width: calc(100vw - 20px);
-    max-height: min(420px, calc(100dvh - 160px));
-    padding: 4px;
-  }
+/* ===== 技能弹层（Skill）：标题 + 3 Tab（通用/收藏/我的）+ 搜索 + 技能列表 / 快捷任务 ===== */
+/* 技能弹层：手工 portal 挂 body，位置由 React 按触发按钮计算（position: fixed），
+   因此这里自带亮/暗 token；z-index 与画布浮层保持一致 */
+div.tc-ai-chat__skill-picker-popover {
+  position: fixed;
+  z-index: 10050;
+  transform: translateY(-100%);
+  /* 亮色 token（默认） */
+  --tc-sp-bg: #ffffff;
+  --tc-sp-hover: #f4f6fa;
+  --tc-sp-selected: #edf3ff;
+  --tc-sp-field: #f3f5f9;
+  --tc-sp-line: rgba(15, 23, 42, 0.07);
+  --tc-sp-text-1: #1d2129;
+  --tc-sp-text-2: #4e5969;
+  --tc-sp-text-3: #86909c;
+  --tc-sp-accent: #2563eb;
+  --tc-sp-accent-text: #1d4ed8;
+  --tc-sp-icon-bg: #eef4ff;
+  --tc-sp-key-bg: rgba(15, 23, 42, 0.05);
+  --tc-sp-shadow: 0 20px 48px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+  width: 452px;
+  max-width: calc(100vw - 24px);
+  border: none;
+  border-radius: 14px;
+  background: var(--tc-sp-bg);
+  box-shadow: var(--tc-sp-shadow);
+  color: var(--tc-sp-text-1);
+  /* 列表内部滚动，弹层整体高度不超过约 460px */
+  overflow: hidden;
 }
 
-/* 菜单项紧凑：名称一行、描述单行省略，减少行高与内边距 */
-.tc-ai-chat__experience-dropdown .tc-ai-chat__experience-menu-item {
-  padding: 5px 8px;
-  border-radius: 8px;
+/* 触发按钮外层锚点：仅用于取得按钮位置，布局保持 inline-flex */
+.tc-ai-chat__skill-picker-anchor {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
 }
 
-.tc-ai-chat__experience-dropdown .mantine-Menu-label {
-  padding: 4px 8px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--mantine-color-dimmed);
-  position: sticky;
-  top: -6px;
-  z-index: 1;
-  background: var(--mantine-color-body);
+div.tc-ai-chat__skill-picker-popover {
+  padding: 0;
 }
 
-.tc-ai-chat__experience-menu-content {
+:root[data-mantine-color-scheme="dark"] div.tc-ai-chat__skill-picker-popover {
+  --tc-sp-bg: #11151d;
+  --tc-sp-hover: rgba(255, 255, 255, 0.05);
+  --tc-sp-selected: rgba(96, 165, 250, 0.16);
+  --tc-sp-field: rgba(255, 255, 255, 0.06);
+  --tc-sp-line: rgba(148, 163, 184, 0.16);
+  --tc-sp-text-1: #edf3ff;
+  --tc-sp-text-2: #c9cdd4;
+  --tc-sp-text-3: #86909c;
+  --tc-sp-accent: #60a5fa;
+  --tc-sp-accent-text: #93c5fd;
+  --tc-sp-icon-bg: rgba(96, 165, 250, 0.14);
+  --tc-sp-key-bg: rgba(255, 255, 255, 0.08);
+  --tc-sp-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+.tc-ai-chat__skill-picker {
   display: flex;
-  min-width: 0;
   flex-direction: column;
-  gap: 1px;
+  max-height: min(460px, calc(100dvh - 120px));
+  min-width: 0;
 }
 
-.tc-ai-chat__experience-menu-title {
+.tc-ai-chat__skill-picker-head {
+  flex: none;
+  padding: 14px 16px 8px;
+}
+
+.tc-ai-chat__skill-picker-title {
+  color: var(--tc-sp-text-1);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+/* 第二行：左侧 3 个 Tab + 右侧搜索框 */
+.tc-ai-chat__skill-picker-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 16px 10px;
+}
+
+.tc-ai-chat__skill-picker-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.tc-ai-chat__skill-picker-tab {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tc-sp-text-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.tc-ai-chat__skill-picker-tab:hover {
+  background: var(--tc-sp-hover);
+  color: var(--tc-sp-text-2);
+}
+
+/* 仅当前 Tab 上强调色 */
+.tc-ai-chat__skill-picker-tab--active,
+.tc-ai-chat__skill-picker-tab--active:hover {
+  background: var(--tc-sp-selected);
+  color: var(--tc-sp-accent-text);
+  font-weight: 600;
+}
+
+.tc-ai-chat__skill-picker-search {
+  display: flex;
+  flex: 0 1 176px;
+  align-items: center;
+  gap: 6px;
+  min-width: 96px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--tc-sp-field);
+  color: var(--tc-sp-text-3);
+  cursor: text;
+}
+
+.tc-ai-chat__skill-picker-search-icon {
+  flex: none;
+  color: var(--tc-sp-text-3);
+}
+
+.tc-ai-chat__skill-picker-search-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--tc-sp-text-1);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tc-ai-chat__skill-picker-search-input::placeholder {
+  color: var(--tc-sp-text-3);
+}
+
+/* 搜索框 type=search 的浏览器原生清除按钮会破坏暗色观感，统一隐藏 */
+.tc-ai-chat__skill-picker-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.tc-ai-chat__skill-picker-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 2px 8px 10px;
+}
+
+.tc-ai-chat__skill-picker-state {
+  padding: 18px 12px;
+  color: var(--tc-sp-text-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+.tc-ai-chat__skill-picker-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 12px 18px;
+  text-align: center;
+}
+
+.tc-ai-chat__skill-picker-empty-title {
+  color: var(--tc-sp-text-2);
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.25;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
-.tc-ai-chat__experience-menu-description {
-  color: var(--mantine-color-dimmed);
+.tc-ai-chat__skill-picker-empty-hint {
+  color: var(--tc-sp-text-3);
   font-size: 11px;
+  line-height: 1.5;
+}
+
+/* 技能行：左侧图标块 + 名称 /key 徽标 + 描述（最多两行） */
+.tc-ai-chat__skill-picker-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.tc-ai-chat__skill-picker-item:hover:not(:disabled) {
+  background: var(--tc-sp-hover);
+}
+
+.tc-ai-chat__skill-picker-item--selected,
+.tc-ai-chat__skill-picker-item--selected:hover:not(:disabled) {
+  background: var(--tc-sp-selected);
+}
+
+.tc-ai-chat__skill-picker-item:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.tc-ai-chat__skill-picker-item-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--tc-sp-icon-bg);
+  color: var(--tc-sp-accent);
+}
+
+.tc-ai-chat__skill-picker-item-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tc-ai-chat__skill-picker-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tc-ai-chat__skill-picker-item-name {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--tc-sp-text-1);
+  font-size: 12.5px;
+  font-weight: 600;
   line-height: 1.35;
-  /* 能力描述较长：完整换行显示（靠菜单垂直滚动浏览），不做单行省略、不产生水平滚动 */
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-ai-chat__skill-picker-item-key {
+  flex: none;
+  max-width: 170px;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--tc-sp-key-bg);
+  color: var(--tc-sp-text-3);
+  font-family: var(--mantine-font-family-monospace, monospace);
+  font-size: 10px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-ai-chat__skill-picker-item-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--tc-sp-text-3);
+  font-size: 11.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.tc-ai-chat__skill-picker-item-check {
+  flex: none;
+  margin-top: 3px;
+  color: var(--tc-sp-accent);
+}
+
+/* 快捷任务：仅「通用」Tab 且搜索为空时，展示在技能列表下方 */
+.tc-ai-chat__skill-picker-quick {
+  margin-top: 6px;
+  border-top: 1px solid var(--tc-sp-line);
+  padding-top: 8px;
+}
+
+.tc-ai-chat__skill-picker-quick-title {
+  padding: 0 10px 4px;
+  color: var(--tc-sp-text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.tc-ai-chat__skill-picker-quick-group {
+  margin-top: 2px;
+}
+
+.tc-ai-chat__skill-picker-quick-group-title {
+  padding: 4px 10px 2px;
+  color: var(--tc-sp-text-3);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.tc-ai-chat__skill-picker-task {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.tc-ai-chat__skill-picker-task:hover:not(:disabled) {
+  background: var(--tc-sp-hover);
+}
+
+.tc-ai-chat__skill-picker-task:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.tc-ai-chat__skill-picker-task-label {
+  overflow: hidden;
+  color: var(--tc-sp-text-1);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-ai-chat__skill-picker-task-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--tc-sp-text-3);
+  font-size: 11px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 小屏：弹层占满可用宽度，保持内部滚动 */
+@media (max-width: 640px) {
+  div.tc-ai-chat__skill-picker-popover {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+  }
+
+  .tc-ai-chat__skill-picker-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .tc-ai-chat__skill-picker-search {
+    flex: 1 1 100%;
+  }
 }
 
 .tc-ai-chat__refs {
@@ -8689,11 +9017,6 @@ body {
   bottom: 0;
   z-index: 2;
   align-items: center;
-}
-
-.tc-ai-chat--dock-right.tc-ai-chat--expanded .tc-ai-chat__hint,
-.tc-ai-chat--dock-right.tc-ai-chat--maximized .tc-ai-chat__hint {
-  padding-top: 8px;
 }
 
 .tc-ai-chat-bubble__card {
@@ -9369,7 +9692,8 @@ body {
   opacity: 0.88;
 }
 
-.tc-ai-chat__attach {
+/* 附件按钮：与技能按钮同特异性（压过 Mantine 运行时样式），保证 34x34、圆角 10 一致 */
+.tc-ai-chat .tc-ai-chat__attach[data-variant='subtle'] {
   width: 34px;
   height: 34px;
   border-radius: 10px;
@@ -9379,13 +9703,13 @@ body {
   transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
 }
 
-.tc-ai-chat__attach:hover {
+.tc-ai-chat .tc-ai-chat__attach[data-variant='subtle']:hover {
   transform: none;
   border-color: transparent;
   background: rgba(255, 255, 255, 0.035);
 }
 
-:root[data-mantine-color-scheme="dark"] .tc-ai-chat__attach {
+:root[data-mantine-color-scheme="dark"] .tc-ai-chat .tc-ai-chat__attach[data-variant='subtle'] {
   background: transparent;
   border-color: transparent;
 }
@@ -9481,18 +9805,8 @@ body {
   opacity: 0.9;
 }
 
-.tc-ai-chat__hint {
-  padding: 8px 2px 2px;
-  border-top: 1px solid rgba(15, 23, 42, 0.1);
-}
-
-:root[data-mantine-color-scheme="dark"] .tc-ai-chat__hint {
-  border-top-color: rgba(148, 163, 184, 0.16);
-}
-
 .tc-ai-chat__active-skill-badge,
-.tc-ai-chat__empty-state-badge,
-.tc-ai-chat__hint-badge {
+.tc-ai-chat__empty-state-badge {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }

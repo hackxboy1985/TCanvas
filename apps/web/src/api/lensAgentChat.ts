@@ -211,25 +211,55 @@ async function lensAgentGetJson<T>(path: string): Promise<T> {
   return body.data as T
 }
 
+/** lens 画布内置能力列表项（与后端 GET /api/canvas/agent/skills 契约对齐） */
+export type LensAgentSkillItem = {
+  /** 能力 key */
+  key: string
+  /** 展示名 */
+  name: string
+  /** 能力说明 */
+  description: string
+  /** 是否在 Agent 对话技能弹窗「通用」Tab 展示（quick_menu=1） */
+  quickMenu: boolean
+  /** 当前用户是否已收藏 */
+  favorite: boolean
+  /** 是否本人创建 */
+  mine: boolean
+}
+
+/** lens 画布内置能力原始响应项（字段类型不可信，逐项收窄） */
+type LensAgentSkillRawItem = {
+  key?: unknown
+  name?: unknown
+  description?: unknown
+  quickMenu?: unknown
+  favorite?: unknown
+  mine?: unknown
+}
+
 /**
- * 获取 lens 画布内置能力列表（12 个 tapcanvas skills 拷贝，只返回 key/名称/描述）。
+ * 获取 lens 画布内置能力列表（含「通用/收藏/我的」三个弹层分组标记）。
  *
- * @returns 能力列表；失败时抛错，由菜单展示显式错误
+ * @returns 能力列表；失败时抛错，由技能弹层展示显式错误
  */
-export async function listLensAgentSkills(): Promise<Array<{ key: string; name: string; description: string }>> {
-  const data = await lensAgentGetJson<Array<{ key?: unknown; name?: unknown; description?: unknown }> | {
-    skills?: Array<{ key?: unknown; name?: unknown; description?: unknown }>
-  }>('/api/canvas/agent/skills')
+export async function listLensAgentSkills(): Promise<LensAgentSkillItem[]> {
+  const data = await lensAgentGetJson<LensAgentSkillRawItem[] | { skills?: LensAgentSkillRawItem[] }>(
+    '/api/canvas/agent/skills',
+  )
   const rawItems = Array.isArray(data)
     ? data
     : Array.isArray((data as { skills?: unknown }).skills)
-      ? (data as { skills: Array<{ key?: unknown; name?: unknown; description?: unknown }> }).skills
+      ? (data as { skills: LensAgentSkillRawItem[] }).skills
       : []
   return rawItems
     .map((item) => ({
       key: String(item?.key || '').trim(),
       name: String(item?.name || '').trim(),
       description: String(item?.description || '').trim(),
+      // 后端契约：三个标记为布尔值；字段缺失时按 false，不臆造展示数据
+      quickMenu: item?.quickMenu === true,
+      favorite: item?.favorite === true,
+      mine: item?.mine === true,
     }))
     .filter((item) => Boolean(item.key))
 }
