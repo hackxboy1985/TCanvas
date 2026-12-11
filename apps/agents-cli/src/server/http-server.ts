@@ -2045,7 +2045,8 @@ export function startAgentsHttpServer(
               allowedToolsRaw
                 .map((name) => String(name || "").trim())
                 .filter(Boolean)
-                .slice(0, 32)
+                // 与 lens 模板工具上限 64 对齐，超过会被静默丢弃
+                .slice(0, 64)
             )
           : null;
         const maxTurnsRaw = Number(body?.maxTurns);
