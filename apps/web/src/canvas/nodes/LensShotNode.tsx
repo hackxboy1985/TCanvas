@@ -1590,9 +1590,14 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     onOpenTaskResult(id)
   }, [id, onOpenTaskResult])
 
-  // 画布缩放档位（量化到 0.05，避免滚轮缩放时高频重渲染）。
+  // 画布缩放档位（缩小方向量化到 0.1；放大方向 >=1 不需要反补，直接返回 1）。
   // 选中描边/柔光/标题按 1/zoom 反补，保证缩小画布后选中节点依然看得清、定位得到。
-  const canvasZoomStep = useStore((state) => Math.round((state.transform?.[2] || 1) * 20) / 20)
+  // 性能：滚轮缩放的每一格原始 zoom 都会变，量化越细节点重渲染越频繁；0.1 档约 5% 尺寸误差，肉眼不可辨。
+  const canvasZoomStep = useStore((state) => {
+    const zoom = state.transform?.[2] || 1
+    if (zoom >= 1) return 1
+    return Math.max(0.15, Math.round(zoom * 10) / 10)
+  })
   const zoomCompensation = canvasZoomStep > 0 && canvasZoomStep < 1 ? Math.min(1 / canvasZoomStep, 3) : 1
   // 标题反缩放单独限幅：1/zoom 全量会把标题放得过大、压满标题栏，这里封顶 1.6 倍
   const titleScale = canvasZoomStep > 0 && canvasZoomStep < 1 ? Math.min(1 / canvasZoomStep, 1.6) : 1

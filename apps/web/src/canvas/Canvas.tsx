@@ -8,6 +8,7 @@ import {
   Panel,
   useReactFlow,
   useStore,
+  useStoreApi,
   NodeTypes,
   ConnectionLineType,
   ReactFlowProvider,
@@ -448,17 +449,11 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     if (typeof window === 'undefined') return true
     return window.localStorage.getItem('tc_edges_visible') !== '0'
   })
-  // 画布缩放（工具栏百分比显示；zoom 变化才重渲染）
-  const canvasZoom = useStore((s) => s.transform[2])
-
-  // 选中态缩放补偿：把 1/zoom 写入 CSS 变量，styles.css 用它给所有节点的 .selected 描边/柔光做反补。
-  // 这样任何缩放级别下选中描边的视觉粗细恒定，缩小画布后仍能定位节点；节点组件本身不需要改。
-  useEffect(() => {
-    const zoom = canvasZoom > 0 ? canvasZoom : 1
-    // 封顶 4 倍：极端缩小下继续加粗会糊成一片
-    const compensation = zoom < 1 ? Math.min(1 / zoom, 4) : 1
-    document.documentElement.style.setProperty('--tc-inv-zoom', String(compensation))
-  }, [canvasZoom])
+  // 画布缩放百分比（只用于左下工具条显示）。
+  // 订阅取整后的百分比而不是原始 zoom 浮点值：原始值滚轮每缩放一格都会变，
+  // 会让整个 CanvasInner（连同 ReactFlow 子树）每格重渲染一次（实测空画布约 6~16ms/格）。
+  const canvasZoomPercent = useStore((s) => Math.round((s.transform?.[2] || 1) * 100))
+  const rfStoreApi = useStoreApi()
 
   // 整理画布快捷键 ⌥⌘F（Alt+Meta+F）
   useEffect(() => {
@@ -557,6 +552,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const rootRef = useRef<HTMLDivElement | null>(null)
   const spotlightFrameRef = useRef<number | null>(null)
   const spotlightClientPointRef = useRef<{ x: number; y: number } | null>(null)
+  /** 聚光灯背景层（--tc-spotlight-x/y 的写入目标，避免写在画布根上让整棵子树失效） */
+  const spotlightLayerRef = useRef<HTMLElement | null>(null)
   const lastMeasuredCanvasWidthRef = useRef<number | null>(null)
   const initialFitAppliedRef = useRef(false)
   const restoreAppliedRef = useRef(false)
@@ -564,6 +561,32 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const imageUploadInputRef = useRef<HTMLInputElement | null>(null)
   const pendingImageUploadScreenRef = useRef<{ x: number; y: number } | null>(null)
   const [nodeVisibility, setNodeVisibility] = useState<NodeVisibilityState>(DEFAULT_NODE_VISIBILITY)
+
+  // 选中态缩放补偿：把 1/zoom 写入画布根元素的 CSS 变量，styles.css 用它给 .selected 描边/柔光反补。
+  // 关键两点：①用命令式订阅（不触发 React 重渲染），②变量写在 .tc-canvas 上而不是 documentElement——
+  // CSS 变量写在哪，样式失效范围就到哪，写到 document 会把整页（含对话面板）一起牵连。
+  // 变化小于 1% 时不写：视觉无差异，但能把缩放过程中的样式失效次数降到最低。
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    let lastCompensation = 0
+    const apply = (zoom: number) => {
+      const safeZoom = zoom > 0 ? zoom : 1
+      // 封顶 4 倍：极端缩小下继续加粗会糊成一片
+      const compensation = safeZoom < 1 ? Math.min(1 / safeZoom, 4) : 1
+      if (Math.abs(compensation - lastCompensation) < lastCompensation * 0.01) return
+      lastCompensation = compensation
+      root.style.setProperty('--tc-inv-zoom', String(compensation))
+    }
+    apply(rfStoreApi.getState().transform[2])
+    const unsubscribe = rfStoreApi.subscribe((state, prevState) => {
+      if (state.transform[2] !== prevState.transform[2]) apply(state.transform[2])
+    })
+    return () => {
+      unsubscribe()
+      root.style.removeProperty('--tc-inv-zoom')
+    }
+  }, [rfStoreApi])
 
   usePreventBrowserSwipeNavigation({ rootRef, withinSelector: '.tc-canvas__flow' })
 
@@ -584,8 +607,15 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     if (rect.width <= 0 || rect.height <= 0) return
     const localX = Math.max(0, Math.min(rect.width, point.x - rect.left))
     const localY = Math.max(0, Math.min(rect.height, point.y - rect.top))
-    root.style.setProperty('--tc-spotlight-x', `${Math.round(localX)}px`)
-    root.style.setProperty('--tc-spotlight-y', `${Math.round(localY)}px`)
+    // CSS 变量会向下继承：写在画布根上等于每次鼠标移动都让整棵画布子树的样式失效；
+    // 写到 spotlight 背景层自身，失效范围只到这一层（这层本来就要跟着鼠标重绘）。
+    let target = spotlightLayerRef.current
+    if (!target || !target.isConnected) {
+      target = root.querySelector<HTMLElement>('.tc-canvas__background--spotlight') ?? root
+      spotlightLayerRef.current = target
+    }
+    target.style.setProperty('--tc-spotlight-x', `${Math.round(localX)}px`)
+    target.style.setProperty('--tc-spotlight-y', `${Math.round(localY)}px`)
   }, [])
 
   const queueSpotlightPosition = useCallback((clientX: number, clientY: number) => {
@@ -600,43 +630,62 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
     }
   }, [])
 
+  // 拖拽平移期间的降级：这里只负责聚光灯与资源管理器。
+  // data-canvas-viewport-moving 属性统一由 markViewportMoving 维护（滚轮平移也要覆盖），
+  // 避免两处同时写同一个属性、把整棵画布树的样式失效次数放大。
   useEffect(() => {
-    if (typeof document === 'undefined') return
-    const root = document.documentElement
     if (viewportMoving) {
-      root.setAttribute('data-canvas-viewport-moving', 'true')
       setSpotlightVisible(false)
       resourceManager.setViewportMoving(true)
     } else {
-      root.removeAttribute('data-canvas-viewport-moving')
       resourceManager.setViewportMoving(false)
     }
     return () => {
-      root.removeAttribute('data-canvas-viewport-moving')
       resourceManager.setViewportMoving(false)
     }
   }, [setSpotlightVisible, viewportMoving])
 
   // 平移/缩放期间的视觉降级标记。
   // React Flow 的 paneDragging 只在「拖拽平移」时为 true；本画布开了 panOnScroll，
-  // 触控板/滚轮平移不会置位，于是原来那套 viewport-moving 降级规则实际没生效，平移才发卡。
-  // 这里改为由 onMove（任何视口变化都会触发）直接打标记，手势结束后 180ms 自动移除。
+  // 触控板/滚轮平移不会置位，所以这里由 onMove（任何视口变化都会触发）打标记，手势结束后 180ms 自动移除。
+  // 性能要点：只在「进入手势」时写一次属性。该属性对应一大串后代选择器，每写一次就会让整棵
+  // 画布树的样式失效（连带 paint/raster 失效）；实测 60 张卡片时每帧重复写它约 16ms/帧，
+  // 比它想省下的 blur 重绘贵一个数量级。
   const viewportMoveAttrTimerRef = React.useRef<number | null>(null)
+  const viewportMoveAttrActiveRef = React.useRef(false)
+  const viewportMoveLastAtRef = React.useRef(0)
   const markViewportMoving = React.useCallback(() => {
     if (typeof document === 'undefined') return
-    document.documentElement.setAttribute('data-canvas-viewport-moving', 'true')
-    if (viewportMoveAttrTimerRef.current !== null) {
-      window.clearTimeout(viewportMoveAttrTimerRef.current)
+    viewportMoveLastAtRef.current = Date.now()
+    if (!viewportMoveAttrActiveRef.current) {
+      viewportMoveAttrActiveRef.current = true
+      document.documentElement.setAttribute('data-canvas-viewport-moving', 'true')
     }
-    viewportMoveAttrTimerRef.current = window.setTimeout(() => {
+    // 只挂一个看门狗定时器：每帧只更新时间戳，手势空闲 180ms 后再摘标记。
+    // 不能每帧 clearTimeout + setTimeout：滚轮/触控板平移每秒 60~120 次，会产生大量定时器
+    // 抖动与闭包分配（高刷屏上这部分开销会被放大）。
+    if (viewportMoveAttrTimerRef.current !== null) return
+    const checkIdle = () => {
+      const idle = Date.now() - viewportMoveLastAtRef.current
+      if (idle < 180) {
+        viewportMoveAttrTimerRef.current = window.setTimeout(checkIdle, 180 - idle)
+        return
+      }
       viewportMoveAttrTimerRef.current = null
+      viewportMoveAttrActiveRef.current = false
       document.documentElement.removeAttribute('data-canvas-viewport-moving')
-    }, 180)
+    }
+    viewportMoveAttrTimerRef.current = window.setTimeout(checkIdle, 180)
   }, [])
   React.useEffect(() => () => {
     if (viewportMoveAttrTimerRef.current !== null) {
       window.clearTimeout(viewportMoveAttrTimerRef.current)
       viewportMoveAttrTimerRef.current = null
+    }
+    viewportMoveAttrActiveRef.current = false
+    viewportMoveLastAtRef.current = 0
+    if (typeof document !== 'undefined') {
+      document.documentElement.removeAttribute('data-canvas-viewport-moving')
     }
   }, [])
 
@@ -3470,7 +3519,9 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         }}
         onMouseMove={(e) => {
           lastPointerScreenRef.current = { x: e.clientX, y: e.clientY }
-          if (!viewportMoving) {
+          // 手势期间（拖节点/拖拽或滚轮平移）不追踪聚光灯：此时每一帧都要重绘画布，
+          // 再叠加一次背景层遮罩重算纯属浪费，而且视觉上本来就看不到这个光斑。
+          if (!viewportMoving && !dragging) {
             queueSpotlightPosition(e.clientX, e.clientY)
           }
           if (isConnecting) setMouse({ x: e.clientX, y: e.clientY })
@@ -3630,6 +3681,10 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         // Edit mode: middle-button and right-button drag pan the canvas; left drag keeps selection box.
         panOnDrag={viewOnly ? true : ([1, 2] as any)}
         panOnScroll
+        // 触控板两指滑动的平移灵敏度：React Flow 默认 0.5（滚动量的半速），手感明显发滞；
+        // 实际换算还带一层 /zoom（库内部 translateBy），所以要让触控板跟手需要调到 2 左右。
+        // 只影响滚轮/触控板平移，不影响缩放与左键框选。嫌快/嫌慢只改这一个值。
+        panOnScrollSpeed={1.5}
         zoomOnPinch
         zoomOnScroll
         minZoom={MIN_ZOOM}
@@ -3680,7 +3735,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         {/* 左下工具条：资产管理/整理画布/小地图/连线显隐/网格吸附/缩放菜单 */}
         <Panel className="tc-canvas-bottom-toolbar-panel" position="bottom-left">
           <CanvasBottomToolbar
-            zoomPercent={Math.round(canvasZoom * 100)}
+            zoomPercent={canvasZoomPercent}
             onZoomIn={() => rf.zoomIn({ duration: 200 })}
             onZoomOut={() => rf.zoomOut({ duration: 200 })}
             onFitView={() => rf.fitView({ padding: 0.2, duration: 250 })}

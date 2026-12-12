@@ -3,7 +3,7 @@ import { useStore } from '@xyflow/react'
 import { ActionIcon, Tooltip } from '@mantine/core'
 import { IconCheck } from '@tabler/icons-react'
 import { IconUpload } from '@tabler/icons-react'
-import { toOssResponsiveUrl, computeNodeImageDisplayWidth } from '../../../utils/ossResponsive'
+import { toOssResponsiveUrl, computeNodeImageDisplayWidth, pickOssResizeWidth } from '../../../utils/ossResponsive'
 import { setTapImageDragData } from '../../../dnd/setTapImageDragData'
 import { useUIStore } from '../../../../ui/uiStore'
 import { ManagedImage } from '../../../../domain/resource-runtime'
@@ -114,11 +114,14 @@ export function ImageContent(props: ImageContentProps) {
     [imageResults],
   )
   const activeImageUrl = primaryImageUrl || validImageResults[imagePrimaryIndex]?.url || ''
-  // 画布缩放（zoom 变化才触发，平移不触发），用于 OSS 响应式选档
-  const zoom = useStore((s) => s.transform[2])
+  // 画布缩放只订阅两个「离散值」，不再订阅原始 zoom 浮点值：
+  // ①OSS 档位（100/200/400/800/1600，跨档才换图片地址）②是否 >=50%（只控制按钮显隐）。
+  // 直接订阅原始 zoom 会让每个图片节点在滚轮缩放的每一格都重渲染并重算 OSS URL。
+  const ossResizeWidth = useStore((s) => pickOssResizeWidth(computeNodeImageDisplayWidth(nodeWidth, s.transform?.[2] || 1)))
+  const zoomAtLeastHalf = useStore((s) => (s.transform?.[2] || 1) >= 0.5)
   // OSS 响应式：按节点显示宽度（节点宽 × 缩放 × dpr）选档位；非响应式直接用原图
   const mainImageSrc = responsiveOss
-    ? toOssResponsiveUrl(activeImageUrl, computeNodeImageDisplayWidth(nodeWidth, zoom))
+    ? toOssResponsiveUrl(activeImageUrl, ossResizeWidth)
     : activeImageUrl
   const hasLoadedCurrentImage = loadedImageUrl === activeImageUrl
   const shouldShowRuntimeImagePending = Boolean(mainImageSrc) && !hasLoadedCurrentImage && !imageError
@@ -399,7 +402,7 @@ export function ImageContent(props: ImageContentProps) {
           </div>
         )}
 
-        {(canUpload || hasVariants || (zoom >= 0.5 && taskActions)) && (
+        {(canUpload || hasVariants || (zoomAtLeastHalf && taskActions)) && (
           <div
             className="task-node-image__top-actions"
             style={{
@@ -480,7 +483,7 @@ export function ImageContent(props: ImageContentProps) {
               </button>
             )}
             {/* 任务固定在整个按钮组最右，真实缩放低于 50% 时隐藏。 */}
-            {zoom >= 0.5 && taskActions?.(topActionStyle)}
+            {zoomAtLeastHalf && taskActions?.(topActionStyle)}
           </div>
         )}
 

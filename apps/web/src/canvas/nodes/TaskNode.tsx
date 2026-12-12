@@ -1474,9 +1474,15 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const updateNodeData = useRFStore(s => s.updateNodeData)
   const deleteEdge = useRFStore(s => s.deleteEdge)
   const appendLog = useRFStore(s => s.appendLog)
-  // 画布缩放档位：向上取整到 0.005（ceil 保证补偿系数不会大于真实 1/zoom，
-  // 否则量化误差会让低缩放下的标题反而变大），同时避免每次微小缩放都触发节点重渲染
-  const canvasZoomStep = useStore((state) => Math.ceil((state.transform?.[2] || 1) * 200) / 200)
+  // 画布缩放档位：缩小方向向上取整到 0.05（ceil 保证补偿系数不会大于真实 1/zoom，
+  // 否则量化误差会让低缩放下的标题反而变大）；放大方向（>=1）不需要反补，直接返回 1。
+  // 性能：原来量化到 0.005，滚轮每缩放一格都会变一次，等于每个节点每格都重渲染；
+  // 0.05 档约 2.5% 的标题尺寸误差，肉眼不可辨。
+  const canvasZoomStep = useStore((state) => {
+    const zoom = state.transform?.[2] || 1
+    if (zoom >= 1) return 1
+    return Math.max(0.15, Math.min(1, Math.ceil(zoom * 20) / 20))
+  })
   // 缩放补偿：>=0.2 时标题屏幕字号恒定（13px 字号 / 1.2 行高 = 15.6px 屏高）；
   // 低于 0.2 时允许标题略微收小到 14px 屏高，避免超低缩放下标题比卡片还宽、溢出太多；
   // 补偿上限与画布最小缩放一致：1/0.15 ≈ 6.67（MIN_ZOOM=0.15）

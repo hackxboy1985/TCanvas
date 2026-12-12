@@ -328,7 +328,7 @@ body {
 }
 
 .tc-canvas__background.react-flow__background {
-  transition: opacity 160ms ease;
+  transition: opacity 160ms ease, visibility 0s linear 0s;
 }
 
 /* Viewport pan moves the whole scene under every floating surface, so disable the
@@ -343,8 +343,12 @@ body {
   box-shadow: none !important;
 }
 
+/* 平移/缩放期间把聚光灯层彻底移出绘制：只设 opacity:0 时浏览器仍会为这一整层（SVG pattern + 全屏
+   radial 遮罩）生成绘制指令；visibility:hidden 才会真正跳过绘制。先淡出再隐藏，手势结束立即恢复。 */
 :root[data-canvas-viewport-moving='true'] .tc-canvas__background--spotlight.react-flow__background {
   opacity: 0 !important;
+  visibility: hidden !important;
+  transition: opacity 160ms ease, visibility 0s linear 160ms;
 }
 
 /* Task nodes live inside the transformed React Flow viewport. When zoomed out, dozens
