@@ -9681,8 +9681,8 @@ const rewritePromptWithCharacters = React.useCallback(
                         ? $('描述这条视频要生成的画面、动作和情绪')
                         : undefined
                     }
-                    minRows={isVideoNode ? 3 : 2}
-                    maxRows={6}
+                    minRows={isImageNode ? 5 : isVideoNode ? 3 : 2}
+                    maxRows={isImageNode ? 5 : 6}
                     suggestionsAllowed={suggestionsAllowed}
                     suggestionsEnabled={suggestionsEnabled}
                     setSuggestionsEnabled={setSuggestionsEnabled}

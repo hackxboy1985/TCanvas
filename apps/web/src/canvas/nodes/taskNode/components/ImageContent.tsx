@@ -156,9 +156,8 @@ export function ImageContent(props: ImageContentProps) {
     padding: 0,
     borderRadius: 10,
     border: `1px solid ${frameBorderColor}`,
-    background: isDarkUi ? 'rgba(0,0,0,0.36)' : 'rgba(255,255,255,0.66)',
-    backdropFilter: 'blur(14px)',
-    WebkitBackdropFilter: 'blur(14px)',
+    // 固定按钮底色，不采样拖拽时变化的图片和玻璃图层。
+    background: isDarkUi ? '#626367' : '#f0f1f3',
     color: mediaOverlayText,
     display: 'inline-flex',
     alignItems: 'center',

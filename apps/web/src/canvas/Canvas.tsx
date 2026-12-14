@@ -654,8 +654,15 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const viewportMoveAttrTimerRef = React.useRef<number | null>(null)
   const viewportMoveAttrActiveRef = React.useRef(false)
   const viewportMoveLastAtRef = React.useRef(0)
-  const markViewportMoving = React.useCallback(() => {
+  const markViewportMoving = React.useCallback((event: MouseEvent | TouchEvent | null) => {
     if (typeof document === 'undefined') return
+    // 只接管已从画布开始的平移，避免自动定位、捏合缩放打断面板编辑。
+    const root = rootRef.current
+    if (root && !root.hasAttribute('data-panning') && event && (
+      (event instanceof WheelEvent && !event.ctrlKey && !event.metaKey) || event.type === 'mousemove'
+    )) {
+      root.setAttribute('data-panning', 'true')
+    }
     viewportMoveLastAtRef.current = Date.now()
     if (!viewportMoveAttrActiveRef.current) {
       viewportMoveAttrActiveRef.current = true
@@ -673,6 +680,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       }
       viewportMoveAttrTimerRef.current = null
       viewportMoveAttrActiveRef.current = false
+      rootRef.current?.removeAttribute('data-panning')
       document.documentElement.removeAttribute('data-canvas-viewport-moving')
     }
     viewportMoveAttrTimerRef.current = window.setTimeout(checkIdle, 180)
@@ -3215,10 +3223,11 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const viewEdges = useMemo(() => {
     // 连线整体显隐（左下工具条开关）：隐藏时全部置 hidden，不渲染不参与交互
     if (!edgesVisible) {
-      const base = dragging || viewportMoving ? dragViewEdges : focusFiltered.edges
+      const base = dragging ? dragViewEdges : focusFiltered.edges
       return base.map((edge) => ({ ...edge, hidden: true }))
     }
-    if (dragging || viewportMoving) {
+    // 纯平移和缩放不改变节点坐标，保留现有连线路径与高亮。
+    if (dragging) {
       return dragViewEdges
     }
     const base = focusFiltered.edges
@@ -3267,7 +3276,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
             },
           }
     })
-  }, [dragViewEdges, dragging, edgeRoute, edgesVisible, focusFiltered.edges, focusFiltered.nodes, hasVisibilityFilter, heavySelectionActive, isDarkCanvas, nodeVisibility, selectedIds, shouldHighlightSelectedEdges, viewportMoving])
+  }, [dragViewEdges, dragging, edgeRoute, edgesVisible, focusFiltered.edges, focusFiltered.nodes, hasVisibilityFilter, heavySelectionActive, isDarkCanvas, nodeVisibility, selectedIds, shouldHighlightSelectedEdges])
 
   // 使用多选拖拽（内置），不自定义组拖拽，避免与画布交互冲突
 
@@ -3665,6 +3674,10 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         // 内的子造型、子场景、分镜）会中招——表现就是双击后画布被放大 2 倍且不居中。
         // 双击聚焦统一由 onNodeDoubleClick 处理，这里必须关掉内置行为。
         zoomOnDoubleClick={false}
+        // 触控板首个滚动事件只触发开始回调，首帧也要允许穿过编辑面板。
+        onMoveStart={(event) => {
+          if (event instanceof WheelEvent) markViewportMoving(event)
+        }}
         onMove={markViewportMoving}
         onMoveEnd={(_evt, vp) => {
           setCanvasViewport(vp)

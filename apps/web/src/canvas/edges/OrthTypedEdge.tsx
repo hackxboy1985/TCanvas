@@ -52,23 +52,27 @@ function orthPathAvoid(sx: number, sy: number, tx: number, ty: number, obstacles
   return [d, centerX, Math.round((sy + ty) / 2)] as const
 }
 
-export default function OrthTypedEdge(props: EdgeProps<any>) {
-  const t = (props.data && (props.data as any).edgeType) || inferType(props.sourceHandleId, props.targetHandleId)
-  const { edgeStyle } = useEdgeVisuals(t)
-  const nodes = useRFStore(s => s.nodes)
-  const deleteEdge = useRFStore(s => s.deleteEdge)
-  const viewOnly = useUIStore(s => s.viewOnly)
-  const showDelete = useUIStore(s => s.hoveredEdgeId === props.id) || props.selected
-  const defaultW = 180, defaultH = 96
-  const obstacles = React.useMemo(() => {
-    const nodesById = new Map(nodes.map((n) => [n.id, n] as const))
-    return nodes.map((n: any) => {
-      const pos = getNodeAbsPosition(n as any, nodesById as any)
-      const { w, h } = getNodeSize(n as any, { w: defaultW, h: defaultH })
-      return { x: pos.x, y: pos.y, w, h, id: n.id }
-    })
-  }, [defaultH, defaultW, nodes])
-  // Adjust Y near source/target to avoid horizontal overlap with obstacles (except endpoints)
+type RoutingNodes = ReturnType<typeof useRFStore.getState>['nodes']
+type Obstacle = { x: number; y: number; w: number; h: number; id: string }
+
+// 同一个不可变节点快照只计算一次边界，供所有正交线使用。
+const obstaclesByNodes = new WeakMap<RoutingNodes, Obstacle[]>()
+
+function getObstacles(nodes: RoutingNodes): Obstacle[] {
+  const cached = obstaclesByNodes.get(nodes)
+  if (cached) return cached
+  const nodesById = new Map(nodes.map((node) => [node.id, node] as const))
+  const obstacles = nodes.map((node) => {
+    const pos = getNodeAbsPosition(node, nodesById)
+    const { w, h } = getNodeSize(node, { w: 180, h: 96 })
+    return { x: pos.x, y: pos.y, w, h, id: node.id }
+  })
+  obstaclesByNodes.set(nodes, obstacles)
+  return obstacles
+}
+
+function getOrthRoute(props: Pick<EdgeProps, 'source' | 'target' | 'sourceX' | 'sourceY' | 'targetX' | 'targetY'>, obstacles: Obstacle[]) {
+  // 检查端点附近的水平段，忽略连线自身的两个端点。
   const ignore = new Set([props.source, props.target])
   const intersectsH = (y: number, x1: number, x2: number) => {
     const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
@@ -86,7 +90,23 @@ export default function OrthTypedEdge(props: EdgeProps<any>) {
   const steps = [0, 1, -1, 2, -2, 3, -3]
   for (const k of steps) { const y = props.sourceY + k * 30; if (!intersectsH(y, props.sourceX, (props.sourceX + props.targetX)/2)) { sy = y; break } }
   for (const k of steps) { const y = props.targetY + k * 30; if (!intersectsH(y, props.targetX, (props.sourceX + props.targetX)/2)) { ty = y; break } }
-  const [edgePath, labelX, labelY] = orthPathAvoid(props.sourceX, sy, props.targetX, ty, obstacles)
+  return orthPathAvoid(props.sourceX, sy, props.targetX, ty, obstacles)
+
+}
+
+export default function OrthTypedEdge(props: EdgeProps<any>) {
+  const t = (props.data && (props.data as any).edgeType) || inferType(props.sourceHandleId, props.targetHandleId)
+  const { edgeStyle } = useEdgeVisuals(t)
+  const nodes = useRFStore(s => s.nodes)
+  const deleteEdge = useRFStore(s => s.deleteEdge)
+  const viewOnly = useUIStore(s => s.viewOnly)
+  const showDelete = useUIStore(s => s.hoveredEdgeId === props.id) || props.selected
+  const obstacles = getObstacles(nodes)
+  const { source, target, sourceX, sourceY, targetX, targetY } = props
+  const [edgePath, labelX, labelY] = React.useMemo(
+    () => getOrthRoute({ source, target, sourceX, sourceY, targetX, targetY }, obstacles),
+    [source, target, sourceX, sourceY, targetX, targetY, obstacles],
+  )
 
   return (
     <>

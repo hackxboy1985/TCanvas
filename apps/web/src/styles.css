@@ -331,6 +331,25 @@ body {
   transition: opacity 160ms ease, visibility 0s linear 0s;
 }
 
+/* 画布已开始平移时，分镜面板和文本编辑区（含滚动条）不接管手势。停下后恢复原生滚动。 */
+.tc-canvas[data-panning] :is(.lens-shot-edit-toolbar, .tc-task-node__text-editor-panel),
+.tc-canvas[data-panning] :is(.lens-shot-edit-toolbar, .tc-task-node__text-editor-panel) * {
+  pointer-events: none !important;
+}
+
+.tc-canvas[data-panning] .react-flow,
+.tc-canvas[data-panning] .react-flow * {
+  cursor: grabbing !important;
+}
+
+/* 分镜控制条随视口移动，固定浮层下的内容也在变化。手势期间暂停背景采样，结束后恢复。 */
+:root[data-canvas-viewport-moving='true'] .react-flow__viewport .lens-shot-video-controls,
+:root[data-canvas-viewport-moving='true'] .tc-canvas-bottom-toolbar,
+:root[data-canvas-viewport-moving='true'] .tc-ai-chat__bubble-core {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* Viewport pan moves the whole scene under every floating surface, so disable the
    most expensive compositing effects until the gesture ends. */
 :root[data-canvas-viewport-moving='true'] .glass,
@@ -358,7 +377,6 @@ body {
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__frame,
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__collapsed-blur-underlay,
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__edit-size-preview,
-:root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__upload-trigger,
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__variants-toggle,
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__overlay,
 :root[data-canvas-viewport-moving='true'] .react-flow__viewport .task-node-image__badge,
