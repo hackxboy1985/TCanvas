@@ -3474,8 +3474,23 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       event.preventDefault()
       event.stopPropagation()
     }
+    // 弹出菜单可能通过 Portal 挂在画布外。仅续接已开始的平移，独立模态窗口仍独占输入。
+    const continuePan = (event: WheelEvent) => {
+      if (!root.hasAttribute('data-panning') || event.ctrlKey || event.metaKey || event.defaultPrevented) return
+      const target = event.target
+      if (!(target instanceof Element) || root.contains(target) || target.closest('[aria-modal="true"], dialog[open]')) return
+      const pane = document.elementsFromPoint(event.clientX, event.clientY).find(
+        (element) => element.classList.contains('react-flow__pane') && root.contains(element),
+      )
+      if (!pane) return
+      event.preventDefault()
+      event.stopPropagation()
+      pane.dispatchEvent(new WheelEvent('wheel', event))
+    }
+    window.addEventListener('wheel', continuePan, { capture: true, passive: false })
     root.addEventListener('wheel', onWheel, { passive: false })
     return () => {
+      window.removeEventListener('wheel', continuePan, true)
       root.removeEventListener('wheel', onWheel)
     }
   }, [])

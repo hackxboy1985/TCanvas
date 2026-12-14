@@ -331,14 +331,14 @@ body {
   transition: opacity 160ms ease, visibility 0s linear 0s;
 }
 
-/* 画布已开始平移时，分镜面板和文本编辑区（含滚动条）不接管手势。停下后恢复原生滚动。 */
-.tc-canvas[data-panning] :is(.lens-shot-edit-toolbar, .tc-task-node__text-editor-panel),
-.tc-canvas[data-panning] :is(.lens-shot-edit-toolbar, .tc-task-node__text-editor-panel) * {
+/* 手势从画布开始后，只让平移面板接收指针。节点、工具栏和渲染层外的画布浮层
+   都不再截断连续滚动。空闲时移除标记，恢复各编辑区的原生交互。 */
+.tc-canvas[data-panning] * {
   pointer-events: none !important;
 }
 
-.tc-canvas[data-panning] .react-flow,
-.tc-canvas[data-panning] .react-flow * {
+.tc-canvas[data-panning] .react-flow__pane {
+  pointer-events: auto !important;
   cursor: grabbing !important;
 }
 
