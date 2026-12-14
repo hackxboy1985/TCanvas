@@ -66,8 +66,9 @@ test("layered memory sync writes session rollup, summary artifacts, and prompt f
   assert.match(promptFragment, /Persisted Memory/);
   assert.match(promptFragment, /Session Recall/);
   assert.match(promptFragment, /Relevant Memory Hits/);
-  assert.match(promptFragment, /Consolidated Patterns/);
-  assert.match(promptFragment, /Consolidated Summary/);
+  const globalFragment = buildMemoryPromptFragment({ memoryRoot, prompt: "session summary" });
+  assert.match(globalFragment, /Consolidated Patterns/);
+  assert.match(globalFragment, /Consolidated Summary/);
   assert.match(promptFragment, /默认用中文回复/);
 
   const hits = searchLayeredMemory({
@@ -78,6 +79,29 @@ test("layered memory sync writes session rollup, summary artifacts, and prompt f
   assert.ok(hits.some((item) => item.kind === "note"));
   assert.ok(hits.some((item) => item.kind === "session_rollup"));
   assert.ok(hits.some((item) => item.kind === "consolidated_candidate"));
+});
+
+test("共享记忆目录时显式会话只自动召回本会话历史", () => {
+  const memoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agents-session-recall-"));
+  const recall = (sessionId: string) =>
+    buildMemoryPromptFragment({ memoryRoot, sessionId, prompt: "shared topic" });
+  const save = (sessionId: string) => syncLayeredMemory({
+    memoryRoot,
+    sessionId,
+    prompt: `shared topic prompt-${sessionId}`,
+    resultText: `reply-${sessionId}`,
+    messages: [],
+    toolCalls: [],
+    extractedInsights: [`insight-${sessionId}`],
+  });
+  save("alpha");
+  assert.doesNotMatch(recall("beta"), /alpha/);
+  save("beta");
+  const resumed = recall("alpha");
+  assert.match(resumed, /prompt-alpha/);
+  assert.match(resumed, /reply-alpha/);
+  assert.doesNotMatch(resumed, /beta/);
+  assert.doesNotMatch(recall("beta"), /alpha/);
 });
 
 test("layered memory consolidates repeated run paths across sessions", () => {

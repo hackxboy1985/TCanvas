@@ -211,18 +211,21 @@ export function buildMemoryPromptFragment(input: MemoryPromptFragmentInput): str
   const prompt = String(input.prompt || "").trim();
   if (!prompt) return "";
   const memoryRoot = path.resolve(input.memoryRoot);
-  const artifacts = syncMemorySummaryArtifacts(memoryRoot);
+  // 显式会话只召回自己的运行历史和共享笔记，跨会话汇总仍供全局检索。
+  const scoped = Boolean(input.sessionId?.trim());
+  const artifacts = scoped ? null : syncMemorySummaryArtifacts(memoryRoot);
   const activeSessionId = sanitizeKey(input.sessionId || DEFAULT_SESSION_KEY);
   const activeSession = readSessionRollup(memoryRoot, activeSessionId);
-  const consolidatedCandidates = readConsolidatedCandidates(memoryRoot);
+  const consolidatedCandidates = scoped ? [] : readConsolidatedCandidates(memoryRoot);
   const relevantItems = searchLayeredMemory({
     memoryRoot,
     query: prompt,
     limit: input.maxRelevantItems ?? 4,
+    notesOnly: scoped,
   }).filter((item) => item.kind !== "session_rollup" || item.sessionId !== activeSession?.sessionId);
-  const recentSessions = listSessionRollups(memoryRoot, input.maxRecentSessions ?? 3)
+  const recentSessions = scoped ? [] : listSessionRollups(memoryRoot, input.maxRecentSessions ?? 3)
     .filter((item) => item.sessionId !== activeSession?.sessionId);
-  const summaryExcerpt = excerpt(readTextFile(artifacts.memorySummaryPath), 1200);
+  const summaryExcerpt = artifacts ? excerpt(readTextFile(artifacts.memorySummaryPath), 1200) : "";
   const lines = [
     "## Persisted Memory",
     "仅把以下内容当作已验证的历史上下文使用；若与本轮用户要求、当前代码或工具结果冲突，必须显式指出冲突，不得静默沿用旧记忆。",
@@ -288,6 +291,7 @@ export function searchLayeredMemory(input: {
   limit?: number;
   store?: MemoryStoreKind;
   includeArchived?: boolean;
+  notesOnly?: boolean;
 }): LayeredMemorySearchResult[] {
   const query = String(input.query || "").trim();
   if (!query) {
@@ -319,7 +323,7 @@ export function searchLayeredMemory(input: {
     relevance: entry.relevance,
     archived: entry.entry.archived,
   }));
-  const layeredSessions = input.store
+  const layeredSessions = input.store || input.notesOnly
     ? []
     : searchSessionRollups(memoryRoot, query, Math.max(limit * 2, limit)).map((item) => ({
         id: item.id,
@@ -334,7 +338,7 @@ export function searchLayeredMemory(input: {
         sessionId: item.sessionId,
         ...(item.filePath ? { filePath: item.filePath } : {}),
       }));
-  const layeredCandidates = input.store
+  const layeredCandidates = input.store || input.notesOnly
     ? []
     : searchConsolidatedCandidates(memoryRoot, query, Math.max(limit * 2, limit)).map((item) => ({
         id: item.id,
