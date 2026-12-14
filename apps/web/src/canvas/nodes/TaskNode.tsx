@@ -2621,8 +2621,10 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     data,
     isAudioNode,
   ])
-  const { selectedNodeCount, onOpenTaskResult, lensScriptGeneration, freeformSplit } = useCanvasRenderContext()
-  const isSingleSelectionActive = Boolean(selected && !dragging && selectedNodeCount <= 1)
+  const { selectedNodeCount, onOpenTaskResult, lensScriptGeneration, freeformSplit, marqueeSelecting } = useCanvasRenderContext()
+  // 框选进行中（marqueeSelecting）不算"单选激活"：拖动选框时命中第一个节点会让 selectedNodeCount=1，
+  // 若不加此判断，框选途中就会弹出底部编辑工具栏（用户还没松手、可能还要选第二个节点）。
+  const isSingleSelectionActive = Boolean(selected && !dragging && selectedNodeCount <= 1 && !marqueeSelecting)
   /**
    * lens 画布投影出的剧本类文本节点标签：『剧本』（原文）或『台本』。
    *

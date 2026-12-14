@@ -43,6 +43,20 @@ export type CanvasRenderContextValue = {
   heavySelectionDragging: boolean
   selectedNodeCount: number
   /**
+   * 当前处于「编辑态」的节点 id：只有单击/双击节点才会设置，框选不设置。
+   *
+   * <p>框选只表达「批量选中」，不应弹出单节点的编辑面板；节点组件用它区分
+   * 「被框选高亮」和「真正打开编辑」两种情况，避免框选时误弹编辑框。</p>
+   */
+  editingNodeId: string | null
+  /**
+   * 框选进行中（拖出选框、尚未松开鼠标）。
+   *
+   * <p>框选是多选操作：拖动过程中即使节点已被选框命中（selected=true），
+   * 也不能弹出单节点编辑面板，否则"想选两个、还没松手"时会先弹出中间那个节点的编辑框。</p>
+   */
+  marqueeSelecting: boolean
+  /**
    * 打开「任务结果」抽屉（只读展示该节点的历史生成结果）。
    *
    * <p>由 LensCanvasApp 注入：抽屉需在画布顶层渲染，节点内部只负责触发。
@@ -70,6 +84,8 @@ const DEFAULT_CANVAS_RENDER_CONTEXT: CanvasRenderContextValue = {
   heavySelectionActive: false,
   heavySelectionDragging: false,
   selectedNodeCount: 0,
+  editingNodeId: null,
+  marqueeSelecting: false,
 }
 
 export const CanvasRenderContext = React.createContext<CanvasRenderContextValue>(

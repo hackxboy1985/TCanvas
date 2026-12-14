@@ -838,7 +838,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   // 订阅画布语言：本组件被 memo 缓存，分镜标题/按钮/提示词区等渲染期 $() 文案需自行订阅才能即时切换
   const language = useCanvasLanguage()
   // 任务结果抽屉的入口回调（由 LensCanvasApp 注入；未注入则不显示按钮）
-  const { onOpenTaskResult } = useCanvasRenderContext()
+  const { onOpenTaskResult, editingNodeId, marqueeSelecting } = useCanvasRenderContext()
   const { colorScheme } = useMantineColorScheme()
   const isDark = colorScheme === 'dark'
   const rf = useReactFlow()
@@ -1923,8 +1923,9 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
         </div>
       )}
 
-      {/* 选中时节点下方浮出编辑面板（底部工具栏保持分镜视频节点原有布局） */}
-      {selected && (
+      {/* 单击选中时节点下方浮出编辑面板；框选只做多选高亮、不弹编辑面板
+          （editingNodeId 仅由单击/双击设置，框选开始会被清空）。底部工具栏保持分镜视频节点原有布局 */}
+      {selected && !marqueeSelecting && editingNodeId === id && (
         <NodeToolbar className="lens-shot-edit-toolbar" position={Position.Bottom} align="center">
           {/* 工具栏内双击一律吞掉：不放大节点、不触发画布聚焦，避免编辑时误触导致视图位移。
               必须在捕获阶段拦截（onDoubleClickCapture），冒泡阶段画布可能已先响应。 */}

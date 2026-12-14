@@ -13,6 +13,7 @@ import {
   ConnectionLineType,
   ReactFlowProvider,
   EdgeTypes,
+  SelectionMode,
   getBezierPath,
   type ConnectionLineComponentProps,
   type Edge as FlowEdge,
@@ -397,6 +398,9 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const onNodesChange = useRFStore((s) => s.onNodesChange)
   const onEdgesChange = useRFStore((s) => s.onEdgesChange)
   const onConnect = useRFStore((s) => s.onConnect)
+  // 框选进行中（React Flow 内置状态）：拖动选框期间为 true，松手后为 false。
+  // 节点编辑面板据此在框选过程中强制隐藏，避免"还没松手就弹编辑框"。
+  const marqueeSelecting = useStore((s) => s.userSelectionActive)
   const load = useRFStore((s) => s.load)
   const focusedNodeId = useUIStore(s => s.focusedNodeId)
   const viewOnly = useUIStore(s => s.viewOnly)
@@ -520,6 +524,13 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const [tapConnectSource, setTapConnectSource] = useState<{ nodeId: string } | null>(null)
   const [mouse, setMouse] = useState<{x:number;y:number}>({x:0,y:0})
   const [menu, setMenu] = useState<{ show: boolean; x: number; y: number; type: 'node'|'edge'|'canvas'; id?: string } | null>(null)
+  /**
+   * 当前处于「编辑态」的节点（只有单击/双击节点才设置）。
+   *
+   * <p>框选是多选操作，不应弹出单节点编辑面板；框选开始、点空白、切换节点时这里必须被清空/改写，
+   * 节点组件通过 CanvasRenderContext 读取该值来决定是否渲染编辑工具栏。</p>
+   */
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
   const [guides, setGuides] = useState<{ vx?: number; hy?: number } | null>(null)
   const lastGuidesRef = useRef<{ vx?: number; hy?: number } | null>(null)
   const [longSelect, setLongSelect] = useState(false)
@@ -1667,6 +1678,37 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const onPaneClick = useCallback(() => {
     setTapConnectSource(null)
     setConnectingType(null)
+    // 点空白退出所有节点的编辑态（框选也不会重新打开编辑面板）
+    setEditingNodeId(null)
+  }, [])
+
+  /**
+   * 框选开始：清空编辑态。
+   *
+   * <p>框选会把命中的节点置为 selected，但多选只是「批量操作目标」，
+   * 不能等同于单击打开编辑框，因此框选一开始就退出单节点编辑态。</p>
+   */
+  const handleSelectionStart = useCallback(() => {
+    setEditingNodeId(null)
+  }, [])
+
+  /**
+   * 框选结束（松开鼠标）：只有最终恰好选中一个节点时才进入编辑态。
+   *
+   * <p>与「框选过程中不弹面板」配套：多选是批量操作目标，不展开单节点编辑；
+   * 单选（框选只罩住一个）才等价于单击，展开编辑面板。</p>
+   */
+  const handleSelectionEnd = useCallback(() => {
+    // 松手瞬间 React Flow 的节点 selected 状态可能还没提交到 React state，
+    // 延后一帧按 store 的最终选择结果决定是否进入编辑态。
+    requestAnimationFrame(() => {
+      const selectedNodes = useRFStore.getState().nodes.filter((node) => node.selected)
+      if (selectedNodes.length === 1) {
+        setEditingNodeId(String(selectedNodes[0].id))
+      } else {
+        setEditingNodeId(null)
+      }
+    })
   }, [])
 
   const onNodeContextMenu = useCallback((evt: React.MouseEvent, node: any) => {
@@ -2230,6 +2272,8 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
 
   const onNodeClick = useCallback((evt: React.MouseEvent, node: any) => {
     if (!node?.id) return
+    // 单击节点才进入编辑态（框选走 handleSelectionStart，不会到这里）
+    setEditingNodeId(String(node.id))
     if (referencePickerTargetId) {
       if (node.id === referencePickerTargetId) return
       if (!isCanvasReferencePickerCandidateNode(node as FlowNode, referencePickerTargetId)) return
@@ -2333,6 +2377,10 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       heavySelectionActive,
       heavySelectionDragging,
       selectedNodeCount,
+      // 当前编辑态节点（仅单击/双击设置），节点据此决定是否渲染编辑面板
+      editingNodeId,
+      // 框选进行中：拖动选框期间节点编辑面板必须隐藏
+      marqueeSelecting,
       // 宿主注入的「任务结果」入口（lens 画布）；未传时节点不显示该按钮。
       // 注意：本 Provider 在嵌套时覆盖外层，因此必须在此透传，否则节点侧永远拿不到。
       onOpenTaskResult: onOpenTaskResultProp,
@@ -2341,7 +2389,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       // 宿主注入的自由文本节点「拆分镜」能力（结果只落画布，不写 lens 业务表）
       freeformSplit,
     }),
-    [heavySelectionActive, heavySelectionDragging, selectedNodeCount, onOpenTaskResultProp, lensScriptGeneration, freeformSplit],
+    [heavySelectionActive, heavySelectionDragging, selectedNodeCount, editingNodeId, marqueeSelecting, onOpenTaskResultProp, lensScriptGeneration, freeformSplit],
   )
   const canCreateScriptBundleFromSelection = useMemo(() => {
     if (dragging) return false
@@ -2428,10 +2476,6 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const canSaveSelectedGroupWorkflow = useMemo(
     () => selectedGroupIds.length === 1 && !savingWorkflowGroupId,
     [savingWorkflowGroupId, selectedGroupIds.length],
-  )
-  const canPublishSelectedGroupTemplate = useMemo(
-    () => selectedGroupIds.length === 1 && !publishingTemplateGroupId,
-    [publishingTemplateGroupId, selectedGroupIds.length],
   )
   const downloadAssetsGroupId = useMemo(() => {
     if (selectedGroupIds.length === 1) return selectedGroupIds[0]
@@ -3691,6 +3735,12 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
         edgeTypes={EDGE_TYPES}
         onInit={onInit}
         selectionOnDrag={!viewOnly}
+        // 框选采用「相交即选中」：节点与选框有任意交集就算选中（React Flow 默认是 Full，必须完整包含）
+        selectionMode={SelectionMode.Partial}
+        // 框选开始即退出单节点编辑态：框选只做批量选中，不弹出节点编辑面板
+        onSelectionStart={viewOnly ? undefined : handleSelectionStart}
+        // 框选结束：仅当最终只选中一个节点时才进入编辑态（多选不弹面板）
+        onSelectionEnd={viewOnly ? undefined : handleSelectionEnd}
         // Edit mode: middle-button and right-button drag pan the canvas; left drag keeps selection box.
         panOnDrag={viewOnly ? true : ([1, 2] as any)}
         panOnScroll
@@ -4026,19 +4076,6 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
                 >
                   {isRunningSelectedGroup ? $('执行中…') : $('整组执行')}
                 </Button>
-              )}
-              {canPublishSelectedGroupTemplate && (
-                <Button
-                  className="tc-canvas__selection-action-bar-action"
-                  size="xs"
-                  radius="xs"
-                  variant="subtle"
-                  color="gray"
-                  leftSection={<IconLayoutGridAdd className="tc-canvas__selection-action-bar-icon" size={14} />}
-                  styles={{ root: { color: '#f5f5f7', fontWeight: 600 } }}
-                  onClick={() => { void publishSelectedGroupAsTemplate() }}
-                >
-                  { $('创建模板') }</Button>
               )}
               {canUngroupSelection && (
                 <Button
