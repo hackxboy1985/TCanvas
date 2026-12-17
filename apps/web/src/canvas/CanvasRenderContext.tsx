@@ -71,11 +71,12 @@ export type CanvasRenderContextValue = {
    */
   lensScriptGeneration?: LensScriptGenerationActions
   /**
-   * 画布自由文本节点「拆分镜」能力（lens 画布注入）。
+   * 画布自由文本节点「转剧本 / 拆分镜」能力（独立画布与 lens 画布都注入）。
    *
-   * <p>只对自由节点（kind=text）生效：正文直接送 POST /api/canvas/splitShot，
-   * 结果落成画布自由节点（分镜节点 + 角色/场景/道具分组 + 连线），不写 lens 业务表。
-   * 带 dramaId 的 lens 剧本/台本节点仍走 {@link lensScriptGeneration} 的原链路。</p>
+   * <p>只对自由节点（kind=text / scriptDoc）生效：转剧本正文送 POST /api/canvas/novelToScript，
+   * 生成剧本自由节点；拆分镜正文送 POST /api/canvas/splitShot，结果落成画布自由节点
+   * （分镜节点 + 角色/场景/道具分组 + 连线）。两个接口都不依赖 dramaId/episodeNum、不写 lens 业务表。
+   * 带 dramaId 的 lens 剧本/台本投影节点仍走 {@link lensScriptGeneration} 的原链路。</p>
    */
   freeformSplit?: FreeformSplitActions
 }

@@ -20,7 +20,6 @@ import {
   IconPalette,
   IconPhotoSearch,
   IconRefresh,
-  IconScissors,
   IconSeparatorHorizontal,
   IconUsers,
   IconLayoutGrid,
@@ -218,6 +217,7 @@ import { resolveCompiledImagePrompt, resolveImagePromptExecution } from './taskN
 import { refineStructuredImagePrompt } from './taskNode/structuredPromptRefine'
 import { PromptEditorActions } from './taskNode/components/PromptEditorActions'
 import { LensScriptToolbarActions } from './taskNode/components/LensScriptToolbarActions'
+import { FreeformTextToolbarActions } from './taskNode/components/FreeformTextToolbarActions'
 import { PromptPolishPreview } from './taskNode/components/PromptPolishPreview'
 import { usePromptEditorAdmin } from '../../auth/usePromptEditorAdmin'
 import {
@@ -2636,6 +2636,12 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     ? String((data as { lensTypeLabel?: string })?.lensTypeLabel || '')
     : ''
   const isLensScriptProjectionNode = lensScriptNodeLabel === '剧本' || lensScriptNodeLabel === '台本'
+  /** 自由节点原始 kind（TaskNode 会把 scriptDoc 归一到 text，需读原始值区分「剧本」节点） */
+  const freeformRawKind = isPlainTextNode && !isLensScriptProjectionNode
+    ? String((data as { kind?: unknown })?.kind || '').trim()
+    : ''
+  /** 自由「剧本」节点：转剧本生成后不再展示「转剧本」，拆分镜仍可用 */
+  const isFreeformScriptNode = freeformRawKind === 'scriptDoc'
   const wantsCharacterRefs = isSingleSelectionActive
   const characterRefs = useRFStore(
     React.useCallback((s): CharacterRef[] => {
@@ -9136,25 +9142,16 @@ const rewritePromptWithCharacters = React.useCallback(
                 scriptText={textNodePlainText}
               />
             )}
-            {/* 自由文本节点：拆分镜；正文直接送 /api/canvas/splitShot，结果只落画布（分镜节点 + 资产分组 + 连线），不写 lens 业务表 */}
+            {/* 自由文本节点：转剧本 / 拆分镜；正文直接送 /api/canvas/novelToScript 与 /api/canvas/splitShot，
+                结果只落画布（剧本节点 / 分镜节点 + 资产分组 + 连线），不写 lens 业务表 */}
             {!isLensScriptProjectionNode && freeformSplit && (
-              <>
-                <div className="tc-task-node__text-inline-divider" style={{ width: 1, height: 20, background: inlineDividerColor }} />
-                <Tooltip label={$("用本节点正文拆分镜，按镜头在画布上生成分镜节点与角色/场景/道具节点（不写入剧集分镜表）")} position="bottom" withArrow>
-                  <Button
-                    className="tc-task-node__text-inline-action tc-task-node__freeform-split-action"
-                    variant="light"
-                    size="compact-xs"
-                    radius="xl"
-                    loading={freeformSplit.splitting}
-                    disabled={freeformSplit.splitting}
-                    leftSection={<IconScissors size={13} />}
-                    onClick={() => freeformSplit.splitFreeform(id, textNodePlainText)}
-                  >
-                    {$('拆分镜')}
-                  </Button>
-                </Tooltip>
-              </>
+              <FreeformTextToolbarActions
+                actions={freeformSplit}
+                nodeId={id}
+                text={textNodePlainText}
+                dividerColor={inlineDividerColor}
+                isScriptNode={isFreeformScriptNode}
+              />
             )}
             {[1, 2, 3, 4].map((level) => (
               <Tooltip key={`h-${level}`} label={`H${level}`} position="bottom" withArrow>

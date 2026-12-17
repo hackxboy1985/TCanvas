@@ -3,8 +3,9 @@
  *
  * <p>输入是 {@code /api/canvas/splitShot} 返回的逐镜明细，输出一批可直接写入 flow 的节点与连线：
  * <ul>
- *   <li>每镜一个 {@code kind=storyboardImage} 节点（label=分镜{i}，data.prompt=画面提示词，
- *       data.shotMeta 保留时长/台词等原镜头信息供编辑）；</li>
+ *   <li>每镜一个 {@code kind=image} 节点（label=分镜{i}，data.prompt=画面提示词，
+ *       data.shotMeta 保留时长/台词等原镜头信息供编辑）；用 image 而非已废弃的 storyboardImage，
+ *       确保节点能被画布现有生图链路直接执行（storyboardImage 当前不在执行器生图类型集合内）；</li>
  *   <li>角色/场景/道具按名称去重后各建 {@code kind=image} 节点（label=名称），
  *       分别编入「角色」「场景」「道具」三个 groupNode 分组；</li>
  *   <li>资产节点 out-image → 分镜节点 in-image 连线（多个资产可连同一分镜）。</li>
@@ -27,7 +28,7 @@ export const FREEFORM_SPLIT_GROUP_LABELS = {
   prop: $('道具'),
 } as const
 
-/** 分镜图节点尺寸（与画布 storyboardImage 节点默认尺寸一致） */
+/** 分镜图节点尺寸（与画布图片节点默认尺寸一致） */
 const SHOT_NODE_WIDTH = 420
 const SHOT_NODE_HEIGHT = 300
 /** 资产图节点尺寸（参考 lens 投影资产节点） */
@@ -59,7 +60,7 @@ export interface FreeformSplitNodeSpec {
   /** 节点类型（React Flow type） */
   type: 'taskNode' | 'groupNode'
   /** 节点业务种类（data.kind） */
-  kind: 'storyboardImage' | 'image' | 'group'
+  kind: 'image' | 'group'
   /** 节点标签 */
   label: string
   /** 节点数据（不含位置/父子关系） */
@@ -217,7 +218,7 @@ export function buildFreeformSplitCanvasPlan(
     nodes.push({
       clientId,
       type: 'taskNode',
-      kind: 'storyboardImage',
+      kind: 'image',
       label: $t('分镜{{index}}', { index: shot.index }),
       position: {
         x: col * (SHOT_NODE_WIDTH + SHOT_GAP_X),
@@ -225,7 +226,7 @@ export function buildFreeformSplitCanvasPlan(
       },
       style: { width: SHOT_NODE_WIDTH, height: SHOT_NODE_HEIGHT },
       data: {
-        kind: 'storyboardImage',
+        kind: 'image',
         label: $t('分镜{{index}}', { index: shot.index }),
         prompt: shot.prompt,
         ...(subtitle ? { subtitle } : null),

@@ -304,9 +304,9 @@ type CanvasInnerProps = {
    */
   lensScriptGeneration?: LensScriptGenerationActions
   /**
-   * 画布自由文本节点「拆分镜」能力（lens 画布）。
+   * 画布自由文本节点「转剧本 / 拆分镜」能力（独立画布与 lens 画布都注入）。
    *
-   * <p>只对自由节点生效（不带 dramaId 的 kind=text）；lens 剧本/台本节点仍走
+   * <p>只对自由节点生效（kind=text / scriptDoc，不要求 dramaId）；lens 剧本/台本投影节点仍走
    * {@link lensScriptGeneration} 的原链路。同样必须作为 Canvas prop 透传，
    * 原因与 {@link lensScriptGeneration} 相同。</p>
    */

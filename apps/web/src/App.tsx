@@ -66,6 +66,7 @@ import ProjectManagerPage from './projects/ProjectManagerPage'
 import ProjectChapterRouteRedirectPage from './projects/ProjectChapterRouteRedirectPage'
 import ProjectDefaultEntryRedirectPage from './projects/ProjectDefaultEntryRedirectPage'
 import LensCanvasApp from './projects/LensCanvasApp'
+import { useFreeformSplit } from './projects/useFreeformSplit'
 import RechargeModal from './ui/RechargeModal'
 import AgentAdminWorkbenchPanel from './ui/AgentAdminWorkbenchPanel'
 import { validateWorkflowIoForRun } from './canvas/workflowIo'
@@ -215,6 +216,8 @@ function readStudioRequestedPanel(): StudioPanel | null {
 
 function CanvasApp({ routeKey }: { routeKey?: string }): JSX.Element {
   const { colorScheme, toggleColorScheme } = useMantineColorScheme()
+  /** 自由文本节点「转剧本 / 拆分镜」能力（不依赖 lens 剧上下文，接口走 lens 免剧 API） */
+  const freeformSplit = useFreeformSplit()
   const addNode = useRFStore((s) => s.addNode)
   const subflowNodeId = useUIStore(s => s.subflowNodeId)
   const closeSubflow = useUIStore(s => s.closeSubflow)
@@ -1025,7 +1028,7 @@ function CanvasApp({ routeKey }: { routeKey?: string }): JSX.Element {
           }
         }}>
           <GithubGate className="app-github-gate">
-            <Canvas className="app-canvas" />
+            <Canvas className="app-canvas" freeformSplit={freeformSplit} />
           </GithubGate>
         </Box>
       </AppShell.Main>

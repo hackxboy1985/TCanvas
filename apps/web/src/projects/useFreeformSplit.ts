@@ -1,17 +1,18 @@
 /**
- * 画布自由节点「拆分镜」hook（kind=text 自由文本节点 / 自由分镜脚本节点）。
+ * 画布自由节点「转剧本 / 拆分镜」hook（kind=text / scriptDoc 自由文本节点）。
  *
  * <p>与 {@link useLensScriptGeneration#splitShots}（lens 剧本/台本节点）的区别：
  * <ul>
- *   <li>不依赖 dramaId/episodeNum：把节点正文直接交给 {@code POST /api/canvas/splitShot}；</li>
- *   <li>结果<b>只落画布</b>：每镜一个 storyboardImage 节点 + 角色/场景/道具分组节点 + 连线，
- *       不写 lens 分镜表、不生成图片、不自动执行节点；</li>
- *   <li>拆分中按钮 loading、同步加锁禁止重复点击；失败给中文提示（含后端错误码）。</li>
+ *   <li>不依赖 dramaId/episodeNum：转剧本直接交给 {@code POST /api/canvas/novelToScript}，
+ *       拆分镜直接交给 {@code POST /api/canvas/splitShot}；</li>
+ *   <li>结果<b>只落画布</b>：转剧本生成一个 kind=scriptDoc 的「剧本」节点；拆分镜每镜一个分镜节点 +
+ *       角色/场景/道具分组节点 + 连线。不写 lens 业务表、不自动执行节点；</li>
+ *   <li>进行中按钮 loading、同步加锁禁止重复点击；失败给中文提示（含后端错误码）。</li>
  * </ul>
  */
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { Edge, Node } from '@xyflow/react'
-import { splitShotFreeform, lensErrorReason } from '../api/lens'
+import { splitShotFreeform, novelToScriptFreeform, lensErrorReason } from '../api/lens'
 import { useRFStore } from '../canvas/store'
 import { getNodeAbsPosition, getNodeSize } from '../canvas/utils/nodeBounds'
 import { useUIStore } from '../ui/uiStore'
@@ -22,15 +23,18 @@ import {
   resolveFreeformSplitNodePositions,
   type FreeformSplitCanvasPlan,
 } from './freeformSplitNodes'
+import { buildFreeformScriptNode } from './freeformScriptNodes'
 
 import { $, $t } from '../canvas/i18n'
 /** 拆分镜兜底时长（秒）：剧配置未给出 maxVideoDuration 时与后端默认值一致 */
 const DEFAULT_SPLIT_VALUE_SECONDS = 15
 
-/** 拆分镜能力（由 LensCanvasApp 实现并经 Canvas prop 注入节点工具栏） */
+/** 自由文本节点「转剧本 / 拆分镜」能力（由画布宿主实现并经 Canvas prop 注入节点工具栏） */
 export interface FreeformSplitActions {
   /** 是否正在拆分（按钮 loading） */
   splitting: boolean
+  /** 是否正在转剧本（按钮 loading） */
+  convertingToScript: boolean
   /**
    * 拆分指定文本节点的正文，并在画布上生成分镜/资产自由节点。
    *
@@ -38,10 +42,17 @@ export interface FreeformSplitActions {
    * @param content 该节点的纯文本正文
    */
   splitFreeform: (nodeId: string, content: string) => void
+  /**
+   * 把指定文本节点的正文转为剧本，并在画布上生成一个「剧本」自由节点（kind=scriptDoc）。
+   *
+   * @param nodeId 被转换的自由文本节点 id
+   * @param content 该节点的纯文本正文
+   */
+  convertToScript: (nodeId: string, content: string) => void
 }
 
 /** 生成节点相对来源节点的摆放起点（来源节点右侧，避开下方工具栏） */
-function resolveSplitOrigin(anchorNodeId: string): { x: number; y: number } {
+function resolveNodeOrigin(anchorNodeId: string): { x: number; y: number } {
   const nodes = useRFStore.getState().nodes
   const nodesById = new Map(nodes.map((node) => [node.id, node] as const))
   const anchorNode = nodesById.get(anchorNodeId)
@@ -105,9 +116,10 @@ function materializePlan(
  */
 export function useFreeformSplit(): FreeformSplitActions {
   const [splitting, setSplitting] = useState(false)
+  const [convertingToScript, setConvertingToScript] = useState(false)
   /**
    * 同步动作锁：按钮 loading 要等下一次渲染才生效，连续点击的间隔内会被判成「未在运行」
-   * 而重复拆分（会重复扣积分）。用 ref 同步加锁，保证一次只提交一个拆分请求。
+   * 而重复请求（会重复扣积分）。转剧本与拆分镜共用一个锁，保证同一时刻只提交一个请求。
    */
   const busyRef = useRef(false)
 
@@ -132,7 +144,7 @@ export function useFreeformSplit(): FreeformSplitActions {
           sourceNodeId: nodeId,
           origin: { x: 0, y: 0 },
         })
-        const origin = resolveSplitOrigin(nodeId)
+        const origin = resolveNodeOrigin(nodeId)
         const { nodes, edges } = materializePlan(plan, origin)
         const createdIds = useRFStore.getState().appendGraph(nodes, edges)
         if (createdIds.length === 0) {
@@ -149,5 +161,48 @@ export function useFreeformSplit(): FreeformSplitActions {
     })()
   }, [])
 
-  return useMemo(() => ({ splitting, splitFreeform }), [splitting, splitFreeform])
+  const convertToScript = useCallback((nodeId: string, content: string): void => {
+    if (busyRef.current) return
+    const text = String(content || '').trim()
+    if (!text) {
+      toast($('节点正文为空，无法转剧本'), 'warning')
+      return
+    }
+    busyRef.current = true
+    setConvertingToScript(true)
+    void (async () => {
+      try {
+        const result = await novelToScriptFreeform({ content: text })
+        const sourceNode = useRFStore.getState().nodes.find((node) => String(node.id) === nodeId)
+        const rawSourceLabel = (sourceNode?.data as { label?: unknown } | undefined)?.label
+        const sourceLabel = typeof rawSourceLabel === 'string' ? rawSourceLabel : ''
+        const origin = resolveNodeOrigin(nodeId)
+        const scriptNode = buildFreeformScriptNode({
+          sourceNodeId: nodeId,
+          sourceLabel,
+          screenplay: result.screenplay,
+          position: origin,
+        })
+        const createdIds = useRFStore.getState().appendGraph([scriptNode], [])
+        if (createdIds.length === 0) {
+          throw new Error($('转剧本结果未能写入画布（节点为空或与已有节点冲突）'))
+        }
+        const creditText = result.chargedCredit > 0
+          ? $t('，消耗 {{chargedCredit}} 积分', { chargedCredit: result.chargedCredit })
+          : ''
+        toast(`${$t('已生成剧本（{{chars}} 字）', { chars: result.screenplay.length })}${creditText}`, 'success')
+      } catch (error) {
+        // 后端错误码会拼在 msg 里（如「（错误码：ERR-xxx）」），直接展示便于用户反馈
+        toast($t('转剧本失败：{{error}}', { error: lensErrorReason(error) }), 'error')
+      } finally {
+        busyRef.current = false
+        setConvertingToScript(false)
+      }
+    })()
+  }, [])
+
+  return useMemo(
+    () => ({ splitting, convertingToScript, splitFreeform, convertToScript }),
+    [splitting, convertingToScript, splitFreeform, convertToScript],
+  )
 }

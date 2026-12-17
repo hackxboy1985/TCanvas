@@ -1267,6 +1267,8 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   gycanvas_project_context_get: $('查看项目资料'),
   gycanvas_executions_list: $('查询任务进度'),
   gycanvas_split_storyboard: $('拆分镜'),
+  gycanvas_novel_to_script: $('小说转剧本'),
+  gycanvas_split_storyboard_freeform: $('拆分镜（自由节点）'),
   gycanvas_run_canvas_nodes: $('生成图片/视频'),
   gycanvas_skill_load: $('加载技能'),
   gycanvas_skill_unload: $('卸载技能'),

@@ -794,6 +794,44 @@ export async function splitShotFreeform(params: {
   }
 }
 
+/** 自由节点「小说转剧本」接口返回 */
+export interface LensFreeformNovelToScriptResult {
+  /** 生成的剧本正文 */
+  screenplay: string
+  /** 本次消耗积分（0=免费） */
+  chargedCredit: number
+}
+
+/**
+ * 小说/正文转剧本（画布自由节点「转剧本」，POST /api/canvas/novelToScript）。
+ *
+ * <p>与 Lens 剧集的生台本/小说转剧本任务不同：不传 dramaId/episodeNum，后端不读写 lens 业务表，
+ * 同步返回剧本正文，由画布把结果落成自由节点（kind=scriptDoc 的「剧本」节点）；随后剧本节点
+ * 可继续调用 {@link splitShotFreeform} 拆分镜。计费复用小说转剧本应用单价，失败不扣费。</p>
+ *
+ * @param params content 必填（自由节点文本正文）
+ * @returns 剧本正文与计费结果
+ */
+export async function novelToScriptFreeform(params: {
+  content: string
+}): Promise<LensFreeformNovelToScriptResult> {
+  const data = await lensFetch<{
+    screenplay?: string
+    chargedCredit?: number
+  }>('/api/canvas/novelToScript', {
+    method: 'POST',
+    body: JSON.stringify({ content: params.content }),
+  })
+  // 后端保证成功时 screenplay 是非空字符串；缺失说明契约被破坏，显式失败而不是落一个空剧本节点
+  if (!data || typeof data.screenplay !== 'string' || !data.screenplay.trim()) {
+    throw new Error($('转剧本接口未返回剧本内容'))
+  }
+  return {
+    screenplay: data.screenplay.trim(),
+    chargedCredit: typeof data.chargedCredit === 'number' ? data.chargedCredit : 0,
+  }
+}
+
 /**
  * 保存剧本原文到 lens 业务表（novel_episode.content）。
  *
