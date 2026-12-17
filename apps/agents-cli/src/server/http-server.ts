@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createBackgroundHandler } from "./background-runs.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
@@ -1886,9 +1887,11 @@ export function startAgentsHttpServer(
     return provided === token;
   };
 
+  const handleBackground = createBackgroundHandler(process.env, fetch, token);
   const server = createServer(async (req, res) => {
     let requestClosedEarly = false;
     try {
+      if (await handleBackground(req, res)) return;
       const method = (req.method || "GET").toUpperCase();
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const pathname = url.pathname || "/";
@@ -2751,7 +2754,9 @@ export function startAgentsHttpServer(
         url,
         close: () =>
           new Promise((r) => {
+            const draining = handleBackground.shutdown();
             server.close(async () => {
+              await draining;
               if (redisClient && redisClient.isOpen) {
                 try {
                   await redisClient.quit();

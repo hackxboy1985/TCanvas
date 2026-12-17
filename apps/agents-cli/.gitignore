@@ -3,3 +3,6 @@ dist
 .agents
 agents.config.json
 .env
+!/scripts/
+!/scripts/verify-background-runs.mjs
+!/scripts/verify-background-isolation.mjs

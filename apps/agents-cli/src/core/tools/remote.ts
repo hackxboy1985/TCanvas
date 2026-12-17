@@ -101,6 +101,13 @@ export async function executeRemoteTool(input: {
   name: string;
   args: Record<string, unknown>;
   toolCallId: string;
+  /** 仅由内部调用者注入，不能通过聊天元数据指定。 */
+  transport?: {
+    fetcher: typeof fetch;
+    signal: AbortSignal;
+    identity: { attemptId: string; claimVersion: number; scope: string; skill: string; packageDigest: string };
+    readContent: (response: Response) => Promise<string>;
+  };
   meta?: Record<string, unknown>;
 }): Promise<ToolResult | null> {
   const remoteTools = readRemoteToolDefinitions(input.meta);
@@ -124,10 +131,13 @@ export async function executeRemoteTool(input: {
   if (config.apiKey) {
     headers["x-api-key"] = config.apiKey;
   }
-  const response = await fetch(config.endpoint, {
+  const transport = input.transport;
+  const response = await (transport?.fetcher ?? fetch)(config.endpoint, {
+    ...(transport ? { redirect: "error", signal: transport.signal } : {}),
     method: "POST",
     headers,
     body: JSON.stringify({
+      ...(transport ? { ...transport.identity, toolCallId: input.toolCallId } : {}),
       toolName: input.name,
       providerKind: isRemote ? "remote" : "mcp",
       args: input.args,
@@ -136,6 +146,7 @@ export async function executeRemoteTool(input: {
       ...(config.nodeId ? { canvasNodeId: config.nodeId } : {}),
     }),
   });
+  if (transport) return { toolCallId: input.toolCallId, content: await transport.readContent(response) };
   const text = await response.text();
   if (!response.ok) {
     throw new Error(`远程工具 ${input.name} 执行失败: ${response.status} ${text}`);

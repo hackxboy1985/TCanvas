@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runAgentLoop } from "./run-agent-loop.js";
 
 import {
   AgentConfig,
@@ -294,7 +295,6 @@ export class AgentRunner {
       session.appendUserPrompt(userPrompt, options.ephemeralUserPrompt === true);
       session.recordCurrentMessages();
 
-      let lastText = "";
       const depth = options.depth ?? 0;
       const maxTurns = Number.isFinite(options.maxTurns)
         ? Math.max(1, Math.min(this.config.maxTurns, Math.trunc(options.maxTurns || 1)))
@@ -317,224 +317,217 @@ export class AgentRunner {
         });
       }
 
-      for (let turn = 0; turn < maxTurns; turn += 1) {
-        throwIfAborted(options.abortSignal);
-        injectBackgroundNotifications(session.getMessages(), toolContextMeta);
-        if (this.config.skillsEnabled !== false) {
-          this.skills.reloadSkills();
-        }
-        const capabilityPlane = resolveCapabilityPlane({
-          registry: this.registry,
-          capabilityGrant,
-          allowedTools,
-          meta: toolContextMeta,
-          ...(readCapabilityProviderBundle(toolContextMeta)
-            ? { providerKinds: readCapabilityProviderBundle(toolContextMeta) ?? undefined }
-            : {}),
-        });
-        toolContextMeta.capabilitySnapshot = capabilityPlane.snapshot;
-        const tools = filterTools(capabilityPlane.tools, allowedTools);
-        const skillTool = tools.find((tool) => tool.name === "Skill");
-        if (skillTool) {
-          skillTool.description = buildSkillToolDescription(this.skills, requiredSkills);
-        }
-        const system = session.buildSystem(
-          baseSystem,
-          buildCollaborationSystemFragment(toolContextMeta)
-        );
-        const response = await executeAgentTurn({
-          client: this.client,
-          session,
-          system,
-          tools,
-          ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}),
-          ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
-          ...(options.onReasoningDelta ? { onReasoningDelta: options.onReasoningDelta } : {}),
-          ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
-        });
-        throwIfAborted(options.abortSignal);
-        const turnText = String(response.text || "");
-        session.recordTurn(turnText, response.toolCalls.length);
-        const finishBlock =
-          response.toolCalls.length === 0
-            ? readFinishBlockDecision({
-                toolCalls,
-                meta: toolContextMeta,
-              })
-            : null;
-        const allowFinish = response.toolCalls.length === 0 && finishBlock === null;
-        if (response.toolCalls.length === 0) {
-          const pendingTeamWaitDecision = await this.waitForPendingTeamAgentsUntilSettled({
-            toolCalls,
+      let blockedMessage = "";
+      const { finished, lastText } = await runAgentLoop({
+        session, maxTurns,
+        checkAbort: () => throwIfAborted(options.abortSignal),
+        infer: async () => {
+          injectBackgroundNotifications(session.getMessages(), toolContextMeta);
+          if (this.config.skillsEnabled !== false) {
+            this.skills.reloadSkills();
+          }
+          const capabilityPlane = resolveCapabilityPlane({
+            registry: this.registry,
+            capabilityGrant,
+            allowedTools,
             meta: toolContextMeta,
-            hookContext,
-            abortSignal: options.abortSignal,
-            onToolCall: options.onToolCall,
+            ...(readCapabilityProviderBundle(toolContextMeta)
+              ? { providerKinds: readCapabilityProviderBundle(toolContextMeta) ?? undefined }
+              : {}),
           });
-          if (pendingTeamWaitDecision.kind !== "none") {
-            session.recordPendingTeamWait(pendingTeamWaitDecision.message);
-            session.getMessages().push({
-              role: "user",
-              content: pendingTeamWaitDecision.message,
+          toolContextMeta.capabilitySnapshot = capabilityPlane.snapshot;
+          const tools = filterTools(capabilityPlane.tools, allowedTools);
+          const skillTool = tools.find((tool) => tool.name === "Skill");
+          if (skillTool) {
+            skillTool.description = buildSkillToolDescription(this.skills, requiredSkills);
+          }
+          const system = session.buildSystem(
+            baseSystem,
+            buildCollaborationSystemFragment(toolContextMeta)
+          );
+          return executeAgentTurn({
+            client: this.client,
+            session,
+            system,
+            tools,
+            ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}),
+            ...(options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+            ...(options.onReasoningDelta ? { onReasoningDelta: options.onReasoningDelta } : {}),
+            ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+          });
+        },
+        inspect: async (response, turn) => {
+          const turnText = String(response.text || "");
+          const finishBlock =
+            response.toolCalls.length === 0
+              ? readFinishBlockDecision({
+                  toolCalls,
+                  meta: toolContextMeta,
+                })
+              : null;
+          const allowFinish = response.toolCalls.length === 0 && finishBlock === null;
+          if (response.toolCalls.length === 0) {
+            const pendingTeamWaitDecision = await this.waitForPendingTeamAgentsUntilSettled({
+              toolCalls,
+              meta: toolContextMeta,
+              hookContext,
+              abortSignal: options.abortSignal,
+              onToolCall: options.onToolCall,
             });
-            turn -= 1;
-            continue;
+            if (pendingTeamWaitDecision.kind !== "none") {
+              session.recordPendingTeamWait(pendingTeamWaitDecision.message);
+              session.getMessages().push({
+                role: "user",
+                content: pendingTeamWaitDecision.message,
+              });
+              return "wait";
+            }
           }
-        }
-        const turnTrace: LlmTurnTrace = {
-          turn: turn + 1,
-          text: turnText,
-          textPreview: turnText.trim().length > 1000 ? `${turnText.trim().slice(0, 1000)}…` : turnText.trim(),
-          textChars: turnText.length,
-          toolCallCount: response.toolCalls.length,
-          toolNames: response.toolCalls.map((call) => call.name),
-          finished: allowFinish,
-        };
-        options.onTurn?.(turnTrace);
-        if (response.text || response.toolCalls.length > 0) {
-          if (response.text) {
-            lastText = response.text;
-          }
-          session.appendAssistantMessage(response.text || "", response.toolCalls);
-        }
-
-        if (response.toolCalls.length === 0) {
+          const turnTrace: LlmTurnTrace = {
+            turn: turn + 1,
+            text: turnText,
+            textPreview: turnText.trim().length > 1000 ? `${turnText.trim().slice(0, 1000)}…` : turnText.trim(),
+            textChars: turnText.length,
+            toolCallCount: response.toolCalls.length,
+            toolNames: response.toolCalls.map((call) => call.name),
+            finished: allowFinish,
+          };
+          options.onTurn?.(turnTrace);
           if (finishBlock) {
             session.recordCompletionTrace({
               allowFinish: false,
               terminal: "blocked",
               reason: finishBlock.reason,
             });
-            session.appendUserPrompt(finishBlock.message, true);
-            turn -= 1;
-            continue;
+            blockedMessage = finishBlock.message;
+            return "blocked";
           }
-          const resultText = lastText || "";
-          const extractedInsights = await extractMemoryInsights({
-            client: this.client,
-            ...(effectiveModel ? { model: effectiveModel } : {}),
-            prompt: userPrompt,
-            resultText,
-            toolSummary: summarizeToolUsageForMemory(toolCalls),
-            ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+          return "accept";
+        },
+        execute: async (calls) => {
+          const preparedCalls: PreparedToolCall[] = calls.map((call) => {
+            const args = safeParseArgs(call.arguments);
+            const duplicate = trackDuplicateToolCall(state, call.name, args);
+            return {
+              call,
+              args,
+              ...(duplicate.blocked ? { blockedError: duplicate.message } : {}),
+            };
           });
-          session.recordCompletionTrace({ allowFinish: true, terminal: "success" });
-          return finalizeRunResult({
-            hooks: this.hooks,
-            hookContext,
-            runtimeMeta,
-            memoryRoot,
-            prompt: userPrompt,
-            resultText,
-            messages: session.getMessages(),
-            toolCalls,
-            ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-            requiredSkills,
-            ...(effectiveModel ? { model: effectiveModel } : {}),
-            ...(extractedInsights.length > 0 ? { extractedInsights } : {}),
-          });
-        }
-
-        const preparedCalls: PreparedToolCall[] = response.toolCalls.map((call) => {
-          const args = safeParseArgs(call.arguments);
-          const duplicate = trackDuplicateToolCall(state, call.name, args);
-          return {
-            call,
-            args,
-            ...(duplicate.blocked ? { blockedError: duplicate.message } : {}),
-          };
-        });
-        const executionBatches = buildExecutionBatches(preparedCalls);
-        let shouldContinueAfterPendingTeamWait = false;
-        for (let batchIndex = 0; batchIndex < executionBatches.length; batchIndex += 1) {
-          throwIfAborted(options.abortSignal);
-          const batch = executionBatches[batchIndex];
-          const outcomes = batch.parallel
-            ? await this.executeParallelBatch(
-                batch.calls,
-                cwd,
-                depth,
-                state,
-                toolContextMeta,
-                hookContext,
-                requiredSkills,
-                allowedTools,
-                loadedSkills,
-                options.onToolStart,
-                options.onToolCall
-              )
-            : [await this.executePreparedCall(batch.calls[0], {
-                cwd,
-                depth,
-                state,
-                toolContextMeta,
-                hookContext,
-                requiredSkills,
-                allowedTools,
-                loadedSkills,
-                onToolStart: options.onToolStart,
-                onToolCall: options.onToolCall,
-              })];
-          for (const outcome of outcomes) {
-            session.appendToolMessage(outcome.message);
-          }
-          recordToolBatchSummary(
-            toolContextMeta,
-            hookContext.toolCalls.slice(Math.max(0, hookContext.toolCalls.length - outcomes.length)),
-          );
-
-          const pendingTeamWaitDecision = await this.waitForPendingTeamAgentsUntilSettled({
-            toolCalls,
-            meta: toolContextMeta,
-            hookContext,
-            abortSignal: options.abortSignal,
-            onToolCall: options.onToolCall,
-          });
-          if (pendingTeamWaitDecision.kind === "none") {
-            continue;
-          }
-
-          const remainingCalls = executionBatches
-            .slice(batchIndex + 1)
-            .flatMap((remainingBatch) => remainingBatch.calls);
-          if (remainingCalls.length > 0) {
-            const blockedRemaining = await this.blockPreparedCalls(
-              remainingCalls,
-              "未执行：已有 team 子代理尚未结束，runtime 必须先等待子代理终态后才能继续。若这些调用仍然需要，请在下一轮重新发起。",
-              {
-                cwd,
-                depth,
-                state,
-                toolContextMeta,
-                hookContext,
-                requiredSkills,
-                allowedTools,
-                loadedSkills,
-                onToolStart: options.onToolStart,
-                onToolCall: options.onToolCall,
-              },
-            );
-            for (const outcome of blockedRemaining) {
+          const executionBatches = buildExecutionBatches(preparedCalls);
+          for (let batchIndex = 0; batchIndex < executionBatches.length; batchIndex += 1) {
+            throwIfAborted(options.abortSignal);
+            const batch = executionBatches[batchIndex];
+            const outcomes = batch.parallel
+              ? await this.executeParallelBatch(
+                  batch.calls,
+                  cwd,
+                  depth,
+                  state,
+                  toolContextMeta,
+                  hookContext,
+                  requiredSkills,
+                  allowedTools,
+                  loadedSkills,
+                  options.onToolStart,
+                  options.onToolCall
+                )
+              : [await this.executePreparedCall(batch.calls[0], {
+                  cwd,
+                  depth,
+                  state,
+                  toolContextMeta,
+                  hookContext,
+                  requiredSkills,
+                  allowedTools,
+                  loadedSkills,
+                  onToolStart: options.onToolStart,
+                  onToolCall: options.onToolCall,
+                })];
+            for (const outcome of outcomes) {
               session.appendToolMessage(outcome.message);
             }
             recordToolBatchSummary(
               toolContextMeta,
-              hookContext.toolCalls.slice(Math.max(0, hookContext.toolCalls.length - blockedRemaining.length)),
+              hookContext.toolCalls.slice(Math.max(0, hookContext.toolCalls.length - outcomes.length)),
             );
-          }
 
-          session.getMessages().push({
-            role: "user",
-            content: pendingTeamWaitDecision.message,
-          });
-          session.recordPendingTeamWait(pendingTeamWaitDecision.message);
-          turn -= 1;
-          shouldContinueAfterPendingTeamWait = true;
-          break;
-        }
-        if (shouldContinueAfterPendingTeamWait) {
-          continue;
-        }
+            const pendingTeamWaitDecision = await this.waitForPendingTeamAgentsUntilSettled({
+              toolCalls,
+              meta: toolContextMeta,
+              hookContext,
+              abortSignal: options.abortSignal,
+              onToolCall: options.onToolCall,
+            });
+            if (pendingTeamWaitDecision.kind === "none") {
+              continue;
+            }
+
+            const remainingCalls = executionBatches
+              .slice(batchIndex + 1)
+              .flatMap((remainingBatch) => remainingBatch.calls);
+            if (remainingCalls.length > 0) {
+              const blockedRemaining = await this.blockPreparedCalls(
+                remainingCalls,
+                "未执行：已有 team 子代理尚未结束，runtime 必须先等待子代理终态后才能继续。若这些调用仍然需要，请在下一轮重新发起。",
+                {
+                  cwd,
+                  depth,
+                  state,
+                  toolContextMeta,
+                  hookContext,
+                  requiredSkills,
+                  allowedTools,
+                  loadedSkills,
+                  onToolStart: options.onToolStart,
+                  onToolCall: options.onToolCall,
+                },
+              );
+              for (const outcome of blockedRemaining) {
+                session.appendToolMessage(outcome.message);
+              }
+              recordToolBatchSummary(
+                toolContextMeta,
+                hookContext.toolCalls.slice(Math.max(0, hookContext.toolCalls.length - blockedRemaining.length)),
+              );
+            }
+
+            session.getMessages().push({
+              role: "user",
+              content: pendingTeamWaitDecision.message,
+            });
+            session.recordPendingTeamWait(pendingTeamWaitDecision.message);
+            return "wait";
+          }
+          return "next";
+        },
+        onBlocked: () => session.appendUserPrompt(blockedMessage, true),
+      });
+      if (finished) {
+        const resultText = lastText || "";
+        const extractedInsights = await extractMemoryInsights({
+          client: this.client,
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          prompt: userPrompt,
+          resultText,
+          toolSummary: summarizeToolUsageForMemory(toolCalls),
+          ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
+        });
+        session.recordCompletionTrace({ allowFinish: true, terminal: "success" });
+        return finalizeRunResult({
+          hooks: this.hooks,
+          hookContext,
+          runtimeMeta,
+          memoryRoot,
+          prompt: userPrompt,
+          resultText,
+          messages: session.getMessages(),
+          toolCalls,
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          requiredSkills,
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(extractedInsights.length > 0 ? { extractedInsights } : {}),
+        });
       }
       const fallbackText = lastText || "达到最大轮次，未完成。";
       session.recordCompletionTrace({ allowFinish: false, terminal: "blocked", reason: "max_turns" });

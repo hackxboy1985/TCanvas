@@ -229,6 +229,25 @@ agent 完成后会在私有工作区写出 `artifacts.json` 与 `handoff.json`�
 
 ## HTTP 服务（进程通信）
 
+### 独立后台模型尝试（内部 HTTP，默认关闭）
+
+在 HTTP 服务启动前独立设置 `AGENTS_BACKGROUND_TOKEN`（仅服务间使用）、`AGENTS_BACKGROUND_MODEL_URL`（完整 HTTPS 模型地址，仅本机 127.0.0.1 / [::1] 模拟允许 HTTP，禁止用户信息、查询和片段）、`AGENTS_BACKGROUND_API_KEY`、`AGENTS_BACKGROUND_MODELS`（逗号分隔的精确白名单）。缺失或地址非法返回 503；后台服务、模型和工具凭证必须互不相同，且不得与 HTTP 聊天令牌重复，否则后台关闭。与聊天共用 Agent Loop，但每次尝试新建内存上下文，不读取聊天会话、工作区、技能目录、记忆或本地工具。首轮仅发送冻结的 Skill 规则作为 system、序列化 input 作为 user；后续仅加入本次模型调用与工具结果。禁止流式、存储、重定向、自动重试或模型回退。
+
+- 所有请求使用 `Authorization: Bearer <服务令牌>`。`POST /internal/background/runs` 参数为 JSON 对象，必填字段为 attemptId、claimVersion（正安全整数）、scope（不含空格的可见 ASCII，1–256 字符）、skill（带 @v正整数）、rules（最多 16000 字符）、packageDigest（技能全名、换行、规则拼接的 UTF-8 SHA-256 小写十六进制）、input（对象）、model、maxTokens（1–32768）、deadlineAt（UTC ISO 时间，Z 结尾，未来 300 秒内）。尝试号为 1–160 位英数字或 . _ : -，不能是单点或双点。受理返回 202 RUNNING，同标识同内容返回 200 既有回执，内容变化返回 409。
+- 可选 remoteTools 为工具名数组（默认空，最多 32 个，不可重复），maxTurns 为 1–16 的整数（有工具默认 8，无工具默认 1）。maxTokens 是每轮上限，deadlineAt 覆盖整个尝试。至多执行 32 次工具，最后一轮不再派发。整批调用先核对名称、调用号和对象参数，再串行执行。任务不得传入回调地址、令牌、未签名的工具定义或历史。
+- 静态表模式启用回调须同时设置 AGENTS_BACKGROUND_TOOL_URL（地址限制同模型）、AGENTS_BACKGROUND_TOOL_TOKEN（独立 Bearer 凭证）、AGENTS_BACKGROUND_TOOLS（JSON 数组，例如 `[{"name":"lookup","description":"查询授权数据","parameters":{"type":"object"},"skills":["demo.run@v2"]}]`）。只有部署端对该版本技能授权且任务明确选择的工具才会发送给模型。配置不完整时入口关闭。
+- 模板授权模式同样需要回调地址和独立工具令牌。设置 `AGENTS_BACKGROUND_TEMPLATE_GRANTS=true` 时必须移除静态表 `AGENTS_BACKGROUND_TOOLS`（设为空字符串也会关闭后台入口）。每次提交都要提供 `remoteTools`、`toolGrant` 和 `toolSignature`，无工具时也须签名，工具名与定义数组均为空数组。
+- `toolGrant` 是工具定义 JSON 数组的 UTF-8 字节经无填充 Base64URL 编码后的字符串。每项仅含 name、description、parameters，名称与 remoteTools 逐项同序一致。按 `attemptId、claimVersion、scope、skill、packageDigest、deadlineAt、toolGrant` 的顺序取值（版本号用十进制，时间和授权串保留原文），用单个 LF（`\n`）连接，末尾不加换行。使用 `AGENTS_BACKGROUND_TOOL_TOKEN` 原值对上述 UTF-8 文本计算 HMAC-SHA256，将 64 位小写十六进制结果写入 `toolSignature`。
+- 工具接收 POST JSON：toolName、providerKind=remote、args、toolCallId 和独立的 attemptId、scope、claimVersion、skill、packageDigest。服务端必须验证凭证、查询原任务并校验租约、资源权限及参数，不能信任模型参数中的身份；写入操作须独立幂等。返回 HTTP 2xx 和 JSON 对象（content 为非空字符串）。不跟随重定向。回调后失联或失败按 UNKNOWN 核实，取消不代表业务回滚。
+- 工具模式回执 turnUsage 按轮保存供应商用量（缺失为 null，每轮最多 8 KiB）；envelope.usage 仅为最后一轮，不要重复计费。模型和工具响应累计按重新编码的 JSON 限制为 4 MiB。
+- `GET /internal/background/runs/{attemptId}` 轮询或 `POST /internal/background/runs/{attemptId}/cancel` 中止，均另需 `X-Run-Scope`。未授权 401，句柄不存在或作用域不符 404。取消只中断本地调用，不能证明供应商零消耗，终态不可改写。
+- 回执含 attemptId、claimVersion、skill、packageDigest、status（RUNNING / SUCCESS / FAILED / CANCELLED / UNKNOWN），可含 errorCode 和 envelope。正常完成返回 OpenAI Chat Completions 响应与供应商原始用量；截断或结构错误不采纳内容。缺用量按未知核对。超时或失联不得当作未执行。
+- 单请求上限 640 KiB，每次上游响应与含身份、用量的最终回执各限 1 MiB，最终回执超限时返回 UNKNOWN / RESPONSE_LIMIT。关闭 HTTP 服务时停止接单，中止并等待在途任务，未完成尝试按 UNKNOWN 核实。最多 8 个并发、128 条进程内回执，满载返回 429。终态保留 15 分钟，重启后丢失；按原运行机查询。持久化意图、跨进程去重、核实和业务验收由调用端负责，句柄丢失不能重发原尝试。
+
+本机验收：编译后运行 `node scripts/verify-background-isolation.mjs`。使用真实 HTTP 服务、AgentRunner 和本机工具，模型为协议替身。让聊天会话号与后台尝试号相同，两个并发后台任务复用工具名和调用号，逐轮核对模型消息、授权回调与聊天历史隔离。
+
+### 常规 HTTP 调用
+
 用于让任意本地或局域网内进程通过 HTTP 调用 agents 进程。
 
 ```bash
