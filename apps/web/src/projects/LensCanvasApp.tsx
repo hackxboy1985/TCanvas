@@ -860,8 +860,8 @@ export default function LensCanvasApp(): JSX.Element {
   const batchGeneratingRef = useRef(false)
   // 画布右下角「展开AI对话」气泡入口显隐：默认显示；读取配置失败也保持显示（入口不能因配置接口异常消失）
   const [aiChatEntryVisible, setAiChatEntryVisible] = useState<boolean>(true)
-  // SKILL 超市按钮默认隐藏，由「提示词设置-画布配置」开关显式开启
-  const [skillMarketEntryVisible, setSkillMarketEntryVisible] = useState<boolean>(false)
+  // SKILL 超市按钮默认显示；配置接口失败也保持显示（不再因为配置读取失败导致按钮消失）
+  const [skillMarketEntryVisible, setSkillMarketEntryVisible] = useState<boolean>(true)
   // 画布「配置」弹窗（顶部工具栏入口；数据与 lens 配置页同源）
   const [configModalOpened, setConfigModalOpened] = useState<boolean>(false)
 

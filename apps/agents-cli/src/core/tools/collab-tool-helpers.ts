@@ -85,6 +85,8 @@ function cloneMessage(raw: unknown): Message | null {
     content: candidate.content,
     ...(typeof candidate.toolCallId === "string" ? { toolCallId: candidate.toolCallId } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    // 保留 ephemeral 标记：否则运行时消息在 fork 上下文里会变回可落历史的用户发言
+    ...(candidate.ephemeral === true ? { ephemeral: true } : {}),
   };
 }
 
@@ -145,9 +147,11 @@ export function sanitizeForkedMessages(messages: Message[]): Message[] {
       continue;
     }
 
+    // 普通 user 消息原样保留；ephemeral 运行时消息必须保留标记，避免恢复后落历史
     sanitized.push({
       role: "user",
       content: message.content,
+      ...(message.ephemeral === true ? { ephemeral: true } : {}),
     });
   }
 

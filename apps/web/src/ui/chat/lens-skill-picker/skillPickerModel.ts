@@ -1,11 +1,10 @@
 /**
  * 技能弹层纯函数模型。
  *
- * <p>把「Tab 过滤 / 关键词过滤 / 空态文案 / 快捷任务分组」从面板组件中拆出，
+ * <p>把「Tab 过滤 / 关键词过滤 / 空态文案 / 展示名回退」从面板组件中拆出，
  * 便于单测覆盖，也避免组件内堆叠业务判断。</p>
  */
 import type { LensAgentSkill } from '../lensAgentSkills'
-import type { ChatQuickActionGroup, ChatQuickActionPreset } from '../quickActions'
 
 /** 技能弹层 Tab：通用 / 收藏 / 我的 */
 export type SkillPickerTab = 'general' | 'favorite' | 'mine'
@@ -16,23 +15,6 @@ export const SKILL_PICKER_TABS: ReadonlyArray<{ key: SkillPickerTab; label: stri
   { key: 'favorite', label: '收藏' },
   { key: 'mine', label: '我的' },
 ]
-
-/** 快捷任务分组定义（数组顺序即界面展示顺序） */
-const QUICK_TASK_GROUPS: ReadonlyArray<{ key: ChatQuickActionGroup; label: string }> = [
-  { key: 'context', label: '当前上下文' },
-  { key: 'project', label: '项目任务' },
-  { key: 'starter', label: '起步建议' },
-]
-
-/** 快捷任务分组（只保留有任务的分组） */
-export type SkillPickerQuickTaskSection = {
-  /** 分组 key（与 ChatQuickActionGroup 一致） */
-  key: ChatQuickActionGroup
-  /** 分组标题（中文原词，渲染时走 $() 翻译） */
-  label: string
-  /** 该分组下的快捷任务 */
-  actions: ChatQuickActionPreset[]
-}
 
 /** 技能弹层空态文案（中文原词，渲染时走 $() 翻译） */
 export type SkillPickerEmptyState = {
@@ -105,45 +87,6 @@ export function filterPickerSkills(
   keyword: string | null | undefined,
 ): LensAgentSkill[] {
   return filterSkillsByKeyword(filterSkillsByTab(skills, tab), keyword)
-}
-
-/**
- * 判断是否展示「快捷任务」分组：仅「通用」Tab 且搜索词为空时展示。
- *
- * @param tab 当前 Tab
- * @param keyword 搜索词
- * @returns 是否展示快捷任务
- */
-export function shouldShowQuickTasks(tab: SkillPickerTab, keyword: string | null | undefined): boolean {
-  return tab === 'general' && normalizeSkillKeyword(keyword) === ''
-}
-
-/**
- * 构建快捷任务分组：保持 当前上下文 → 项目任务 → 起步建议 顺序，并过滤空分组。
- *
- * @param input 三个分组的快捷任务（来自 AiChatDialog 的 inspirationQuickActions）
- * @returns 非空分组列表
- */
-export function buildQuickTaskSections(input: {
-  /** 当前上下文任务 */
-  context: ReadonlyArray<ChatQuickActionPreset>
-  /** 项目任务 */
-  project: ReadonlyArray<ChatQuickActionPreset>
-  /** 起步建议 */
-  starter: ReadonlyArray<ChatQuickActionPreset>
-}): SkillPickerQuickTaskSection[] {
-  const actionsByGroup: Record<ChatQuickActionGroup, ReadonlyArray<ChatQuickActionPreset>> = {
-    context: input.context,
-    project: input.project,
-    starter: input.starter,
-  }
-  const sections: SkillPickerQuickTaskSection[] = []
-  for (const group of QUICK_TASK_GROUPS) {
-    const actions = [...actionsByGroup[group.key]]
-    if (actions.length === 0) continue
-    sections.push({ key: group.key, label: group.label, actions })
-  }
-  return sections
 }
 
 /**

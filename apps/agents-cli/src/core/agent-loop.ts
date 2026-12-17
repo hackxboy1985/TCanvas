@@ -39,6 +39,17 @@ import { recordToolBatchSummary } from "./tool-batch-summary.js";
 import { normalizeRemoteToolDefinitions } from "./tools/remote.js";
 import { buildRuntimeChannelSystemFragment, readRuntimeChannelDescriptor } from "../runtime/channel.js";
 
+/**
+ * 工具集为空时的运行时约束片段（system 注入，禁止写入会话消息）。
+ *
+ * <p>该约束属于平台系统约束而不是用户发言：只能拼进 systemPrompt，若 push 成 user 消息
+ * 会被会话历史持久化，前端恢复/渲染时就会显示成用户自己说的话。</p>
+ */
+const TOOLS_DISABLED_SYSTEM_FRAGMENT = [
+  "**工具禁用约束（运行时）**",
+  "- 本轮工具已禁用。禁止输出任何工具调用或伪调用文本（如 TodoWrite/read_file/bash/write_file/edit_file）。只输出最终结果正文。",
+].join("\n");
+
 const STRICT_TEAM_FAILURE_TOOL_NAMES = new Set<string>([
   "spawn_agent",
   "send_input",
@@ -200,8 +211,17 @@ function readRemoteToolOutputPolicy(
   };
 }
 
+/**
+ * 注入后台任务通知（运行时系统通知，不是用户发言）。
+ *
+ * <p>以 ephemeral user 消息注入：模型本轮可见，但 core/memory/session.ts 与
+ * http-server 序列化时会过滤 ephemeral 消息，不落会话历史、不会显示成用户消息。</p>
+ *
+ * @param session 会话引擎
+ * @param meta    工具上下文元数据
+ */
 function injectBackgroundNotifications(
-  messages: Message[],
+  session: AgentSessionEngine,
   meta: Record<string, unknown> | undefined
 ): void {
   const manager = meta?.backgroundTaskManager;
@@ -213,15 +233,15 @@ function injectBackgroundNotifications(
   const lines = notifications.map(
     (item) => `- ${item.taskId} [${item.status}] ${item.summary}`
   );
-  messages.push({
-    role: "user",
-    content: [
+  session.appendUserPrompt(
+    [
       "<background-notifications>",
       ...lines,
       "</background-notifications>",
       "以上后台任务状态已更新，请基于这些真实结果继续决策。",
     ].join("\n"),
-  });
+    true,
+  );
 }
 
 export class AgentRunner {
@@ -301,28 +321,25 @@ export class AgentRunner {
         : this.config.maxTurns;
       const allowedTools = options.allowedTools ?? null;
       const toolContextMeta: Record<string, unknown> = runtimeMeta;
+      // 工具集为空时把约束并入 systemPrompt（不落会话历史），工具过滤仍由下方 filterTools 保证模型拿不到工具
+      const toolsDisabledFragment =
+        allowedTools && allowedTools.size === 0 ? TOOLS_DISABLED_SYSTEM_FRAGMENT : "";
       const baseSystem = joinSystemSections(
         bootstrapSystem,
         options.systemOverride ?? "",
         contextPromptFragment,
         buildRuntimeChannelSystemFragment(readRuntimeChannelDescriptor(toolContextMeta) ?? undefined),
+        toolsDisabledFragment,
       );
       const state = session.getState();
       const loadedSkills = session.getLoadedSkills();
-      if (allowedTools && allowedTools.size === 0) {
-        session.getMessages().push({
-          role: "user",
-          content:
-            "本轮工具已禁用。禁止输出任何工具调用或伪调用文本（如 TodoWrite/read_file/bash/write_file/edit_file）。只输出最终结果正文。",
-        });
-      }
 
       let blockedMessage = "";
       const { finished, lastText } = await runAgentLoop({
         session, maxTurns,
         checkAbort: () => throwIfAborted(options.abortSignal),
         infer: async () => {
-          injectBackgroundNotifications(session.getMessages(), toolContextMeta);
+          injectBackgroundNotifications(session, toolContextMeta);
           if (this.config.skillsEnabled !== false) {
             this.skills.reloadSkills();
           }
@@ -376,10 +393,8 @@ export class AgentRunner {
             });
             if (pendingTeamWaitDecision.kind !== "none") {
               session.recordPendingTeamWait(pendingTeamWaitDecision.message);
-              session.getMessages().push({
-                role: "user",
-                content: pendingTeamWaitDecision.message,
-              });
+              // 团队等待提示是运行时系统消息，标记 ephemeral：模型可见但不落会话历史
+              session.appendUserPrompt(pendingTeamWaitDecision.message, true);
               return "wait";
             }
           }
@@ -492,10 +507,8 @@ export class AgentRunner {
               );
             }
 
-            session.getMessages().push({
-              role: "user",
-              content: pendingTeamWaitDecision.message,
-            });
+            // 团队等待提示只在本轮生效，不写入历史。
+            session.appendUserPrompt(pendingTeamWaitDecision.message, true);
             session.recordPendingTeamWait(pendingTeamWaitDecision.message);
             return "wait";
           }

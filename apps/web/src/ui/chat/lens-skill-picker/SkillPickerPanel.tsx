@@ -2,14 +2,11 @@ import React from 'react'
 import { IconCheck, IconSearch, IconSparkles } from '@tabler/icons-react'
 import { $ } from '../../../canvas/i18n'
 import type { LensAgentSkill } from '../lensAgentSkills'
-import type { ChatQuickActionPreset } from '../quickActions'
 import {
   SKILL_PICKER_TABS,
   filterPickerSkills,
   resolveSkillDisplayName,
   resolveSkillPickerEmptyState,
-  shouldShowQuickTasks,
-  type SkillPickerQuickTaskSection,
   type SkillPickerTab,
 } from './skillPickerModel'
 
@@ -20,20 +17,16 @@ type SkillPickerPanelProps = {
   loading: boolean
   /** 当前已启用技能 key（用于行高亮与 ✓ 标记） */
   activeSkillKey: string | null
-  /** 对话发送中：禁用技能/任务点击 */
+  /** 对话发送中：禁用技能点击 */
   disabled: boolean
-  /** 快捷任务分组（仅「通用」Tab 且搜索为空时展示） */
-  quickTaskSections: SkillPickerQuickTaskSection[]
   /** 选择技能（由父级负责关闭弹层） */
   onSelect: (skill: LensAgentSkill) => void
-  /** 执行快捷任务（由父级负责关闭弹层并复用 runQuickPreset） */
-  onRunQuickTask: (action: ChatQuickActionPreset) => void
 }
 
 /**
- * Agent 对话技能弹层内容：标题 Skill + 3 Tab + 搜索 + 技能列表 + 快捷任务。
+ * Agent 对话技能弹层内容：标题 Skill + 3 Tab + 搜索 + 技能列表。
  *
- * <p>只负责展示与本地筛选；技能拉取/启用、快捷任务执行由 AiChatDialog 负责。
+ * <p>只负责展示与本地筛选；技能拉取/启用由 AiChatDialog 负责。
  * 组件随弹层关闭而卸载，因此每次打开都会回到「通用」Tab 且搜索为空。</p>
  */
 export function SkillPickerPanel({
@@ -41,9 +34,7 @@ export function SkillPickerPanel({
   loading,
   activeSkillKey,
   disabled,
-  quickTaskSections,
   onSelect,
-  onRunQuickTask,
 }: SkillPickerPanelProps): JSX.Element {
   // 当前 Tab：通用 / 收藏 / 我的
   const [tab, setTab] = React.useState<SkillPickerTab>('general')
@@ -58,7 +49,6 @@ export function SkillPickerPanel({
   const hasKeyword = keyword.trim().length > 0
   const emptyTitle = hasKeyword ? '未找到匹配 Skill' : emptyState.title
   const emptyHint = hasKeyword ? '换个关键词试试' : emptyState.hint
-  const showQuickTasks = shouldShowQuickTasks(tab, keyword) && quickTaskSections.length > 0
 
   return (
     <div className="tc-ai-chat__skill-picker" data-testid="skill-picker-panel">
@@ -145,28 +135,6 @@ export function SkillPickerPanel({
           )
         })}
 
-        {showQuickTasks ? (
-          <div className="tc-ai-chat__skill-picker-quick">
-            <div className="tc-ai-chat__skill-picker-quick-title">{$('快捷任务')}</div>
-            {quickTaskSections.map((section) => (
-              <div className="tc-ai-chat__skill-picker-quick-group" key={section.key}>
-                <div className="tc-ai-chat__skill-picker-quick-group-title">{$(section.label)}</div>
-                {section.actions.map((action) => (
-                  <button
-                    key={action.key}
-                    type="button"
-                    className="tc-ai-chat__skill-picker-task"
-                    onClick={() => onRunQuickTask(action)}
-                    disabled={disabled || action.disabled === true}
-                  >
-                    <span className="tc-ai-chat__skill-picker-task-label">{action.label}</span>
-                    <span className="tc-ai-chat__skill-picker-task-desc">{action.description}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-        ) : null}
       </div>
     </div>
   )

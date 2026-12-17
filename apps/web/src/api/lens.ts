@@ -1188,8 +1188,8 @@ export async function getCanvasEntryConfig(): Promise<LensCanvasEntryConfig | nu
     projectEntryVisible: data.projectEntryVisible !== false,
     storyboardEntryVisible: data.storyboardEntryVisible !== false,
     agentChatEntryVisible: data.agentChatEntryVisible !== false,
-    // SKILL 超市按钮默认隐藏：后端返回显式 true 才显示
-    skillMarketEntryVisible: data.skillMarketEntryVisible === true,
+    // SKILL 超市按钮默认显示：仅后端显式 false 才隐藏（避免配置缺字段/接口异常导致按钮消失）
+    skillMarketEntryVisible: data.skillMarketEntryVisible !== false,
   }
 }
 

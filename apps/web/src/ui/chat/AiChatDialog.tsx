@@ -30,16 +30,18 @@ import {
   fetchLensChatSessions,
   getLensChatSessionId,
   isLensCanvasMode,
+  listLensAgentQuickTasks,
   listLensAgentSkills,
   reloadLensCanvasFlow,
   setLensChatSessionId,
   uploadLensChatAttachment,
   type LensAgentAttachment,
 } from '../../api/lensAgentChat'
-import type { LensChatHistoryMessage, LensChatSessionSummary } from '../../api/lensAgentChat'
+import type { LensAgentQuickTask, LensChatHistoryMessage, LensChatSessionSummary } from '../../api/lensAgentChat'
 import type { LensAgentSkill } from './lensAgentSkills'
 import { SkillPickerPanel } from './lens-skill-picker/SkillPickerPanel'
-import { buildQuickTaskSections } from './lens-skill-picker/skillPickerModel'
+import { IconSkillBook } from './IconSkillBook'
+import { ChatQuickEntryList } from './ChatQuickEntryList'
 import { LensSkillMarketModal, formatSkillDescriptionPlainText, type SkillMarketItem } from './lens-skill-market'
 import { toast } from '../toast'
 import { resolveNonOverlappingPosition, useRFStore } from '../../canvas/store'
@@ -78,7 +80,6 @@ import {
   shouldShowMissingCanvasPlanError,
 } from './replyDisposition'
 import { AI_CHAT_TUTORIAL_CONTENT } from './tutorialContent'
-import { buildChatInspirationQuickActions, type ChatQuickActionPreset } from './quickActions'
 import { PanelCard } from '../PanelCard'
 import {
   getNodeProductionMeta,
@@ -159,10 +160,6 @@ type ProjectTextMaterialState = {
   status: 'idle' | 'loading' | 'ready' | 'failed'
   count: number
   error: string
-}
-
-type InspirationQuickAction = ChatQuickActionPreset & {
-  skill: AgentSkillDto | null
 }
 
 const CHAT_SESSION_STORAGE_KEY = 'tapcanvas.aiChat.sessionBaseKey.v1'
@@ -1741,7 +1738,7 @@ const SkillMenuTarget = React.forwardRef<HTMLButtonElement, SkillMenuTargetProps
   return (
     <Tooltip className="tc-ai-chat__tooltip" label={tooltip} withArrow>
       <ActionIcon ref={ref} className={skillToggleClassName} variant="subtle" aria-label={ $('技能') } {...props}>
-        <IconSparkles className="tc-ai-chat__skill-toggle-icon" size={16} />
+        <IconSkillBook className="tc-ai-chat__skill-toggle-icon" size={16} />
       </ActionIcon>
     </Tooltip>
   )
@@ -2205,21 +2202,26 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
    *
    * @param options.notifyEmpty 是否在列表为空时提示（首次加载提示，弹层刷新不重复打扰）
    */
-  const reloadLensAgentSkills = React.useCallback(async (options?: { notifyEmpty?: boolean }): Promise<void> => {
-    if (!lensCanvasMode) return
+  const reloadLensAgentSkills = React.useCallback(async (
+    options?: { notifyEmpty?: boolean },
+  ): Promise<LensAgentSkill[] | null> => {
+    if (!lensCanvasMode) return null
     const requestVersion = ++lensAgentSkillsRequestRef.current
     setLensAgentSkillsLoading(true)
     try {
       const items = await listLensAgentSkills()
-      if (lensAgentSkillsRequestRef.current !== requestVersion) return
+      if (lensAgentSkillsRequestRef.current !== requestVersion) return null
       setLensAgentSkills(items)
       if (items.length === 0 && options?.notifyEmpty) {
         toast($('画布 Agent 技能列表为空，请检查后端 skill 资源'), 'warning')
       }
+      // 返回本次最新列表，供快捷任务在列表为空时重拉后直接查找（避免读到旧 state）
+      return items
     } catch (error) {
-      if (lensAgentSkillsRequestRef.current !== requestVersion) return
+      if (lensAgentSkillsRequestRef.current !== requestVersion) return null
       const message = error instanceof Error ? error.message : $('未知错误')
       toast($t('加载画布 Agent 技能失败：{{message}}', { message: message }), 'error')
+      return null
     } finally {
       if (lensAgentSkillsRequestRef.current === requestVersion) setLensAgentSkillsLoading(false)
     }
@@ -2232,6 +2234,38 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
 
   // 卸载时让在途技能请求失效，避免卸载后仍更新状态/弹 toast
   React.useEffect(() => () => { lensAgentSkillsRequestRef.current += 1 }, [])
+
+  // 空会话快捷入口（后端 GET /quick-tasks 配置驱动）：请求版本号避免刷新时旧响应覆盖新结果
+  const [quickTasks, setQuickTasks] = React.useState<LensAgentQuickTask[]>([])
+  const quickTasksRequestRef = React.useRef(0)
+
+  /**
+   * 拉取空会话快捷入口配置；失败显式提示，且不回落任何硬编码快捷任务。
+   */
+  const reloadQuickTasks = React.useCallback(async (): Promise<void> => {
+    const requestVersion = ++quickTasksRequestRef.current
+    try {
+      const tasks = await listLensAgentQuickTasks()
+      if (quickTasksRequestRef.current !== requestVersion) return
+      setQuickTasks(tasks)
+    } catch (error) {
+      if (quickTasksRequestRef.current !== requestVersion) return
+      const message = error instanceof Error ? error.message : $('未知错误')
+      toast($t('加载快捷任务失败：{{message}}', { message: message }), 'error')
+    }
+  }, [])
+
+  // 空会话且对话展开时拉取快捷入口；打开/展开/新建空会话各刷新一次（compact 不展示入口）
+  // 快捷入口是本项目 lens 画布能力：tapcanvas 独立站点没有该接口，非 lens 模式不请求，避免 404 噪音
+  React.useEffect(() => {
+    if (!lensCanvasMode) return
+    if (mode === 'compact') return
+    if (messages.length > 0) return
+    void reloadQuickTasks()
+  }, [lensCanvasMode, messages.length, mode, reloadQuickTasks])
+
+  // 卸载时让在途快捷任务请求失效，避免卸载后更新状态/弹 toast
+  React.useEffect(() => () => { quickTasksRequestRef.current += 1 }, [])
 
   // 卸载时让所有在途历史请求失效，包括菜单触发的切换请求。
   React.useEffect(() => () => { historyLoadVersionRef.current += 1 }, [])
@@ -3798,11 +3832,8 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     toast($('已开启新对话'), 'success')
   }, [clearCreationSession, lensCanvasMode, startNewLensConversation])
 
-  const applyTutorialPrompt = React.useCallback((prompt: string) => {
-    setDraft(String(prompt || '').trim())
-    setLensMentionedNodes([])
-    setLensMentionQuery(null)
-    setTutorialOpened(false)
+  /** 聚焦对话输入框：compact 先展开（展开后由 mode effect 聚焦），其余直接聚焦当前 composer */
+  const focusComposerInput = React.useCallback(() => {
     if (mode === 'compact') {
       setMode('expanded')
       return
@@ -3810,6 +3841,14 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     const targetInput = mode === 'maximized' ? expandedInputRef.current : expandedInputRef.current || compactInputRef.current
     targetInput?.focus()
   }, [mode])
+
+  const applyTutorialPrompt = React.useCallback((prompt: string) => {
+    setDraft(String(prompt || '').trim())
+    setLensMentionedNodes([])
+    setLensMentionQuery(null)
+    setTutorialOpened(false)
+    focusComposerInput()
+  }, [focusComposerInput])
 
   // 输入框快捷键：由「配置 → 通用」的换行/提交快捷键驱动（默认 Enter 发送、Ctrl+Enter 换行）；
   // Shift/Alt+Enter 始终保留默认换行；输入法组合输入（isComposing）时不拦截，避免选词确认误发。
@@ -3875,48 +3914,6 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     }
   }, [canSendMessage, lensCanvasMode, lensMentionActiveIndex, lensMentionCandidates, lensMentionQuery, selectLensMentionCandidate, shortcutConfig, send, sending])
 
-  const inspirationQuickActions = React.useMemo<InspirationQuickAction[]>(() => {
-    return buildChatInspirationQuickActions({
-      currentProjectId,
-      currentProjectName,
-      hasFocusedReference: Boolean(selectedCanvasNodeContext?.nodeId || referenceImages.length > 0),
-      selectedNodeLabel: selectedCanvasNodeContext?.label || null,
-      selectedNodeKind: selectedCanvasNodeContext?.kind || null,
-      hasStoryboardContext: Boolean(
-        selectedCanvasNodeContext?.storyboardSelectionContext
-        || selectedCanvasNodeContext?.bookId
-        || selectedCanvasNodeContext?.chapterId
-        || typeof selectedCanvasNodeContext?.shotNo === 'number',
-      ),
-    }).map((action) => ({
-      ...action,
-      skill: null,
-    }))
-  }, [
-    currentProjectId,
-    currentProjectName,
-    referenceImages.length,
-    selectedCanvasNodeContext?.bookId,
-    selectedCanvasNodeContext?.chapterId,
-    selectedCanvasNodeContext?.kind,
-    selectedCanvasNodeContext?.label,
-    selectedCanvasNodeContext?.nodeId,
-    selectedCanvasNodeContext?.shotNo,
-    selectedCanvasNodeContext?.storyboardSelectionContext,
-  ])
-  const contextQuickActions = React.useMemo(
-    () => inspirationQuickActions.filter((action) => action.group === 'context'),
-    [inspirationQuickActions],
-  )
-  const projectQuickActions = React.useMemo(
-    () => inspirationQuickActions.filter((action) => action.group === 'project'),
-    [inspirationQuickActions],
-  )
-  const starterQuickActions = React.useMemo(
-    () => inspirationQuickActions.filter((action) => action.group === 'starter'),
-    [inspirationQuickActions],
-  )
-
   const isEmptyConversation = messages.length === 0
   const headerStatusLabel = React.useMemo(() => {
     if (lensCanvasMode && lensActiveSkill) return $('技能/Skill')
@@ -3930,20 +3927,6 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     if (isEmptyConversation) return $('从一句创意开始，先整理思路，再决定执行方式')
     return $('继续基于当前画布与项目上下文协作')
   }, [isEmptyConversation, lensActiveSkill, lensCanvasMode, sending])
-
-  const runQuickPreset = React.useCallback(async (preset: {
-    prompt: string
-    skill: AgentSkillDto | null
-    group: ChatQuickActionPreset['group']
-  }) => {
-    const nextSkill = preset.skill
-    resetConversationState(nextSkill)
-    await send({
-      text: preset.prompt,
-      skill: nextSkill,
-      attachCanvasContext: preset.group === 'context',
-    })
-  }, [resetConversationState, send])
 
   const onRootKeyDownCapture = React.useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Escape') return
@@ -4174,16 +4157,6 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
   }, [agentSkills, lensAgentSkills, lensCanvasMode])
   // 当前已启用技能 key：lens 用 skill key，tapcanvas 用技能 id（与弹层行 key 对齐）
   const skillPickerActiveKey = lensCanvasMode ? (lensActiveSkill?.key || null) : (activeSkill?.id || null)
-  // 快捷任务分组：仅「通用」Tab 且搜索为空时展示（当前上下文/项目任务/起步建议）
-  const skillPickerQuickTaskSections = React.useMemo(
-    () => buildQuickTaskSections({
-      context: contextQuickActions,
-      project: projectQuickActions,
-      starter: starterQuickActions,
-    }),
-    [contextQuickActions, projectQuickActions, starterQuickActions],
-  )
-
   /** 选中技能：lens 画布直接启用；tapcanvas 模式走原 selectSkillById（含开关切换） */
   const handleSkillPickerSelect = React.useCallback((skill: LensAgentSkill) => {
     setSkillPickerOpened(false)
@@ -4195,11 +4168,49 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
     selectSkillById(skill.key)
   }, [lensCanvasMode, selectSkillById])
 
-  /** 执行快捷任务：复用原 runQuickPreset（技能为空，保持与旧菜单一致） */
-  const handleSkillPickerRunQuickTask = React.useCallback((action: ChatQuickActionPreset) => {
-    setSkillPickerOpened(false)
-    void runQuickPreset({ prompt: action.prompt, skill: null, group: action.group })
-  }, [runQuickPreset])
+  /**
+   * 执行空会话快捷入口（后端配置驱动）。
+   *
+   * <p>SKILL=仅在对话中启用/加载对应技能，不发送消息；INPUT_TEXT=仅把文本填入输入框并聚焦，不发送；
+   * OPEN_PAGE=预留类型，提示尚未开放。</p>
+   */
+  const handleQuickTaskRun = React.useCallback(async (task: LensAgentQuickTask): Promise<void> => {
+    if (task.actionType === 'SKILL') {
+      const skillKey = String(task.skillKey || '').trim()
+      if (lensCanvasMode) {
+        let skill = lensAgentSkills.find((item) => item.key === skillKey) || null
+        // 技能列表还没加载时先拉取一次再查找，避免首次点快捷入口误报「未找到」
+        if (!skill && lensAgentSkills.length === 0) {
+          const latestSkills = await reloadLensAgentSkills()
+          skill = latestSkills?.find((item) => item.key === skillKey) || null
+        }
+        if (!skill) {
+          toast($('未找到对应技能'), 'error')
+          return
+        }
+        setLensActiveSkill(skill)
+        toast($t('已启用技能：{{name}}', { name: skill.name }), 'success')
+        return
+      }
+      // tapcanvas 模式：配置的 skillKey 对应 AgentSkillDto.key，选中仍按技能 id
+      const agentSkill = agentSkills.find((item) => item.key === skillKey)
+      if (!agentSkill) {
+        toast($('未找到对应技能'), 'error')
+        return
+      }
+      // selectSkillById 是 toggle 语义：已启用时直接返回，保证快捷入口只负责「启用」不会把技能关掉
+      if (activeSkill?.id === agentSkill.id) return
+      selectSkillById(agentSkill.id)
+      return
+    }
+    if (task.actionType === 'INPUT_TEXT') {
+      setDraft(String(task.inputText || ''))
+      focusComposerInput()
+      return
+    }
+    // OPEN_PAGE：后端预留类型，暂不跳转
+    toast($('该快捷任务类型尚未开放'), 'warning')
+  }, [activeSkill?.id, agentSkills, focusComposerInput, lensAgentSkills, lensCanvasMode, reloadLensAgentSkills, selectSkillById])
 
   const skillPickerButton = (
     <div className="tc-ai-chat__skill-picker-anchor" ref={skillPickerAnchorRef}>
@@ -4444,9 +4455,7 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
                 loading={lensCanvasMode ? lensAgentSkillsLoading : agentLoading}
                 activeSkillKey={skillPickerActiveKey}
                 disabled={sending}
-                quickTaskSections={skillPickerQuickTaskSections}
                 onSelect={handleSkillPickerSelect}
-                onRunQuickTask={handleSkillPickerRunQuickTask}
               />
             </div>,
             document.body,
@@ -4649,6 +4658,9 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
               </button>
 
               <Group className="tc-ai-chat__header-right" gap={6} align="center" wrap="nowrap">
+                {/* SKILL 超市入口与全局 Vue 面板一致：标题下一行、与图标同排靠左；图标组贴右 */}
+                {lensCanvasMode ? skillMarketButton : null}
+                <Group className="tc-ai-chat__header-actions" gap={6} align="center" wrap="nowrap">
                 {lensHistoryMenu}
                 <Tooltip className="tc-ai-chat__tooltip" label={$('开启新对话')} withArrow>
                   <ActionIcon className="tc-ai-chat__icon" variant="subtle" aria-label={ $('开启新对话') } onClick={startNewConversation}>
@@ -4685,25 +4697,23 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
                     </ActionIcon>
                   </Tooltip>
                 )}
+                </Group>
               </Group>
             </Group>
 
-            {/* lens 画布：对话面板顶部工具条，SKILL 超市入口固定在标题下方 */}
-            {lensCanvasMode ? (
+            {/* lens 画布：已启用技能徽标条（SKILL 超市入口已上移进 header 图标行，与全局面板一致） */}
+            {lensCanvasMode && lensActiveSkill ? (
               <Group className="tc-ai-chat__header-toolbar" justify="flex-start" align="center" gap={8} wrap="nowrap">
-                {skillMarketButton}
-                {lensActiveSkill ? (
-                  <Badge
-                    className="tc-ai-chat__header-toolbar-skill-badge"
-                    size="xs"
-                    radius="sm"
-                    variant="light"
-                    color="blue"
-                    title={lensActiveSkill.name}
-                  >
-                    {lensActiveSkill.name}
-                  </Badge>
-                ) : null}
+                <Badge
+                  className="tc-ai-chat__header-toolbar-skill-badge"
+                  size="xs"
+                  radius="sm"
+                  variant="light"
+                  color="blue"
+                  title={lensActiveSkill.name}
+                >
+                  {lensActiveSkill.name}
+                </Badge>
               </Group>
             ) : null}
 
@@ -4711,20 +4721,25 @@ export default function AiChatDialog({ className, skillMarketEntryVisible = fals
               {canShowHistory && (
                 isEmptyConversation ? (
                   <div className="tc-ai-chat__empty-state">
-                    <div className="tc-ai-chat__empty-state-orb" aria-hidden="true">
-                      <IconSparkles className="tc-ai-chat__empty-state-orb-icon" size={26} />
+                    <div className="tc-ai-chat__empty-state-inner">
+                      <div className="tc-ai-chat__empty-state-orb" aria-hidden="true">
+                        <IconSparkles className="tc-ai-chat__empty-state-orb-icon" size={26} />
+                      </div>
+                      <Stack className="tc-ai-chat__empty-state-copy" gap={8} align="center">
+                        <Badge className="tc-ai-chat__empty-state-badge" size="sm" radius="sm" variant="light" color="gray">
+                          {headerStatusLabel}
+                        </Badge>
+                        <Text className="tc-ai-chat__empty-state-title" size="lg" fw={700}>
+                          {$('开始创作')}
+                        </Text>
+                        <Text className="tc-ai-chat__empty-state-description" size="sm" c="dimmed">
+                          {$('我可以帮你设计、优化和执行创意工作流')}
+                        </Text>
+                      </Stack>
+                      {!sending && lensCanvasMode ? (
+                        <ChatQuickEntryList actions={quickTasks} onRun={handleQuickTaskRun} />
+                      ) : null}
                     </div>
-                    <Stack className="tc-ai-chat__empty-state-copy" gap={8} align="center">
-                      <Badge className="tc-ai-chat__empty-state-badge" size="sm" radius="sm" variant="light" color="gray">
-                        {headerStatusLabel}
-                      </Badge>
-                      <Text className="tc-ai-chat__empty-state-title" size="lg" fw={700}>
-                        {$('开始创作')}
-                      </Text>
-                      <Text className="tc-ai-chat__empty-state-description" size="sm" c="dimmed">
-                        {$('我可以帮你设计、优化和执行创意工作流')}
-                      </Text>
-                    </Stack>
                   </div>
                 ) : useScrollableHistory ? (
                   <ScrollArea className="tc-ai-chat__messages-scroll" viewportRef={viewportRef} type="auto" scrollbarSize={8}>

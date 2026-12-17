@@ -266,6 +266,120 @@ export async function listLensAgentSkills(): Promise<LensAgentSkillItem[]> {
     .filter((item) => Boolean(item.key))
 }
 
+/** 快捷任务响应类型（OPEN_PAGE 为预留类型，前端仅提示未开放） */
+export type LensAgentQuickTaskActionType = 'SKILL' | 'INPUT_TEXT' | 'OPEN_PAGE'
+
+/** 画布对话空会话快捷入口配置项（与后端 GET /api/canvas/agent/quick-tasks 契约对齐） */
+export type LensAgentQuickTask = {
+  /** 快捷任务唯一标识 */
+  taskKey: string
+  /** 展示标题 */
+  title: string
+  /** 补充说明（缺省空串） */
+  description: string
+  /** 图标枚举：sparkles/book/upload/wand/folder/bulb/video/image/cursor */
+  icon: string
+  /** 响应类型：加载技能 / 填充输入文本 / 打开页面（预留） */
+  actionType: LensAgentQuickTaskActionType
+  /** actionType=SKILL 时对应的技能 key */
+  skillKey: string
+  /** actionType=INPUT_TEXT 时填入输入框的文本 */
+  inputText: string
+  /** 排序值（升序） */
+  sortOrder: number
+}
+
+/** 后端快捷任务原始响应项（字段类型不可信，逐项收窄） */
+type LensAgentQuickTaskRawItem = {
+  taskKey?: unknown
+  title?: unknown
+  description?: unknown
+  icon?: unknown
+  actionType?: unknown
+  skillKey?: unknown
+  inputText?: unknown
+  sortOrder?: unknown
+}
+
+/** 后端允许的快捷任务响应类型 */
+const LENS_AGENT_QUICK_TASK_ACTION_TYPES: ReadonlyArray<LensAgentQuickTaskActionType> = [
+  'SKILL',
+  'INPUT_TEXT',
+  'OPEN_PAGE',
+]
+
+/**
+ * 判断字符串是否为允许的快捷任务响应类型。
+ *
+ * @param value 归一化后的响应类型字符串
+ * @returns 是否允许
+ */
+function isLensAgentQuickTaskActionType(value: string): value is LensAgentQuickTaskActionType {
+  return (LENS_AGENT_QUICK_TASK_ACTION_TYPES as ReadonlyArray<string>).includes(value)
+}
+
+/**
+ * 读取字符串字段并去首尾空白：非字符串一律视为缺省空串。
+ *
+ * <p>避免后端误传对象/数组时被 String() 转成 "[object Object]" 后当成有效配置。</p>
+ *
+ * @param value 后端原始值（类型不可信）
+ * @returns 去首尾空白后的字符串；非字符串返回空串
+ */
+function readTrimmedString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * 归一化快捷任务列表：严格解析 taskKey/title/actionType，缺省字段补空串，按 sortOrder 升序。
+ *
+ * <p>缺少 taskKey/title 或 actionType 不在枚举内的配置直接过滤，避免前端执行未定义行为。</p>
+ *
+ * @param rawItems 后端原始 data 数组（类型不可信）
+ * @returns 归一化后的快捷任务列表
+ */
+export function normalizeLensAgentQuickTasks(rawItems: unknown): LensAgentQuickTask[] {
+  if (!Array.isArray(rawItems)) return []
+  const normalized: LensAgentQuickTask[] = []
+  for (const raw of rawItems as LensAgentQuickTaskRawItem[]) {
+    const taskKey = readTrimmedString(raw?.taskKey)
+    const title = readTrimmedString(raw?.title)
+    const actionType = readTrimmedString(raw?.actionType).toUpperCase()
+    // taskKey/title 非字符串时视同缺省，未知响应类型直接过滤
+    if (!taskKey || !title || !isLensAgentQuickTaskActionType(actionType)) continue
+    const sortOrder = Number(raw?.sortOrder)
+    normalized.push({
+      taskKey,
+      title,
+      description: readTrimmedString(raw?.description),
+      icon: readTrimmedString(raw?.icon).toLowerCase(),
+      actionType,
+      skillKey: readTrimmedString(raw?.skillKey),
+      // 输入文本保留原始换行/空格，不做 trim，避免破坏配置的多行提示词
+      inputText: typeof raw?.inputText === 'string' ? raw.inputText : '',
+      sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
+    })
+  }
+  return normalized.sort((left, right) => left.sortOrder - right.sortOrder)
+}
+
+/**
+ * 获取空会话快捷入口配置（后端只返回启用且非 OPEN_PAGE 的项）。
+ *
+ * @returns 按 sortOrder 升序的快捷任务；失败时抛错，由调用方显式提示
+ */
+export async function listLensAgentQuickTasks(): Promise<LensAgentQuickTask[]> {
+  const data = await lensAgentGetJson<LensAgentQuickTaskRawItem[] | { tasks?: LensAgentQuickTaskRawItem[] }>(
+    '/api/canvas/agent/quick-tasks',
+  )
+  const rawItems = Array.isArray(data)
+    ? data
+    : Array.isArray((data as { tasks?: unknown }).tasks)
+      ? (data as { tasks: LensAgentQuickTaskRawItem[] }).tasks
+      : []
+  return normalizeLensAgentQuickTasks(rawItems)
+}
+
 /**
  * 获取当前剧集的 lens 历史会话列表（最近 20 条）。
  *
