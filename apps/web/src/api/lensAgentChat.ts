@@ -16,6 +16,7 @@
  */
 import { createSseEventParser } from './sse'
 import { $, $t } from '../canvas/i18n'
+import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import type {
   AgentsChatRequestDto,
   AgentsChatResponseDto,
@@ -48,15 +49,16 @@ type LensCanvasQuery = {
 }
 
 /**
- * lens 画布模式判定：URL 带 dramaId 参数。
+ * lens 画布模式判定：URL 带 dramaId 参数，或自由节点画布（/canvas/?free=1）。
  *
- * <p>与 App.tsx#isLensCanvasRoute 的判定保持一致；只有 lens 画布入口才走本适配层，
+ * <p>自由画布同样部署在 Lens 同源 /canvas/ 下，没有 tapcanvas 的 Hono 能力，因此节点预设、
+ * 图片上传、Agent 对话等统一走 Lens 同源接口；带 dramaId 时仍按剧作用域处理。
  * tapcanvas 原生画布（无 dramaId）仍走 `/public/agents/chat`。</p>
  *
- * @returns true 表示当前是 lens 画布页面
+ * @returns true 表示当前是 lens 画布页面（含自由节点画布）
  */
 export function isLensCanvasMode(): boolean {
-  return readLensCanvasQuery() !== null
+  return readLensCanvasQuery() !== null || isFreeformCanvasMode()
 }
 
 /**

@@ -66,6 +66,7 @@ import ProjectManagerPage from './projects/ProjectManagerPage'
 import ProjectChapterRouteRedirectPage from './projects/ProjectChapterRouteRedirectPage'
 import ProjectDefaultEntryRedirectPage from './projects/ProjectDefaultEntryRedirectPage'
 import LensCanvasApp from './projects/LensCanvasApp'
+import FreeformCanvasApp from './projects/FreeformCanvasApp'
 import { useFreeformSplit } from './projects/useFreeformSplit'
 import RechargeModal from './ui/RechargeModal'
 import AgentAdminWorkbenchPanel from './ui/AgentAdminWorkbenchPanel'
@@ -73,6 +74,7 @@ import { validateWorkflowIoForRun } from './canvas/workflowIo'
 import HomePage from './ui/HomePage'
 import { hasPendingUploads } from './ui/pendingUploadGuard'
 import { buildStudioUrl, isGithubOauthCallbackRoute, isStudioRoute, type StudioOwnerType, type StudioPanel } from './utils/appRoutes'
+import { isFreeformCanvasMode } from './utils/freeformCanvasMode'
 import { spaReplace } from './utils/spaNavigate'
 import { preloadModelOptions } from './config/useModelOptions'
 
@@ -1318,6 +1320,9 @@ export default function App(): JSX.Element {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
+  if (isFreeformCanvasMode()) {
+    return <FreeformCanvasApp />
+  }
   if (isLensCanvasRoute()) {
     return <LensCanvasApp />
   }

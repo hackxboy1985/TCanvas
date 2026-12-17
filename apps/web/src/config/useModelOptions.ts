@@ -3,6 +3,7 @@ import { listModelCatalogModels, listModelCatalogVendors, type BillingModelKind,
 import { getImageModels, getShotVideoModels, type LensModelOption } from '../api/lens'
 import { getDefaultModel } from './models'
 import { $ } from '../canvas/i18n'
+import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import type { ModelOption, ModelOptionPricing, NodeKind } from './models'
 
 export const MODEL_REFRESH_EVENT = 'tapcanvas-models-refresh'
@@ -410,8 +411,9 @@ async function getLensModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
 }
 
 async function getCatalogModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
-  // lens 画布模式：模型列表走 lens 后端接口，不调 tapCanvas 的 model-catalog
-  if (isLensMode()) return getLensModelOptions(kind)
+  // lens 画布模式与自由节点画布：模型列表走 lens 后端接口，不调 tapCanvas 的 model-catalog
+  // （自由画布部署在 Lens 同源 /canvas/ 下，没有 Hono model-catalog；文本节点无对应模型返回空列表）
+  if (isLensMode() || isFreeformCanvasMode()) return getLensModelOptions(kind)
   const catalogKind = resolveCatalogKind(kind)
   const cacheKey = catalogKind
   const cached = catalogOptionsCache.get(cacheKey)

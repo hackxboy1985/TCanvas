@@ -192,6 +192,8 @@ docker-compose --profile credit-worker up --build
 
 补充（2026-11-01，lens 画布模式）：lens 画布（`/canvas/?dramaId=...`，由 `apps/web/src/projects/LensCanvasApp.tsx` 承接）内的 AI 对话不走本节的 `/public/agents/chat`。该模式下复用的 `AiChatDialog` 由 `apps/web/src/api/lensAgentChat.ts` 把对话改道到 lens Java 后端 `POST /api/canvas/agent/chat`（POST SSE，直接透传 agents-cli 事件：initial/session/thinking/content/tool/todo_list/thread.*/turn.*/item.*/result/error/done）；lens Java 桥负责组装 lens 画布上下文、调用 `apps/agents-cli` 的 `/chat`，并通过 `POST /api/canvas/agent/tools/execute` 回调执行画布工具（tapcanvas_flow_get / tapcanvas_flow_patch / 项目上下文与任务查询工具）。canvas plan 正常执行：前端建节点/连线落库并 autoRun 生成；flow_patch 修改已有节点后前端触发 reload 与重新生成。LLM 由 lens「提示词设置-画布配置」选择的数据源池经 lens LLM 代理转发，agents-cli 不持有模型 key。本节其余描述仅适用于非 lens 的 tapcanvas 主站对话。
 
+补充（2026-12-17，自由节点画布）：Lens 左侧导航「画布」打开 `/canvas/?free=1`（由 `apps/web/src/projects/FreeformCanvasApp.tsx` 承接），不带 `dramaId/episode`，不渲染 `AiChatDialog`，也不走本节的 `/public/agents/chat`。`isLensCanvasMode()` 对自由画布同样返回 true：使节点预设（`/api/ai/node-presets`）、模型目录、图片上传等继续走 Lens 同源接口，不依赖 Hono 的 `/public/*`；但自由画布没有剧上下文，`runNodeRemote` 在自由画布内会显式拒绝生图/生视频任务（需在项目画布执行），草稿仅保存在本机浏览器（按 Lens userId 隔离）。
+
 范围说明：
 
 - 下方流程图描述的是可观察控制流、路由决策、上下文装配、工具约束和响应分支。

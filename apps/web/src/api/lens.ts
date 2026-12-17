@@ -833,6 +833,26 @@ export async function novelToScriptFreeform(params: {
 }
 
 /**
+ * 读取当前登录的 Lens 用户 ID（供自由画布本地草稿按账号隔离）。
+ *
+ * <p>自由画布同样通过 cookie Admin-Token 调用 Lens 接口；本地草稿用该 ID 拼存储 key，
+ * 避免同一浏览器切换账号后看到上一位用户的草稿。未登录或接口未返回 userId 时显式失败，
+ * 不创建匿名共享草稿。</p>
+ *
+ * @returns 当前登录用户 ID（字符串）
+ */
+export async function getLensCurrentUserId(): Promise<string> {
+  // /api/getInfo 的 user 在 AjaxResult 顶层（无 data 包装）；lensFetch 会返回整个响应体
+  const info = await lensFetch<{ user?: { userId?: number | string | null } }>('/api/getInfo')
+  const raw = info?.user?.userId
+  const userId = raw == null ? '' : String(raw).trim()
+  if (!userId) {
+    throw new Error($('未读取到当前登录用户，请重新登录后再打开画布'))
+  }
+  return userId
+}
+
+/**
  * 保存剧本原文到 lens 业务表（novel_episode.content）。
  *
  * <p>画布 flow 不保存正文，剧本节点编辑后必须回写业务表，后续生台本/拆分镜与重新投影

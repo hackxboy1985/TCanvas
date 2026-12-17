@@ -50,6 +50,7 @@ import {
 } from '../canvas/nodes/storyboardUtils'
 import { resolveTaskErrorDisplay } from './taskErrorClassifier'
 import { $, $t } from '../canvas/i18n'
+import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import { mergeExecutionPromptSequence } from './promptAssembly'
 import {
   collectNodeReferenceImageUrls,
@@ -2958,6 +2959,18 @@ function beginQueuedRun(ctx: RunnerContext) {
 }
 
 export async function runNodeRemote(id: string, get: Getter, set: Setter) {
+  // 自由节点画布：无剧上下文，Layout 的 runTaskByCanvas 生图/生视频链路不可用（需要 dramaId/style_config）；
+  // 这里直接显式失败，避免落到 tapcanvas /public/tasks 后只报网络错误。
+  if (isFreeformCanvasMode()) {
+    const message = $('自由画布暂不支持生图/生视频任务，请在项目画布中执行')
+    const state = get()
+    state.setNodeStatus?.(id, 'error', { progress: 0, lastError: message })
+    state.appendLog?.(id, `[${nowLabel()}] error: ${message}`)
+    if (!state.isCanceled?.(id)) {
+      toast(message, 'error')
+    }
+    return
+  }
   let ctx: RunnerContext | null = null
   try {
     reconcileRunnerImagePromptExecutionConfig(id, get, set)

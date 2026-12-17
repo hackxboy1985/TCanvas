@@ -150,6 +150,9 @@ export function useFreeformSplit(): FreeformSplitActions {
         if (createdIds.length === 0) {
           throw new Error($('拆分镜结果未能写入画布（节点为空或与已有节点冲突）'))
         }
+        // 双击文本节点编辑会进入「聚焦子图」模式；新生成的分镜节点与来源节点没有连线，
+        // 不退出聚焦会被隐藏。生成完成后统一退出聚焦，让新节点可见（宿主可再 fitView）。
+        useUIStore.getState().clearFocusedSubgraph()
         toast(describeFreeformSplitPlan(plan, result.chargedCredit), 'success')
       } catch (error) {
         // 后端错误码会拼在 msg 里（如「（错误码：ERR-xxx）」），直接展示便于用户反馈
@@ -187,6 +190,8 @@ export function useFreeformSplit(): FreeformSplitActions {
         if (createdIds.length === 0) {
           throw new Error($('转剧本结果未能写入画布（节点为空或与已有节点冲突）'))
         }
+        // 双击编辑触发聚焦子图时，新剧本节点不在聚焦子图内会被隐藏；先退出聚焦（宿主可再 fitView）
+        useUIStore.getState().clearFocusedSubgraph()
         const creditText = result.chargedCredit > 0
           ? $t('，消耗 {{chargedCredit}} 积分', { chargedCredit: result.chargedCredit })
           : ''
