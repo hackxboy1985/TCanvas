@@ -184,6 +184,8 @@ docker-compose --profile credit-worker up --build
 
 ## AI 对话架构（当前）
 
+独立后台模型尝试与聊天共用 Agent Loop，但不经过 hono-api、/public/chat、持久化会话、记忆和本地工具。可选 remoteTools 名单和 maxTurns；只有部署端按版本技能授权的远程工具可用，回调使用独立后台身份，工具结果仅回注当前尝试。仅受信服务可用独立 AGENTS_BACKGROUND_TOKEN 直接访问 agents-cli 的 POST /internal/background/runs，传入 attemptId、claimVersion、scope、skill、rules、packageDigest、input、model、maxTokens、deadlineAt；轮询 GET /internal/background/runs/{attemptId} 或 POST 同路径 /cancel 还须 X-Run-Scope。受理返回 RUNNING，终态为 SUCCESS、FAILED、CANCELLED 或 UNKNOWN，回执核对尝试号、领取版本、技能和包摘要，成功后验收模型 envelope 及用量。回执优先使用 AGENTS_REDIS_URL 或 REDIS_URL，多实例共享，终态默认 900 秒自动过期，未配置 Redis 时使用本机 AGENTS_BACKGROUND_RECEIPT_DB；默认中断未决按 UNKNOWN 核实；额外启用 AGENTS_BACKGROUND_CHECKPOINT_KEY 可在执行时限内自动续推模型，已发出的工具不重放。持久模式的 agents-cli serve 关闭本地文件及命令工具。调用方遇到重启、超时、失联或句柄丢失不能自动重投；不回退到聊天。独立模型地址、密钥、白名单与容量限制见 [agents-cli 后台协议](../agents-cli/README.md#独立后台模型尝试内部-http默认关闭)。
+
 补充（2026-11-25，引用编辑交互）：Lens 聊天正文使用 `ChatMentionComposer` 显示“缩略图＋名称”的原子引用；上下键与回车在候选面板打开时优先选择节点。直接删除、剪切或选区删除标签会同步正文引用身份，提交时按节点 ID 去重为 `contextNodeIds`，普通同名 @ 文本不自动变成引用。分镜工具栏与通用提示词区使用 `PromptReferenceEditor`，只序列化既有原始引用 token；正文删除只更新提示词，不解绑资产关系、不删除连线。编辑组件在组合输入期间不拦截确认键。
 
 本节描述当前真实运行中的 AI 对话链路。当前版本已经收敛为“前端收集上下文、后端注入作用域与协议、agents 自主决策、skills 承载方法论”的结构；当前唯一聊天入口为 `POST /public/agents/chat`；旧 `/public/chat` 系列文本入口与 `/storyboard/*`、`/agents/storyboard/workflow/*` 生产链已删除。

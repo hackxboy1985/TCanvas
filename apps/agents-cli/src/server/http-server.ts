@@ -1686,7 +1686,7 @@ export function startAgentsHttpServer(
       });
       await client.connect();
       redisClient = client;
-      console.log(`[agents] redis connected url=${redisUrl} sessionTtlSeconds=${redisTtlSeconds}`);
+      console.log(`[agents] redis connected sessionTtlSeconds=${redisTtlSeconds}`);
       return redisClient;
     } catch (err: unknown) {
       redisInitFailed = true;
@@ -1887,6 +1887,8 @@ export function startAgentsHttpServer(
     return provided === token;
   };
 
+  const privateData = (!!redisUrl && !!process.env.AGENTS_BACKGROUND_TOKEN) || process.env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined
+    || process.env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined;
   const handleBackground = createBackgroundHandler(process.env, fetch, token);
   const server = createServer(async (req, res) => {
     let requestClosedEarly = false;
@@ -1898,7 +1900,7 @@ export function startAgentsHttpServer(
 
       if (method === "GET" && pathname === "/health") {
         // 能力声明：Lens 侧发布前会校验，避免旧镜像静默丢失新能力
-        const skillsEnabled = String(process.env.AGENTS_SKILLS_ENABLED || "true").trim().toLowerCase() !== "false";
+        const skillsEnabled = !privateData && String(process.env.AGENTS_SKILLS_ENABLED || "true").trim().toLowerCase() !== "false";
         return json(res, 200, {
           ok: true,
           capabilities: {
@@ -2074,6 +2076,11 @@ export function startAgentsHttpServer(
           await deleteSessionFromRedis(userId, sessionId);
         }
 
+        // 持久化模式禁止调用方扩大本机读取范围，包括工作区自动装配的资源根。
+        if (privateData && (body?.privilegedLocalAccess || body?.forceLocalResourceViaBash
+            || normalizeStringList(body?.localResourcePaths, 12).length)) {
+          return json(res, 403, { error: "本服务不允许聊天访问本地资源" });
+        }
         const privilegedLocalAccess = body?.privilegedLocalAccess === true;
         const forceLocalResourceViaBash = body?.forceLocalResourceViaBash === true;
         const localResourcePaths = normalizeStringList(body?.localResourcePaths, 12);

@@ -6,3 +6,7 @@ agents.config.json
 !/scripts/
 !/scripts/verify-background-runs.mjs
 !/scripts/verify-background-isolation.mjs
+!/scripts/verify-background-restart.mjs
+!/scripts/verify-background-resume.mjs
+!/scripts/verify-background-private.mjs
+!/scripts/verify-background-redis.mjs

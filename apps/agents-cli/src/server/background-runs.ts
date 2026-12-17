@@ -1,10 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { RedisReceipts } from "./background-redis.js";
+import { BackgroundReceipts, type StoredReceipt } from "./background-receipts.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { runAgentLoop } from "../core/run-agent-loop.js";
 import { AgentSessionEngine } from "../core/session/session-engine.js";
 import { executeRemoteTool } from "../core/tools/remote.js";
-import type { ToolDefinition } from "../types/index.js";
+import { CheckpointCipher } from "./background-checkpoint.js";
+import type { Message, ToolCall, ToolDefinition } from "../types/index.js";
 import { backgroundTools, resolveTools, parseCalls, modelMessage, type ToolPolicy } from "./background-tools.js";
 
 // 不加载聊天配置、工作区、持久化会话和本地工具。
@@ -13,7 +16,10 @@ const maxRequestBytes = 640 * 1024;
 const maxResponseBytes = 1024 * 1024;
 const maxConcurrent = 8;
 const maxRecords = 128;
-const retentionMs = 15 * 60_000;
+const defaultTtlSeconds = 900;
+type Store = BackgroundReceipts | RedisReceipts;
+// 同一 PID 在容器重启后可能被复用，记录进程启动时间作为第二重判断。
+const processStart = Date.now() - Math.floor(process.uptime() * 1000);
 const maxDurationMs = 300_000;
 const attemptPattern = /^(?!\.{1,2}$)[a-zA-Z0-9._:-]{1,160}$/u;
 const fields = ["attemptId", "claimVersion", "scope", "skill", "rules", "packageDigest", "input", "model", "maxTokens", "deadlineAt"];
@@ -25,7 +31,56 @@ type Submission = Identity & {
   remoteTools?: string[]; maxTurns?: number; scope: string; rules: string; input: ObjectData; model: string; maxTokens: number; deadlineAt: string;
 };
 type Receipt = Identity & { turnUsage?: unknown[]; status: Status; envelope?: ObjectData; errorCode?: string };
-type Run = { scope: string; fingerprint: string; receipt: Receipt; controller: AbortController; expires: number };
+type Progress = {
+  version: 1; data: Submission; messages: Message[]; remainingBytes: number; binding: string;
+  phase: "READY" | "MODEL" | "TOOL"; pending: ToolCall[]; retries: number;
+};
+type Run = { progress?: Progress; cipher?: CheckpointCipher; previous?: string; suspended?: boolean; scope: string; fingerprint: string; receipt: Receipt; controller: AbortController; expires: number;
+  store?: Store; deadline: number; retentionMs: number };
+
+/** 将加密数据绑定到本次请求及作用域，禁止在不同记录之间移植。 */
+function identity(row: Pick<StoredReceipt, "attemptId" | "scopeHash" | "fingerprint">) {
+  return [row.attemptId, row.scopeHash, row.fingerprint].join("\n");
+}
+
+/** 只有显式配置密钥才保存加密执行状态；终态不再携带检查点。 */
+function snapshot(run: Run): StoredReceipt {
+  const running = run.receipt.status === "RUNNING";
+  const key = { attemptId: run.receipt.attemptId, scopeHash: hash(run.scope).toString("hex"), fingerprint: run.fingerprint };
+  const sealed = running && run.progress ? run.cipher!.seal(run.progress, identity(key)) : undefined;
+  return { ...key, expires: running ? run.deadline + run.retentionMs : run.expires,
+    receiptJson: JSON.stringify(running ? { ...run.receipt, ownerPid: run.suspended ? 0 : process.pid, processStart, sealed } : run.receipt) };
+}
+
+/** 只在同一主机和 PID 命名空间使用。不能确认原执行者退出时，不抢占、不重放。 */
+async function restore(store: Store, row: StoredReceipt, retentionMs: number,
+                 resume?: (sealed: string, receipt: Receipt) => Promise<Receipt> | Receipt): Promise<Receipt> {
+  const { ownerPid, processStart: start, sealed, ...receipt } = JSON.parse(row.receiptJson) as Receipt & {
+    ownerPid?: number; processStart?: number; sealed?: string;
+  };
+  const reusedPid = ownerPid === process.pid && start !== undefined && processStart > start + 10;
+  if (receipt.attemptId !== row.attemptId) throw new Error("INVALID_RECEIPT");
+  if (receipt.status !== "RUNNING") return receipt;
+  // Redis 由服务端时钟裁决租约，不能拿另一台机器的 PID 判断存活。
+  if (row.leaseActive === true) return receipt;
+  if (row.leaseActive === undefined && !reusedPid && Date.now() < row.expires - retentionMs && ownerPid && Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+    try {
+      process.kill(ownerPid, 0);
+      return receipt;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return receipt;
+    }
+  }
+  if (sealed && resume) return resume(sealed, receipt);
+  const unknown: Receipt = { ...receipt, status: "UNKNOWN", errorCode: "EXECUTOR_LOST" };
+  if (await store.finish({ ...row, receiptJson: JSON.stringify(unknown), expires: Date.now() + retentionMs }, row.receiptJson)) return unknown;
+  // 原执行进程可能刚好先提交了终态，以数据库裁决为准。
+  const latest = await store.get(row.attemptId, Date.now());
+  if (!latest || latest.fingerprint !== row.fingerprint || latest.scopeHash !== row.scopeHash) throw new Error("RECEIPT_CONFLICT");
+  const saved = JSON.parse(latest.receiptJson) as Receipt;
+  if (saved.status === "RUNNING") throw new Error("RECEIPT_CONFLICT");
+  return saved;
+}
 type Config = { token: string; url: string; apiKey: string; models: Set<string>; policy?: ToolPolicy };
 
 function config(env: NodeJS.ProcessEnv): Config | undefined {
@@ -129,31 +184,56 @@ function completionError(envelope: ObjectData): string | undefined {
 }
 
 /** 终态单向转换；取消、超时后的迟到响应不得覆盖原决定。 */
-function finish(run: Run, status: Exclude<Status, "RUNNING">, errorCode?: string, envelope?: ObjectData): void {
-  if (run.receipt.status !== "RUNNING") return;
+async function finish(run: Run, status: Exclude<Status, "RUNNING">, errorCode?: string, envelope?: ObjectData): Promise<void> {
+  if (run.suspended || run.receipt.status !== "RUNNING") return;
   const receipt = { ...run.receipt, status, errorCode, envelope };
   // 身份、逐轮用量和供应商信封都计入最终响应，超限不得误报为未执行。
   run.receipt = Buffer.byteLength(JSON.stringify(receipt)) <= maxResponseBytes
     ? receipt : { ...run.receipt, status: "UNKNOWN", errorCode: "RESPONSE_LIMIT" };
-  run.expires = Date.now() + retentionMs;
+  run.expires = Date.now() + run.retentionMs;
+  if (run.store) {
+    try {
+      if (!await run.store.finish(snapshot(run), run.previous)) {
+        const saved = await run.store.get(run.receipt.attemptId, Date.now());
+        if (!saved || saved.fingerprint !== run.fingerprint) throw new Error("RECEIPT_CONFLICT");
+        run.receipt = await restore(run.store, saved, run.retentionMs, (_, receipt) => receipt);
+      }
+    } catch {
+      // 已有 RUNNING 占位保护，不能报告一个未持久化的成功结果。
+      console.error("[agents] 后台终态回执写入失败");
+      run.receipt = { ...run.receipt, status: "UNKNOWN", errorCode: "RECEIPT_WRITE_FAILED", envelope: undefined };
+    }
+  }
+  run.previous = undefined;
+  run.progress = undefined;
+}
+
+/** 只有持有当前检查点的执行者才可以继续。 */
+async function persist(run: Run) {
+  if (!run.store) return;
+  const row = snapshot(run);
+  if (!await run.store.checkpoint(row, run.previous)) throw new Error("RECEIPT_WRITE_FAILED");
+  run.previous = row.receiptJson;
 }
 
 async function execute(run: Run, data: Submission, settings: Config, tools: ToolDefinition[], fetcher: typeof fetch): Promise<void> {
   const deadline = Date.parse(data.deadlineAt);
   const timeout = setTimeout(() => {
-    finish(run, "UNKNOWN", "DEADLINE");
+    void finish(run, "UNKNOWN", "DEADLINE");
     run.controller.abort();
   }, Math.max(0, deadline - Date.now()));
   const { attemptId, claimVersion, scope, skill, packageDigest } = data;
   const prompt = JSON.stringify(data.input);
-  const session = new AgentSessionEngine([], {}, {
+  const progress = run.progress;
+  const messages = progress?.messages ?? [];
+  const session = new AgentSessionEngine(messages, {}, {
     runId: attemptId, cwd: "", workspaceRoot: "", prompt, requiredSkills: [skill], toolCalls: [],
     workspaceContext: { rootDir: "", files: [], evidenceBundles: [], promptFragment: "", summary: "" },
   });
-  session.appendUserPrompt(prompt);
+  if (!messages.length) session.appendUserPrompt(prompt);
   const policy = settings.policy;
   // 多轮累计限制，避免工具正文和供应商附加字段反复放大。
-  let remainingBytes = 4 * maxResponseBytes;
+  let remainingBytes = progress?.remainingBytes ?? 4 * maxResponseBytes;
   const readTurn = async (response: Response) => {
     const value = await readEnvelope(response);
     if (value !== undefined) {
@@ -165,20 +245,76 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
   };
   const maxTurns = data.maxTurns ?? (tools.length ? 8 : 1);
   const signal = run.controller.signal;
-  const ids = new Set<string>();
-  let attemptedTool = false;
+  const ids = new Set(messages.flatMap(message => message.toolCalls?.map(call => call.id) ?? []));
+  const completedTurns = messages.filter(message => message.role === "assistant").length;
+  let attemptedTool = messages.some(message => message.role === "tool");
   let envelope: ObjectData | undefined;
+  const checkpoint = async () => {
+    if (!run.store) return;
+    try {
+      if (progress) progress.remainingBytes = remainingBytes;
+      await persist(run);
+      return;
+    } catch { /* 无法确认授权占位，停止外部调用。 */ }
+    // 失去 Redis 租约后由共享记录决定下一步，旧进程不得代替新执行者提交终态。
+    if (run.store instanceof RedisReceipts) {
+      run.suspended = true;
+      run.controller.abort();
+    } else await finish(run, "UNKNOWN", "RECEIPT_WRITE_FAILED");
+    throw new Error("RECEIPT_WRITE_FAILED");
+  };
   const checkAbort = () => {
     signal.throwIfAborted();
     if (Date.now() >= deadline) throw new Error("DEADLINE");
   };
+  const dispatch = async (calls: ToolCall[]) => {
+    if (!policy) throw new Error("TOOL_DENIED");
+    for (const call of calls) {
+      checkAbort();
+      if (progress || run.store instanceof RedisReceipts) {
+        if (progress) progress.phase = "TOOL";
+        await checkpoint();
+        checkAbort();
+      }
+      attemptedTool = true;
+      const result = await executeRemoteTool({
+        name: call.name, args: JSON.parse(call.arguments), toolCallId: call.id,
+        meta: { remoteTools: tools, remoteToolConfig: { endpoint: policy.endpoint, authToken: policy.authToken } },
+        transport: {
+          fetcher, signal, identity: { attemptId, claimVersion, scope, skill, packageDigest },
+          readContent: async response => {
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw new Error("TOOL_HTTP_" + response.status);
+            }
+            const payload = await readTurn(response);
+            if (!object(payload) || payload.error != null || payload.isError === true || payload.success === false
+                || typeof payload.content !== "string" || !payload.content.trim()) throw new Error("INVALID_TOOL_RESULT");
+            return payload.content;
+          },
+        },
+      });
+      if (!result) throw new Error("TOOL_DENIED");
+      checkAbort();
+      session.appendToolMessage({ role: "tool", ...result });
+      if (progress) {
+        progress.pending.shift();
+        progress.phase = "READY";
+        await checkpoint();
+      }
+    }
+  };
   try {
+    if (progress?.pending.length) await dispatch([...progress.pending]);
     const result = await runAgentLoop({
-      session, maxTurns, checkAbort,
+      session, maxTurns: maxTurns - completedTurns, checkAbort,
       infer: async () => {
         // 发起请求即占一格，失联、取消或超限均保留未知用量。
-        const usage = tools.length ? (run.receipt.turnUsage ??= []) : undefined;
+        if (progress) progress.phase = "MODEL";
+        const usage = tools.length || progress ? (run.receipt.turnUsage ??= []) : undefined;
         usage?.push(null);
+        if (usage || run.store instanceof RedisReceipts) await checkpoint();
+        checkAbort();
         const response = await fetcher(settings.url, {
           method: "POST", redirect: "error", signal,
           headers: { "Content-Type": "application/json", Authorization: "Bearer " + settings.apiKey },
@@ -200,6 +336,7 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
         if (usage) {
           if (Buffer.byteLength(JSON.stringify(raw.usage ?? null)) > 8192) throw new Error("RESPONSE_LIMIT");
           usage[usage.length - 1] = raw.usage ?? null;
+          if (!progress) await checkpoint();
         }
         envelope = raw;
         const calls = parseCalls(raw, tools, ids);
@@ -210,41 +347,20 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
         return { text: choice.message.content, toolCalls: [] };
       },
       execute: async (calls, turn) => {
-        if (!policy || turn + 1 >= maxTurns) throw new Error("TURN_LIMIT");
-        for (const call of calls) {
-          checkAbort();
-          attemptedTool = true;
-          const result = await executeRemoteTool({
-            name: call.name, args: JSON.parse(call.arguments), toolCallId: call.id,
-            meta: { remoteTools: tools, remoteToolConfig: { endpoint: policy.endpoint, authToken: policy.authToken } },
-            transport: {
-              fetcher, signal, identity: { attemptId, claimVersion, scope, skill, packageDigest },
-              readContent: async response => {
-                if (!response.ok) {
-                  await response.body?.cancel();
-                  throw new Error("TOOL_HTTP_" + response.status);
-                }
-                const payload = await readTurn(response);
-                if (!object(payload) || payload.error != null || payload.isError === true || payload.success === false
-                    || typeof payload.content !== "string" || !payload.content.trim()) throw new Error("INVALID_TOOL_RESULT");
-                return payload.content;
-              },
-            },
-          });
-          if (!result) throw new Error("TOOL_DENIED");
-          session.appendToolMessage({ role: "tool", ...result });
-        }
+        if (!policy || completedTurns + turn + 1 >= maxTurns) throw new Error("TURN_LIMIT");
+        if (progress) progress.pending = [...calls];
+        await dispatch(calls);
         return "next";
       },
     });
     checkAbort();
     if (!result.finished || !envelope) throw new Error("TURN_LIMIT");
-    finish(run, "SUCCESS", undefined, envelope);
+    await finish(run, "SUCCESS", undefined, envelope);
   } catch (error: unknown) {
     const code = error instanceof SyntaxError ? "INVALID_ENVELOPE" : error instanceof Error ? error.message : "";
     const known = /^(?:INVALID_[A-Z_]+|TRUNCATED|RESPONSE_LIMIT|TURN_LIMIT|TOOL_DENIED|TOOL_LIMIT|DEADLINE|(?:MODEL|TOOL)_HTTP_\d{3})$/u.test(code);
     const unknown = attemptedTool || !known || /^(?:DEADLINE|MODEL_HTTP_(?:5\d\d|408))$/u.test(code);
-    finish(run, unknown ? "UNKNOWN" : "FAILED", known ? code : attemptedTool ? "RUN_TRANSPORT" : "MODEL_TRANSPORT",
+    await finish(run, unknown ? "UNKNOWN" : "FAILED", known ? code : attemptedTool ? "RUN_TRANSPORT" : "MODEL_TRANSPORT",
       !unknown && envelope ? { usage: envelope.usage } : undefined);
   } finally {
     clearTimeout(timeout);
@@ -257,9 +373,114 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
   // 聊天鉴权配置错误时也不能让聊天令牌获得后台访问权限。
   const settings = chatToken && configured && [configured.token, configured.apiKey, configured.policy?.authToken].includes(chatToken)
     ? undefined : configured;
+  const dbPath = env.AGENTS_BACKGROUND_RECEIPT_DB;
+  const secret = env.AGENTS_BACKGROUND_CHECKPOINT_KEY;
+  const redisUrl = env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim();
+  const prefix = env.AGENTS_BACKGROUND_RECEIPT_PREFIX?.trim() ?? "agents:background:v1";
+  const ttl = Number(env.AGENTS_BACKGROUND_RECEIPT_TTL_SECONDS ?? defaultTtlSeconds);
+  const retentionMs = ttl * 1000;
+  let cipher: CheckpointCipher | undefined;
+  let store: Store | undefined;
+  const persistent = !!redisUrl || dbPath !== undefined || secret !== undefined;
+  if (settings && persistent) {
+    try {
+      if (secret !== undefined) {
+        if ([settings.token, settings.apiKey, settings.policy?.authToken, chatToken].includes(secret)) throw new Error("KEY_REUSED");
+        cipher = new CheckpointCipher(secret);
+      }
+      if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86400 || !prefix) throw new Error("INVALID_RECEIPT_CONFIG");
+      if (redisUrl) store = new RedisReceipts(redisUrl, prefix);
+      else if (dbPath) store = new BackgroundReceipts(dbPath);
+      else throw new Error("RECEIPT_DB_REQUIRED");
+    }
+    catch { console.error("[agents] 后台回执存储配置无效，已拒绝受理"); }
+  }
+  const redis = store instanceof RedisReceipts ? store : undefined;
   const runs = new Map<string, Run>();
   const active = new Set<Promise<void>>();
   let closing = false;
+  let reserving = 0;
+  const full = () => active.size + reserving >= maxConcurrent || runs.size + reserving >= maxRecords;
+  const binding = (tools: ToolDefinition[]) => hash(canonical({ tools, url: settings?.url,
+    endpoint: settings?.policy?.endpoint ?? null, mode: settings?.policy?.mode ?? null })).toString("hex");
+  const launch = (run: Run, data: Submission, tools: ToolDefinition[]) => {
+    runs.set(data.attemptId, run);
+    // 租约由共享端裁决，丢失或无法核实即停止本地执行，不覆盖对端的取消或接管。
+    const heartbeat = redis ? setInterval(async () => {
+      if (run.suspended || run.receipt.status !== "RUNNING") return;
+      try { if (await redis.renew(data.attemptId)) return; } catch { /* 无法确认租约 */ }
+      if (run.receipt.status === "RUNNING") {
+        run.suspended = true;
+        run.controller.abort();
+      }
+    }, 4000).unref() : undefined;
+    const task = execute(run, data, settings!, tools, fetcher)
+      .catch(() => finish(run, "UNKNOWN", "RUN_ERROR"))
+      .finally(() => {
+        clearInterval(heartbeat);
+        active.delete(task);
+        if (redis && runs.get(data.attemptId) === run) runs.delete(data.attemptId);
+      });
+    active.add(task);
+  };
+
+  /** 只有原进程失联、授权与端点未变、剩余时间充足时才认领。 */
+  const recover = (db: Store, row: StoredReceipt) => restore(db, row, retentionMs, async (sealed, receipt) => {
+    const stop = async (errorCode: string) => {
+      const terminal: Receipt = { ...receipt, status: "UNKNOWN", errorCode };
+      if (await db.finish({ ...row, receiptJson: JSON.stringify(terminal), expires: Date.now() + retentionMs }, row.receiptJson)) return terminal;
+      return current();
+    };
+    async function current() {
+      const latest = await db.get(row.attemptId, Date.now());
+      if (!latest || latest.fingerprint !== row.fingerprint) throw new Error("RECEIPT_CONFLICT");
+      return restore(db, latest, retentionMs, (_, other) => other);
+    }
+    if (closing || full() || runs.has(row.attemptId)) return receipt;
+    if (!cipher || !settings) throw new Error("CHECKPOINT_KEY_REQUIRED");
+    const progress = cipher.open(sealed, identity(row)) as Progress;
+    const data = progress.data;
+    if (progress.version !== 1 || !valid(data, settings) || hash(canonical(data)).toString("hex") !== row.fingerprint
+        || hash(data.scope).toString("hex") !== row.scopeHash || data.attemptId !== row.attemptId) return stop("GRANT_CHANGED");
+    if (progress.phase === "TOOL") return stop("TOOL_OUTCOME_UNKNOWN");
+    const deadline = Date.parse(data.deadlineAt);
+    if (deadline <= Date.now()) return stop("DEADLINE");
+    const tools = resolveTools(settings.policy, data);
+    if (!tools || progress.binding !== binding(tools)) return stop("GRANT_CHANGED");
+    // 一个尝试最多额外重推一次失联的模型请求，保留原轮的未知用量。
+    if (progress.phase === "MODEL" && ++progress.retries > 1) return stop("RECOVERY_LIMIT");
+    const run: Run = { scope: data.scope, fingerprint: row.fingerprint, controller: new AbortController(),
+      receipt, store: db, deadline, cipher, progress, expires: Infinity, retentionMs };
+    const claimed = snapshot(run);
+    reserving++;
+    try {
+      if (!await db.checkpoint(claimed, row.receiptJson)) return current();
+    } finally { reserving--; }
+    if (closing) return receipt;
+    run.previous = claimed.receiptJson;
+    launch(run, data, tools);
+    return run.receipt;
+  });
+  let scanning = false;
+  const scan = async () => {
+    if (closing || !store || (!cipher && !redis) || scanning) return;
+    scanning = true;
+    try {
+      const now = Date.now();
+      for (const [id, run] of runs) if (run.expires <= now) runs.delete(id);
+      for (const id of await store.pending(now)) {
+        if (runs.has(id)) continue;
+        if (closing || full()) break;
+        const row = await store.get(id, now);
+        if (!row) continue;
+        try { await recover(store, row); }
+        catch { console.error("[agents] 无法恢复后台检查点，原记录已保留"); }
+      }
+    } catch { console.error("[agents] 后台检查点扫描失败"); }
+    finally { scanning = false; }
+  };
+  void scan();
+  const timer = (cipher || redis) && store ? setInterval(scan, 5000).unref() : undefined;
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const path = req.url ?? "";
     if (!path.startsWith(root)) return false;
@@ -272,6 +493,8 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
     if (!timingSafeEqual(hash(req.headers.authorization ?? ""), hash("Bearer " + settings.token))) {
       return send(401, { errorCode: "UNAUTHORIZED" });
     }
+    const unavailable = () => send(503, { errorCode: "RECEIPT_STORE_UNAVAILABLE" });
+    if ((persistent && !store) || !Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86400) return unavailable();
     const now = Date.now();
     for (const [id, run] of runs) if (run.expires <= now) runs.delete(id);
     if (path === root && req.method === "POST") {
@@ -290,32 +513,85 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
         return send(400, { errorCode: "INVALID_JSON" });
       }
       const { attemptId, claimVersion, skill, packageDigest, scope } = data;
-      const previous = runs.get(attemptId);
+      const previous = redis ? undefined : runs.get(attemptId);
       if (previous) {
         if (previous.fingerprint !== fingerprint) return send(409, { errorCode: "ATTEMPT_CONFLICT" });
         return send(200, previous.receipt);
       }
+      const existing = async () => {
+        if (!store) return false;
+        try {
+          const row = await store.get(attemptId, Date.now());
+          if (!row) return false;
+          if (row.fingerprint !== fingerprint || row.scopeHash !== hash(scope).toString("hex")) {
+            return send(409, { errorCode: "ATTEMPT_CONFLICT" });
+          }
+          return send(200, await recover(store, row));
+        } catch { return unavailable(); }
+      };
+      if (await existing()) return true;
+      if (closing) return unavailable();
       const remaining = Date.parse(data.deadlineAt) - Date.now();
       if (remaining <= 0 || remaining > maxDurationMs) return send(400, { errorCode: "INVALID_DEADLINE" });
-      if (active.size >= maxConcurrent || runs.size >= maxRecords) return send(429, { errorCode: "CAPACITY" });
-      const run: Run = { scope, fingerprint, controller: new AbortController(), expires: Infinity,
+      if (full()) return send(429, { errorCode: "CAPACITY" });
+      const run: Run = { scope, fingerprint, store, retentionMs, deadline: Date.parse(data.deadlineAt), controller: new AbortController(), expires: Infinity,
         receipt: { attemptId, claimVersion, skill, packageDigest, status: "RUNNING" } };
-      runs.set(attemptId, run);
+      if (store) {
+        reserving++;
+        try {
+          if (cipher) {
+            run.cipher = cipher;
+            run.progress = { version: 1, data, messages: [], phase: "READY", pending: [], retries: 0,
+              remainingBytes: 4 * maxResponseBytes, binding: binding(tools) };
+          }
+          const initial = snapshot(run);
+          if (!await store.reserve(initial, Date.now())) return await existing() || unavailable();
+          if (closing) return unavailable();
+          run.previous = initial.receiptJson;
+          if (Date.now() >= run.deadline) {
+            await finish(run, "UNKNOWN", "DEADLINE");
+            return send(200, run.receipt);
+          }
+        } catch { return unavailable(); }
+        finally { reserving--; }
+      }
       send(202, run.receipt);
-      const task = execute(run, data, settings, tools, fetcher)
-        .catch(() => finish(run, "UNKNOWN", "RUN_ERROR"))
-        .finally(() => { active.delete(task); });
-      active.add(task);
+      launch(run, data, tools);
       return true;
     }
     const match = /^\/internal\/background\/runs\/([^/]+)(\/cancel)?$/u.exec(path);
     if (match && req.method === (match[2] ? "POST" : "GET")) {
       let id: string;
       try { id = decodeURIComponent(match[1]); } catch { return send(400, { errorCode: "INVALID_ID" }); }
-      const run = runs.get(id);
+      const run = redis ? undefined : runs.get(id);
+      const scope = req.headers["x-run-scope"];
+      if (!run && store && typeof scope === "string") {
+        try {
+          const row = await store.get(id, Date.now());
+          if (row && row.scopeHash === hash(scope).toString("hex")) {
+            if (match[2] && redis) {
+              // 取消先于恢复，避免取消请求本身重新启动失联任务。
+              const { ownerPid, processStart, sealed, ...saved } = JSON.parse(row.receiptJson);
+              if (saved.status !== "RUNNING") return send(200, saved);
+              const cancelled: Receipt = { ...saved, status: "CANCELLED" };
+              if (await redis.cancel({ ...row, receiptJson: JSON.stringify(cancelled), expires: Date.now() + retentionMs })) {
+                const local = runs.get(id);
+                if (local) { local.suspended = true; local.controller.abort(); }
+                return send(200, cancelled);
+              }
+              const latest = await redis.get(id, Date.now());
+              if (!latest || latest.fingerprint !== row.fingerprint) return unavailable();
+              return send(200, await restore(redis, latest, retentionMs, (_, other) => other));
+            }
+            const receipt = await recover(store, row);
+            if (match[2] && receipt.status === "RUNNING") return send(409, { errorCode: "NOT_EXECUTOR" });
+            return send(200, receipt);
+          }
+        } catch { return unavailable(); }
+      }
       if (run && run.scope === req.headers["x-run-scope"]) {
         if (match[2] && run.receipt.status === "RUNNING") {
-          finish(run, "CANCELLED");
+          await finish(run, "CANCELLED");
           run.controller.abort();
         }
         return send(200, run.receipt);
@@ -327,12 +603,20 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
   return Object.assign(handle, {
     async shutdown() {
       closing = true;
+      clearInterval(timer);
       for (const run of runs.values()) {
         if (run.receipt.status !== "RUNNING") continue;
-        finish(run, "UNKNOWN", "SERVER_CLOSING");
+        if (run.progress && run.progress.phase !== "TOOL") {
+          run.suspended = true;
+          try { await persist(run); }
+          catch { run.suspended = false; }
+        }
+        if (!run.suspended) await finish(run, "UNKNOWN", "SERVER_CLOSING");
         run.controller.abort();
       }
       await Promise.all(active);
+      await store?.close();
+      store = undefined;
     },
   });
 }

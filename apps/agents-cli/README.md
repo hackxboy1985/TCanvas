@@ -83,6 +83,7 @@ npm run watch -- run "你好，先规划一个最小 MVP"
 - `agents init`
 - `agents run "你的任务"`
 - `agents run --session <id> "续写同一会话"`
+  - 显式会话自动召回本会话摘要和共享长期笔记，不注入其他会话历史、共享摘要或合并候选。无会话调用与主动全局检索维持原有行为。
 - `agents` (默认进入交互式 REPL)
 - `agents repl`
 - `agents repl --session <id>`（在 TUI 内绑定/恢复指定会话）
@@ -242,7 +243,26 @@ agent 完成后会在私有工作区写出 `artifacts.json` 与 `handoff.json`�
 - 工具模式回执 turnUsage 按轮保存供应商用量（缺失为 null，每轮最多 8 KiB）；envelope.usage 仅为最后一轮，不要重复计费。模型和工具响应累计按重新编码的 JSON 限制为 4 MiB。
 - `GET /internal/background/runs/{attemptId}` 轮询或 `POST /internal/background/runs/{attemptId}/cancel` 中止，均另需 `X-Run-Scope`。未授权 401，句柄不存在或作用域不符 404。取消只中断本地调用，不能证明供应商零消耗，终态不可改写。
 - 回执含 attemptId、claimVersion、skill、packageDigest、status（RUNNING / SUCCESS / FAILED / CANCELLED / UNKNOWN），可含 errorCode 和 envelope。正常完成返回 OpenAI Chat Completions 响应与供应商原始用量；截断或结构错误不采纳内容。缺用量按未知核对。超时或失联不得当作未执行。
-- 单请求上限 640 KiB，每次上游响应与含身份、用量的最终回执各限 1 MiB，最终回执超限时返回 UNKNOWN / RESPONSE_LIMIT。关闭 HTTP 服务时停止接单，中止并等待在途任务，未完成尝试按 UNKNOWN 核实。最多 8 个并发、128 条进程内回执，满载返回 429。终态保留 15 分钟，重启后丢失；按原运行机查询。持久化意图、跨进程去重、核实和业务验收由调用端负责，句柄丢失不能重发原尝试。
+- 单请求上限 640 KiB，每次上游响应与含身份、用量的最终回执各限 1 MiB，最终回执超限时返回 UNKNOWN / RESPONSE_LIMIT。关闭 HTTP 服务时停止接单，中止并等待在途任务，未完成尝试按 UNKNOWN 核实。最多 8 个并发、128 条进程内回执，满载返回 429。终态默认保留 15 分钟。业务持久记录和计费去重由调用端负责，句柄丢失不能重发原尝试。
+
+#### 后台回执持久化
+
+- 多实例优先使用现有 AGENTS_REDIS_URL，其次 REDIS_URL，使用相同的 Redis 主写端点、数据库、AGENTS_BACKGROUND_RECEIPT_PREFIX（默认 agents:background:v1）和密钥。普通 redis / rediss 单端点客户端，并非直接连接 Redis Cluster 分片。使用独立命名空间和连接，不与会话混存。Redis 不可用时拒绝受理，不切换到本地库。
+- 终态 TTL 由 AGENTS_BACKGROUND_RECEIPT_TTL_SECONDS 配置（默认 900，范围 1–86400），运行中保留到截止时间加 TTL。Redis 自动过期，Lua 原子占位与终态裁决。租约 15 秒，每 4 秒续租，5 秒扫描；跨节点可查、可取消。已发出操作不能保证撤销。需要自动续推时所有实例配置相同的检查点密钥。Redis 应有足够容量、避免提前淘汰，故障数据丢失不能据此重投。编译后用 node scripts/verify-background-redis.mjs 验收，脚本只启动独立测试 Redis。
+- 没有 Redis 配置才使用 SQLite。镜像默认给出下列路径；非容器启动若两种地址均未配置且无检查点密钥，使用临时内存。
+
+使用 agents-cli 镜像（Dockerfile.agents-cli，Node 22），复用已有 /data 挂载。启用回执或检查点时，serve 强制使用 general 并禁用本地技能，不注册 Shell、文件、终端、子代理等代码工具，聊天请求不得开启本地特权或传入本地资源路径。此前依赖本地代码工具的用户应分开部署实例。此限制不替代宿主机权限和挂载隔离。运行 node scripts/verify-background-private.mjs 可检查实际 serve 工具列表。
+
+- 启动前设置 `AGENTS_BACKGROUND_RECEIPT_DB=/data/agents-private/receipts.sqlite`，需支持 node:sqlite 的 Node（本机验证 22.22.3）。仅使用专用、受信、可写的本机持久目录，文件权限 0600；容器需挂载同一持久卷。配置非法或数据库不可用时拒绝受理，不降级。不要把文件放入可被聊天工具读取的工作区。最终模型输出可能含敏感业务数据，应使用加密卷、限制备份，过期记录按访问清理，不等于安全擦除。
+- 返回 202 前原子占位；记录作用域哈希、请求指纹、状态、已知用量和结果，不单独记录请求正文、规则和工具调用参数。重启后在有效期内按原 attemptId 与 X-Run-Scope 查询。同标识同请求取原回执，内容变化返回 409。仅开启回执、不启用检查点时，进程退出或越过截止时间的未决记录转 UNKNOWN，不重复请求模型或工具。
+- SQLite 仅同机同 PID 命名空间可共享。其他进程可查但不能取消活跃任务（409 NOT_EXECUTOR）。无法确认进程退出时等待原截止时间。不得用同一路径跨主机或独立容器并发共享。签名/服务鉴权等配置须保持有效。
+- 编译后运行 `node scripts/verify-background-restart.mjs` 测试实际进程强制退出后的恢复与防重放。
+
+#### 后台断点续推（可选）
+
+- 在回执库配置基础上设置 AGENTS_BACKGROUND_CHECKPOINT_KEY，使用独立稳定的 64 位十六进制随机密钥（例如首次用 openssl rand -hex 32 生成，由密钥管理服务注入；不要每次启动重新生成）。仅运行时额外保存 AES-256-GCM 加密的本次输入、规则、消息、待调用工具、预算和重试次数。密钥不入库。终态替换检查点，最终回执本身仍须使用受保护的卷。
+- 启动时自动扫描，后续每 5 秒补查。失联后的同一模型推理最多额外请求一次，可能重复产生模型费用；原请求用量未知记 null。原截止时间、已完成轮数和工具次数保留。不会自动重放已发出的工具；已持久化的工具结果直接回注，工具调用仍在途则 UNKNOWN。授权或端点变化、超时、恢复次数耗尽均停止。错误密钥不能解密，不会重跑，需在时限内恢复原密钥。
+- 使用 node scripts/verify-background-resume.mjs 验证工具完成后第二轮强杀自动续推及工具在途强杀不重放。
 
 本机验收：编译后运行 `node scripts/verify-background-isolation.mjs`。使用真实 HTTP 服务、AgentRunner 和本机工具，模型为协议替身。让聊天会话号与后台尝试号相同，两个并发后台任务复用工具名和调用号，逐轮核对模型消息、授权回调与聊天历史隔离。
 

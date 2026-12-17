@@ -16,7 +16,7 @@
 #   · AGENTS_MEMORY_DIR 使用相对 cwd 的路径：agents-cli 内部 path.join(cwd, memoryDir)，
 #     容器 cwd=/app，../../data/memory 实际落 /data/memory（配合 /data 持久卷）。
 # ============================================================
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
@@ -28,6 +28,7 @@ COPY agents-entrypoint.sh /app/agents-entrypoint.sh
 # 完全关闭 agents-cli 本地磁盘技能：技能清单改由 Lens 通过 gycanvas_skill_load 远程工具下发（DB 的 agent_catalog 控制）
 ENV AGENTS_WORKSPACE_ROOT=/data/workspace \
     AGENTS_MEMORY_DIR=../../data/memory \
+    AGENTS_BACKGROUND_RECEIPT_DB=/data/agents-private/receipts.sqlite \
     AGENTS_SKILLS_ENABLED=false
 
 VOLUME ["/data"]

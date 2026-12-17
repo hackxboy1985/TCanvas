@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
 import { createBackgroundHandler } from "./background-runs.js";
@@ -41,6 +44,41 @@ async function start(t: TestContext, model: typeof fetch, env: NodeJS.ProcessEnv
   });
   return { base, submit, read, shutdown: handler.shutdown };
 }
+
+test("持久库配置错误不接受任务，不静默回退内存", async t => {
+  let calls = 0;
+  const api = await start(t, async () => { calls++; return Response.json(envelope); }, {
+    ...config, AGENTS_BACKGROUND_RECEIPT_DB: "relative.sqlite",
+  });
+  assert.equal((await api.submit(task())).status, 503);
+  assert.equal(calls, 0);
+});
+
+test("同库执行者存活时另一服务只能查询，不能误判失联、取消或重复执行", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "agents-live-"));
+  const env = { ...config, AGENTS_BACKGROUND_RECEIPT_DB: join(dir, "receipts.sqlite") };
+  let calls = 0;
+  const pending: typeof fetch = async (_, init) => {
+    calls++;
+    await once(init!.signal!, "abort");
+    return Response.json(envelope);
+  };
+  const first = await start(t, pending, env);
+  const second = await start(t, pending, env);
+  try {
+    const data = task();
+    assert.equal((await first.submit(data)).status, 202);
+    assert.equal((await (await second.submit(data)).json()).status, "RUNNING");
+    assert.equal((await second.read("/one/cancel")).status, 409);
+    assert.equal((await second.read("/one", "wrong")).status, 404);
+    assert.equal((await (await first.read("/one/cancel")).json()).status, "CANCELLED");
+    assert.equal((await (await second.read()).json()).status, "CANCELLED");
+    assert.equal(calls, 1);
+  } finally {
+    await Promise.all([first.shutdown(), second.shutdown()]);
+    rmSync(dir, { recursive: true });
+  }
+});
 
 test("默认禁用，聊天路由不受影响", async (t) => {
   const api = await start(t, async () => assert.fail(), {});

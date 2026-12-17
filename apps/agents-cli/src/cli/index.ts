@@ -190,7 +190,7 @@ program
   .option("--body-limit <bytes>", "请求体大小限制（字节）", "8000000")
   .option("--no-stream", "关闭流式输出")
   .action(async (options) => {
-    const runtime = createRuntime(options);
+    const runtime = createRuntime(options, true);
     const port = Number(options.port);
     const bodyLimitBytes = Number(options.bodyLimit);
 
@@ -218,7 +218,7 @@ program
       try {
         console.log(`\n[agents] received ${signal}, shutting down...`);
         await server.close();
-        await runtime.logger?.updateStatus("stopped");
+        await runtime.shutdown("stopped");
       } finally {
         process.exit(0);
       }
@@ -260,21 +260,31 @@ if (process.argv.length <= 2) {
   process.argv.push("repl");
 }
 
-function createRuntime(options: { stream?: boolean }): Runtime {
+function createRuntime(options: { stream?: boolean }, serving = false): Runtime {
   const cwd = process.cwd();
   const config = ensureConfig(cwd);
   if (options.stream === false) {
     config.stream = false;
   }
+  // 回执与聊天运行于同一进程，文件权限不足以隔离同用户 Shell。持久模式直接不注册本地能力。
+  const privateData = serving && ((!!process.env.AGENTS_BACKGROUND_TOKEN && !!(process.env.AGENTS_REDIS_URL || process.env.REDIS_URL))
+    || process.env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined
+    || process.env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined);
+  if (privateData) {
+    config.skillsEnabled = false;
+    console.log("[agents] 后台持久化隔离已开启：聊天禁用本地文件、命令、子代理和本地技能");
+  }
   const runtime = createAssistantRuntime({
     cwd,
     config,
-    profile: resolveAgentRuntimeProfile(),
+    profile: privateData ? "general" : resolveAgentRuntimeProfile(),
   });
 
   process.on("exit", () => {
     void runtime.shutdown("ok");
   });
+  // serve 使用专属信号处理器，须等待检查点写入后再退出。
+  if (serving) return runtime;
   process.on("SIGINT", () => {
     void runtime.shutdown("stopped");
     process.exit(130);
