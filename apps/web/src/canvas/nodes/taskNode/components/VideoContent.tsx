@@ -23,7 +23,6 @@ type VideoContentProps = {
   videoSurface: string
   mediaOverlayBackground: string
   mediaOverlayText: string
-  mediaFallbackText: string
   mediaFallbackSurface: string
   inlineDividerColor: string
   accentPrimary: string
@@ -48,7 +47,6 @@ export function VideoContent({
   videoSurface,
   mediaOverlayBackground,
   mediaOverlayText,
-  mediaFallbackText,
   mediaFallbackSurface,
   inlineDividerColor,
   accentPrimary,
@@ -80,7 +78,7 @@ export function VideoContent({
       }}
     >
       <Group className="video-content-header" justify="space-between" gap={4}>
-        <Text className="video-content-header-text" size="xs" c="dimmed">
+        <Text className="video-content-header-text" size="xs" fw={500} c={mediaOverlayText}>
           {videoResults.length > 0
             ? $t('共 {{v1}} 个视频{{v2}}', { v1: videoResults.length, v2: videoPrimaryIndex >= 0 ? $t(' (主视频: 第 {{v1}} 个)', { v1: videoPrimaryIndex + 1 }) : '' })
             : $('视频生成中...')}
@@ -160,8 +158,10 @@ export function VideoContent({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: mediaFallbackText,
-            fontSize: 12,
+            color: mediaOverlayText,
+            background: 'var(--mantine-color-default-hover)',
+            fontSize: 14,
+            fontWeight: 500,
           }}
         >
           {$('等待视频生成完成…')}

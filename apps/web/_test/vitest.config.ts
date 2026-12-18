@@ -13,7 +13,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['_test/unit/**/*.test.ts', '_test/unit/**/*.test.tsx'],
+    include: ['_test/unit/**/*.test.ts', '_test/unit/**/*.test.tsx', 'src/projects/freeformRun.test.tsx'],
     environment: 'jsdom',
     setupFiles: [resolve(__dirname, './vitest.setup.ts')],
     globals: true,

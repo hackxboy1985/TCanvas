@@ -1112,7 +1112,6 @@ export const projectsEn: Record<string, string> = {
   '返回短剧': 'Back to Dramas',
   '本地草稿自动保存': 'Draft auto-saved locally',
   '草稿保存失败：{{error}}': 'Failed to save draft: {{error}}',
-  '不绑定剧项目；草稿仅保存在本机浏览器，生图/视频任务需在项目画布中执行': 'Not tied to a drama project; drafts are stored in this browser only. Image/video tasks must run in a project canvas.',
   '添加节点': 'Add node',
   '文本': 'Text',
   '图像': 'Image',

@@ -1283,7 +1283,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const quickActionIconColor = rgba(nodeShellText, 0.55)
   const quickActionIconActive = accentPrimary
   const quickActionHint = rgba(nodeShellText, 0.55)
-  const mediaOverlayBackground = isDarkUi ? 'rgba(4, 7, 16, 0.92)' : 'rgba(246, 248, 255, 0.95)'
+  const mediaOverlayBackground = isDarkUi ? 'var(--canvas-surface-node)' : 'rgba(255,255,255,0.98)'
   const mediaOverlayText = nodeShellText
   const toolbarBackground = isDarkUi ? 'rgba(4, 7, 16, 0.9)' : 'rgba(255,255,255,0.96)'
   const toolbarShadow = isDarkUi ? '0 22px 45px rgba(0,0,0,0.6)' : '0 22px 50px rgba(15,23,42,0.14)'
@@ -5577,7 +5577,6 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
         mediaOverlayBackground={mediaOverlayBackground}
         mediaOverlayText={mediaOverlayText}
         mediaFallbackSurface={mediaFallbackSurface}
-        mediaFallbackText={mediaFallbackText}
 		        inlineDividerColor={inlineDividerColor}
 		        accentPrimary={accentPrimary}
 		        rgba={rgba}

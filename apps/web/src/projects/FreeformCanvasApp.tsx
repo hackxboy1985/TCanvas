@@ -6,10 +6,14 @@
  * （/api/canvas/novelToScript、/api/canvas/splitShot），鉴权沿用同源 Admin-Token cookie。</p>
  *
  * <p>草稿仅保存在本机浏览器（localStorage，按 Lens userId 隔离），刷新/重开可恢复；
- * 不写 lens 业务表。生图/视频任务仍依赖项目画布的剧上下文，本入口不提供这些任务链路。</p>
+ * 本地草稿不写 lens 业务表。</p>
  */
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Center, Group, Loader, Menu, Stack, Text, Tooltip } from '@mantine/core'
+import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/react'
+import { toOssResponsiveUrl } from '../canvas/utils/ossResponsive'
+import { canvasHref, getCanvas, resolveRunCanvas, type CloudCanvas } from './freeformRun'
+import { CloudLibrary, CloudSave } from './FreeformCloudControls'
+import { Alert, Button, Center, Group, Loader, Menu, Stack, Text } from '@mantine/core'
 import {
   IconArrowLeft,
   IconFileText,
@@ -53,6 +57,92 @@ function buildFreeformDraftKey(userId: string): string {
  * @returns 画布页（无剧上下文、本机草稿）
  */
 export default function FreeformCanvasApp(): JSX.Element {
+  const params = new URLSearchParams(window.location.search)
+  const runId = params.get('runId')
+  const canvasId = params.get('canvasId')
+  if (runId === null && canvasId === null) return <CanvasEditor />
+  return <CloudEntry runId={runId} canvasId={canvasId} />
+}
+
+/** 快照使用独立节点，避免挂载编辑工具、快捷键和任务执行器。 */
+function PreviewNode({ data, id }: NodeProps): JSX.Element {
+  const label = String(data.label || data.kind || id)
+  const image = typeof data.imageUrl === 'string' ? data.imageUrl : ''
+  const video = typeof data.videoUrl === 'string' ? data.videoUrl : ''
+  return (
+    <Stack className="freeform-preview-node" gap="xs" p="sm" bg="var(--mantine-color-body)" w={320} style={{ borderRadius: 10 }}>
+      <Handle type="target" position={Position.Left} />
+      <Text className="freeform-preview-label" fw={600}>{label}</Text>
+      {image && <a className="freeform-preview-link" href={image} target="_blank" rel="noreferrer">
+        <img className="freeform-preview-image" src={toOssResponsiveUrl(image, 320)} alt={label} width="100%" loading="lazy" />
+      </a>}
+      {video && <video className="freeform-preview-video nodrag" controls src={video} preload="metadata" width="100%" />}
+      {typeof data.prompt === 'string' && <Text className="freeform-preview-prompt nowheel nodrag" size="sm"
+        style={{ maxHeight: 180, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.prompt}</Text>}
+      <Handle type="source" position={Position.Right} />
+    </Stack>
+  )
+}
+
+const previewTypes = { preview: PreviewNode }
+
+/** 只轮询正在执行的画布。可编辑后立即停止拉取，保护编辑器中的未保存内容。 */
+function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: string | null }): JSX.Element {
+  const [canvas, setCanvas] = useState<CloudCanvas>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: number | undefined
+    setError('')
+    const refresh = async (key: string | null) => {
+      try {
+        const id = runId !== null && key === null ? await resolveRunCanvas(runId, signal) : key
+        if (id === null || signal.aborted) return
+        const result = await getCanvas(id, signal)
+        if (signal.aborted) return
+        if (runId !== null) window.history.replaceState(window.history.state, '', canvasHref(id))
+        setCanvas(result)
+        if (!result.editable) timer = window.setTimeout(() => refresh(id), 5000)
+      } catch (reason) {
+        if (!signal.aborted) setError(reason instanceof Error ? reason.message : $('无法读取画布'))
+      }
+    }
+    void refresh(runId === null ? canvasId : null)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [runId, canvasId, attempt])
+  if (canvas?.editable) return <CanvasEditor key={canvas.canvasId} cloud={canvas} />
+  const flow = canvas?.flow
+  return (
+    <div className="freeform-canvas-app">
+      <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
+        <Text className="freeform-preview-title" fw={600}>{canvas?.name} {flow && $('只读 · 自动刷新')}</Text>
+        <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
+      </Group>
+      <div className="freeform-canvas-body" style={{ height: 'calc(100vh - 56px)' }}>
+        {flow && !error ? <ReactFlow className="freeform-preview" nodeTypes={previewTypes}
+          nodes={flow.nodes.map(({ id, position, data, parentId }) => ({ id, position, data, parentId, type: 'preview' }))}
+          edges={flow.edges.map(({ id, source, target }) => ({ id, source, target }))}
+          defaultViewport={flow.viewport} nodesDraggable={false} nodesConnectable={false}
+          elementsSelectable={false} edgesReconnectable={false} deleteKeyCode={null} disableKeyboardA11y>
+          <Controls showInteractive={false} />
+        </ReactFlow> : <Center className="freeform-preview-state" h="100%">
+          {error ? <Alert className="freeform-preview-error" color="red" title={$('无法进入自由画布')}>
+            {error}
+            <Button className="freeform-preview-retry" variant="subtle" onClick={() => setAttempt(value => value + 1)}>{$('重试')}</Button>
+          </Alert> : <Loader className="freeform-preview-loader" />}
+        </Center>}
+      </div>
+    </div>
+  )
+}
+
+/** 云端与本地共用原编辑器，两个存储路径互斥。 */
+function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
   const freeformSplit = useFreeformSplit()
   const addNode = useRFStore((state) => state.addNode)
   const load = useRFStore((state) => state.load)
@@ -65,6 +155,7 @@ export default function FreeformCanvasApp(): JSX.Element {
 
   /** 读取当前 Lens 用户：失败显式提示，不创建匿名共享草稿 */
   useEffect(() => {
+    if (cloud) return
     let cancelled = false
     setAuthError('')
     getLensCurrentUserId()
@@ -77,11 +168,11 @@ export default function FreeformCanvasApp(): JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [authRetryTick])
+  }, [authRetryTick, cloud])
 
   /** 载入当前用户的本地草稿；订阅节点/连线变化并防抖保存，卸载/离页时立即落盘 */
   useEffect(() => {
-    if (!viewerId) return
+    if (cloud || !viewerId) return
     const draftKey = buildFreeformDraftKey(viewerId)
     const restored = restoreFromLocalStorage(draftKey)
     load(restored ? { nodes: restored.nodes, edges: restored.edges } : { nodes: [], edges: [] })
@@ -129,7 +220,7 @@ export default function FreeformCanvasApp(): JSX.Element {
       window.removeEventListener('pagehide', handlePageHide)
       saveDraft()
     }
-  }, [viewerId, load, clearSelection])
+  }, [cloud, viewerId, load, clearSelection])
 
   /** 返回短剧：从 Lens 新开的标签页优先关闭；直接访问时回项目列表 */
   const handleBack = (): void => {
@@ -140,7 +231,7 @@ export default function FreeformCanvasApp(): JSX.Element {
     window.location.href = '/project/list'
   }
 
-  if (!viewerId && !authError) {
+  if (!cloud && !viewerId && !authError) {
     return (
       <div className="freeform-canvas-app">
         <Center className="freeform-canvas-gate" style={{ minHeight: '100vh' }}>
@@ -201,20 +292,16 @@ export default function FreeformCanvasApp(): JSX.Element {
       >
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
           <Text className="freeform-canvas-title" size="sm" fw={600}>{$('自由画布')}</Text>
-          <Tooltip
-            className="freeform-canvas-scope-tooltip"
-            label={$('不绑定剧项目；草稿仅保存在本机浏览器，生图/视频任务需在项目画布中执行')}
-            position="bottom-start"
-            withArrow
+          {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} /> : <>
+          <CloudLibrary />
+          <Text
+            className="freeform-canvas-draft-status"
+            size="xs"
+            c={draftError ? 'red' : 'dimmed'}
           >
-            <Text
-              className="freeform-canvas-draft-status"
-              size="xs"
-              c={draftError ? 'red' : 'dimmed'}
-            >
-              {draftStatusText}
-            </Text>
-          </Tooltip>
+            {draftStatusText}
+          </Text>
+          </>}
           <Menu shadow="md" width={180} position="bottom-start" withinPortal>
             <Menu.Target>
               <Button

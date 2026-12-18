@@ -1,0 +1,162 @@
+import { useEffect, useRef, useState } from 'react'
+import type { RefObject } from 'react'
+import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core'
+import type { CanvasHandle } from '../canvas/Canvas'
+import { useRFStore } from '../canvas/store'
+import { useUIStore } from '../ui/uiStore'
+import { sanitizeFlowValueForPersistence } from '../canvas/utils/persistenceSanitizer'
+import { $ } from '../canvas/i18n'
+import {
+  canvasHref, createCanvas, deleteCanvas, listCanvases, saveCanvas,
+  type CanvasFlow, type CanvasSummary, type CloudCanvas,
+} from './freeformRun'
+
+/** 只存业务内容与布局，选择、拖拽、自动测量等临时状态不构成编辑。 */
+function currentFlow(canvas: CanvasHandle | null, initial: CanvasFlow): CanvasFlow {
+  const state = useRFStore.getState()
+  return sanitizeFlowValueForPersistence({
+    nodes: state.nodes.map(({ selected, dragging, measured, dragHandle, resizing, ...node }) => node),
+    edges: state.edges.map(({ selected, ...edge }) => edge),
+    viewport: canvas?.getViewport() ?? initial.viewport,
+  })
+}
+
+/** 云端只手动保存，保存期间继续产生的修改仍需保留离页保护。 */
+export function CloudSave({ initial, editor }: { initial: CloudCanvas; editor: RefObject<CanvasHandle> }): JSX.Element {
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const version = useRef(initial.version)
+  const baseline = useRef('')
+  const busy = useRef(false)
+
+  useEffect(() => {
+    const store = useRFStore.getState()
+    // 任务快照里的通用输入端口需映射到编辑器实际提供的端口，保留所有连线。
+    const kinds = new Map(initial.flow.nodes.map(node => [node.id, node.data.kind]))
+    const edges = initial.flow.edges.map(edge => {
+      const target = kinds.get(edge.target)
+      if ((target === 'scriptDoc' || target === 'storyboardScript') &&
+          (edge.targetHandle === 'in-any' || edge.targetHandle === 'in-image')) {
+        return { ...edge, targetHandle: 'in-any-wide' }
+      }
+      if (target === 'image' && edge.targetHandle === 'in-any') return { ...edge, targetHandle: 'in-image' }
+      return edge
+    })
+    store.load({ ...initial.flow, edges })
+    store.clearSelection()
+    useRFStore.setState({ historyPast: [], historyFuture: [] })
+    useUIStore.getState().setRestoreViewport(initial.flow.viewport)
+    baseline.current = JSON.stringify(currentFlow(null, initial.flow))
+    let timer: number | undefined
+    const changed = () => baseline.current !== JSON.stringify(currentFlow(editor.current, initial.flow))
+    const schedule = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => setDirty(changed()), 250)
+    }
+    const stopGraph = useRFStore.subscribe((state, previous) => {
+      if (state.nodes !== previous.nodes || state.edges !== previous.edges) schedule()
+    })
+    const stopViewport = useUIStore.subscribe((state, previous) => {
+      if (state.canvasViewport !== previous.canvasViewport) schedule()
+    })
+    const guard = (event: BeforeUnloadEvent) => {
+      if (!busy.current && !changed()) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', guard)
+    return () => {
+      window.clearTimeout(timer)
+      stopGraph()
+      stopViewport()
+      window.removeEventListener('beforeunload', guard)
+    }
+  }, [initial, editor])
+
+  const save = async () => {
+    if (busy.current) return
+    busy.current = true
+    setSaving(true)
+    setError('')
+    try {
+      const flow = currentFlow(editor.current, initial.flow)
+      const submitted = JSON.stringify(flow)
+      const result = await saveCanvas({ ...initial, version: version.current }, flow)
+      version.current = result.version
+      baseline.current = submitted
+      setDirty(JSON.stringify(currentFlow(editor.current, initial.flow)) !== submitted)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : $('保存失败'))
+    } finally {
+      busy.current = false
+      setSaving(false)
+    }
+  }
+  return <Group className="freeform-cloud-save" gap="xs" wrap="nowrap">
+    <Text className="freeform-cloud-status" role="status" size="xs" c={error ? 'red' : 'dimmed'}>
+      {error || (dirty ? $('未保存') : $('已同步'))}
+    </Text>
+    <Button className="freeform-save-button" size="xs" loading={saving} onClick={save}>{$('保存到云端')}</Button>
+    <Button className="freeform-local-link" size="xs" variant="light" component="a" href={canvasHref()}>{$('本地草稿')}</Button>
+  </Group>
+}
+
+/** 只在本地入口打开云端列表。新建使用空画布，避免隐式上传用户草稿。 */
+export function CloudLibrary(): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [items, setItems] = useState<CanvasSummary[]>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    setError('')
+    setItems(undefined)
+    listCanvases(controller.signal).then(list => {
+      if (!controller.signal.aborted) setItems(list)
+    }).catch((reason: unknown) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : $('无法读取画布列表'))
+    })
+    return () => controller.abort()
+  }, [open])
+
+  const update = async (item?: CanvasSummary) => {
+    if (busy || (item && !window.confirm($('确认删除画布？') + ' ' + item.name))) return
+    setBusy(true)
+    setError('')
+    try {
+      if (item) {
+        await deleteCanvas(item)
+        setItems(list => list?.filter(row => row.canvasId !== item.canvasId))
+      } else {
+        const created = await createCanvas(name.trim(), { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })
+        window.location.assign(canvasHref(created.canvasId))
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : $('画布请求失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <>
+    <Button className="freeform-library-open" size="xs" onClick={() => setOpen(true)}>{$('云端画布')}</Button>
+    <Modal className="freeform-library" title={$('云端画布')} opened={open} onClose={() => !busy && setOpen(false)}>
+      <Stack className="freeform-library-list" gap="sm">
+        <Group className="freeform-library-create" wrap="nowrap">
+          <TextInput className="freeform-library-name" flex={1} value={name} placeholder={$('画布名称')}
+            onChange={event => setName(event.currentTarget.value)} />
+          <Button className="freeform-library-new" disabled={busy || !name.trim()} onClick={() => update()}>{$('新建空白画布')}</Button>
+        </Group>
+        {error && <Alert className="freeform-library-error" color="red">{error}</Alert>}
+        {!items && !error && <Loader className="freeform-library-loading" size="sm" />}
+        {items?.length === 0 && <Text className="freeform-library-empty" size="sm">{$('暂无云端画布')}</Text>}
+        {items?.map(item => <Group className="freeform-library-row" key={item.canvasId} wrap="nowrap" justify="space-between">
+          <Text className="freeform-library-link" component="a" c="blue" truncate href={canvasHref(item.canvasId)}>{item.name}</Text>
+          <Button className="freeform-library-delete" size="xs" color="red" variant="subtle" disabled={busy} onClick={() => update(item)}>{$('删除')}</Button>
+        </Group>)}
+      </Stack>
+    </Modal>
+  </>
+}
