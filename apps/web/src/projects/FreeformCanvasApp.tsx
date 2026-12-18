@@ -1,12 +1,13 @@
 /**
  * 自由节点画布入口（不绑定 Lens 剧项目）。
  *
- * <p>从 Lens 左侧导航「画布」打开：/canvas/?free=1。画布只渲染自由节点编排，
- * 不加载剧/集/分镜等 Lens 项目数据；转剧本、拆分镜走 Lens 免剧接口
- * （/api/canvas/novelToScript、/api/canvas/splitShot），鉴权沿用同源 Admin-Token cookie。</p>
+ * <p>入口：Lens 画布首页以 /canvas/?free=1（本地草稿）或 /canvas/?free=1&canvasId=...（云端画布）打开，
+ * 也支持嵌入在 Lens 画布页 iframe 中。画布只渲染自由节点编排，不加载剧/集/分镜等 Lens 项目数据；
+ * 转剧本、拆分镜走 Lens 免剧接口（/api/canvas/novelToScript、/api/canvas/splitShot），
+ * 鉴权沿用同源 Admin-Token cookie。</p>
  *
- * <p>草稿仅保存在本机浏览器（localStorage，按 Lens userId 隔离），刷新/重开可恢复；
- * 本地草稿不写 lens 业务表。</p>
+ * <p>本地模式草稿保存在本机浏览器（localStorage，按 Lens userId 隔离），刷新/重开可恢复；
+ * 云端模式读写 /api/canvas/freeform/canvases。嵌入态左上角显示「返回列表」回 Lens 画布首页，不显示画布内「返回短剧」。</p>
  */
 import { useEffect, useRef, useState } from 'react'
 import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/react'
@@ -27,6 +28,8 @@ import ParamModal from '../ui/ParamModal'
 import PreviewModal from '../ui/PreviewModal'
 import { ToastHost } from '../ui/toast'
 import { useFreeformSplit } from './useFreeformSplit'
+import { isInHostIframe } from '../utils/iframeHost'
+import CanvasReturnListButton from './CanvasReturnListButton'
 import { getLensCurrentUserId } from '../api/lens'
 import { persistToLocalStorage, restoreFromLocalStorage, useRFStore } from '../canvas/store'
 import { useUIStore } from '../ui/uiStore'
@@ -91,6 +94,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   const [canvas, setCanvas] = useState<CloudCanvas>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const embeddedInHost = isInHostIframe()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -120,7 +124,10 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   return (
     <div className="freeform-canvas-app">
       <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
-        <Text className="freeform-preview-title" fw={600}>{canvas?.name} {flow && $('只读 · 自动刷新')}</Text>
+        <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
+          {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
+          <Text className="freeform-preview-title" fw={600}>{canvas?.name} {flow && $('只读 · 自动刷新')}</Text>
+        </Group>
         <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
       </Group>
       <div className="freeform-canvas-body" style={{ height: 'calc(100vh - 56px)' }}>
@@ -147,6 +154,8 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
   const addNode = useRFStore((state) => state.addNode)
   const load = useRFStore((state) => state.load)
   const clearSelection = useRFStore((state) => state.clearSelection)
+  // 嵌入 Lens 画布页时由宿主侧栏导航，隐藏画布内部的「返回短剧」入口
+  const embeddedInHost = isInHostIframe()
   const canvasApiRef = useRef<CanvasHandle | null>(null)
   const [viewerId, setViewerId] = useState<string | null>(null)
   const [authError, setAuthError] = useState('')
@@ -222,8 +231,9 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
     }
   }, [cloud, viewerId, load, clearSelection])
 
-  /** 返回短剧：从 Lens 新开的标签页优先关闭；直接访问时回项目列表 */
+  /** 返回短剧：嵌入态由宿主侧栏返回（按钮不显示）；从 Lens 新开的标签页优先关闭；直接访问时回项目列表 */
   const handleBack = (): void => {
+    if (embeddedInHost) return
     if (window.opener) {
       window.close()
       return
@@ -261,14 +271,16 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
               >
                 {$('重试')}
               </Button>
-              <Button
-                className="freeform-canvas-back-button"
-                size="xs"
-                variant="subtle"
-                onClick={handleBack}
-              >
-                {$('返回短剧')}
-              </Button>
+              {!embeddedInHost && (
+                <Button
+                  className="freeform-canvas-back-button"
+                  size="xs"
+                  variant="subtle"
+                  onClick={handleBack}
+                >
+                  {$('返回短剧')}
+                </Button>
+              )}
             </Group>
           </Stack>
         </Center>
@@ -291,6 +303,7 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
         style={{ height: 56 }}
       >
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
+          {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
           <Text className="freeform-canvas-title" size="sm" fw={600}>{$('自由画布')}</Text>
           {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} /> : <>
           <CloudLibrary />
@@ -327,17 +340,19 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
             </Menu.Dropdown>
           </Menu>
         </Group>
-        <Group className="freeform-canvas-topbar-right" gap="xs" wrap="nowrap">
-          <Button
-            className="freeform-canvas-back-button"
-            size="xs"
-            variant="light"
-            leftSection={<IconArrowLeft size={14} />}
-            onClick={handleBack}
-          >
-            {$('返回短剧')}
-          </Button>
-        </Group>
+        {!embeddedInHost && (
+          <Group className="freeform-canvas-topbar-right" gap="xs" wrap="nowrap">
+            <Button
+              className="freeform-canvas-back-button"
+              size="xs"
+              variant="light"
+              leftSection={<IconArrowLeft size={14} />}
+              onClick={handleBack}
+            >
+              {$('返回短剧')}
+            </Button>
+          </Group>
+        )}
       </Group>
       <div className="freeform-canvas-body" style={{ position: 'relative', height: 'calc(100vh - 56px)' }}>
         <Canvas className="app-canvas" ref={canvasApiRef} freeformSplit={freeformSplit} />

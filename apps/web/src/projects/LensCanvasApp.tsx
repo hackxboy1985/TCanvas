@@ -6,6 +6,7 @@
  * - 数据加载：listStoryboards + getEpisodeAssets + getScriptContent → 投影节点（引用模式）
  * - 编排持久化：getFlow 恢复 / saveFlow 保存（debounce 3s + 切集自动保存）
  * - 复用画布核心 Canvas + store（拖拽/连线/子图/节点编辑框都是 tapCanvas 原生）
+ * - 嵌入 Lens 画布页 iframe 时左上角显示「返回列表」回 Lens 画布首页，不显示画布内「返回分镜板」
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Edge, Node } from '@xyflow/react'
@@ -59,6 +60,8 @@ import { runNodeRemote } from '../runner/remoteRunner'
 import { LENS_ASSET_MEDIA_HEIGHT, LENS_ASSET_NODE_WIDTH } from './lensCanvasNodeLayout'
 import { IMAGE_NODE_DEFAULT_HEIGHT, IMAGE_NODE_DEFAULT_WIDTH } from '../canvas/utils/constants'
 import { LensEpisodeSelect } from './LensEpisodeSelect'
+import { isInHostIframe } from '../utils/iframeHost'
+import CanvasReturnListButton from './CanvasReturnListButton'
 
 import { $, $t, getCurrentLanguage, setLanguage } from '../canvas/i18n'
 /** 读取 URL query 参数 */
@@ -818,6 +821,8 @@ function buildCanvasNodes(input: {
 
 /** 画布入口组件 */
 export default function LensCanvasApp(): JSX.Element {
+  // 嵌入 Lens 画布页时由宿主侧栏导航，隐藏画布内部的「返回分镜板」入口
+  const embeddedInHost = isInHostIframe()
   const setLensProjectConfig = useUIStore((state) => state.setLensProjectConfig)
   const { dramaId, episode: initialEpisode } = useMemo(() => readQueryParams(), [])
   const [episodeNum, setEpisodeNum] = useState<number>(initialEpisode)
@@ -2578,6 +2583,7 @@ export default function LensCanvasApp(): JSX.Element {
     <div className="lens-canvas-app">
       <Group className="lens-canvas-topbar" p={8} gap="xs" justify="space-between">
         <Group gap="xs">
+          {embeddedInHost && <CanvasReturnListButton className="lens-canvas-return-list" />}
           <Text size="sm" fw={600}>{ $('画布') }</Text>
           <LensEpisodeSelect
             episodeNum={episodeNum}
@@ -2636,15 +2642,17 @@ export default function LensCanvasApp(): JSX.Element {
             onClick={() => setConfigModalOpened(true)}
           >
             { $('配置') }</Button>
-          <Button
-            size="xs"
-            variant="light"
-            onClick={() => {
-              const target = window.location.pathname.includes('/project/detail/') ? '/project/detail' : '/'
-              window.location.href = '/'
-            }}
-          >
-            { $('返回分镜板') }</Button>
+          {!embeddedInHost && (
+            <Button
+              size="xs"
+              variant="light"
+              onClick={() => {
+                const target = window.location.pathname.includes('/project/detail/') ? '/project/detail' : '/'
+                window.location.href = '/'
+              }}
+            >
+              { $('返回分镜板') }</Button>
+          )}
           <ActionIcon
             className="lens-canvas-lang-toggle"
             size="md"
