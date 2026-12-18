@@ -1261,6 +1261,10 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   // lens 画布 Agent 工具（2026-11-02 起前缀统一为 gycanvas_）
   gycanvas_flow_get: $('读取画布'),
   gycanvas_flow_patch: $('修改画布'),
+  gycanvas_free_flow_get: $('读取自由画布'),
+  gycanvas_free_flow_patch: $('修改自由画布'),
+  gycanvas_free_node_submit: $('提交自由画布节点生成'),
+  gycanvas_free_task_get: $('查询自由画布节点任务'),
   gycanvas_project_context_get: $('查看项目资料'),
   gycanvas_executions_list: $('查询任务进度'),
   gycanvas_split_storyboard: $('拆分镜'),
