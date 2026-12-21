@@ -235,25 +235,18 @@ async function verify(directory, redisUrl, db) {
     assert.equal(second.res.writableEnded, false);
     await kill(owner.child);
     assert.equal(owner.child.signalCode, "SIGKILL");
-    // 不轮询、不重新提交，等待存活实例在租约到期后的扫描中自行恢复。
-    const resumed = await Promise.race([
-      nextModel(),
-      delay(leaseMs + scanMs + timeout, undefined, { ref: false }).then(() => assert.fail("自动接管超时")),
-    ]);
-    assert.deepEqual(resumed.body, secondTurn);
-    const envelope = completion({ content: JSON.stringify({ result }) }, "stop");
-    reply(resumed.res, envelope);
-    const until = Date.now() + timeout;
+    // 在途请求失联，租约过期后只能确认未知结果，不允许重发。
+    const until = Date.now() + leaseMs + scanMs + timeout;
     let receipt;
     do {
       ({ receipt } = await survivor.request(recovery));
       if (receipt.status !== "RUNNING") break;
       await delay(25);
     } while (Date.now() < until);
-    assert.equal(receipt.status, "SUCCESS");
-    assert.deepEqual(receipt.envelope, envelope);
+    assert.equal(receipt.status, "UNKNOWN");
+    assert.equal(receipt.errorCode, "MODEL_OUTCOME_UNKNOWN");
     await expires(db, prefix, [survivor], recovery);
-    assert.deepEqual(paths, ["/model", "/model", "/tool", "/model", "/model"]);
+    assert.deepEqual(paths, ["/model", "/model", "/tool", "/model"]);
   } finally {
     await Promise.all([...children].map(kill));
     await requests.return();
@@ -275,5 +268,5 @@ if (process.argv[2] === "--worker") {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-  console.log("Redis 多进程验收通过：并发去重、跨实例查询与取消、作用域隔离、终态过期、强杀后自动续推且工具仅执行一次。");
+  console.log("Redis 多进程验收通过：并发去重、跨实例查询与取消、作用域隔离、终态过期、强杀后不重发在途模型和工具。");
 }

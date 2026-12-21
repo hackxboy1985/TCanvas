@@ -79,7 +79,7 @@ async function modelEndpoint(req, res) {
   assert.equal(req.headers["x-run-scope"], undefined);
   // 全量比对出口，而不是只在结果或单个消息内搜索私有标记。
   assert.deepEqual(body, run.chat ? run.body : {
-    model, max_tokens: run.maxTokens, stream: false, store: false,
+    model, max_tokens: run.maxTokens, stream: true, stream_options: { include_usage: true }, store: false,
     response_format: { type: "json_object" },
     messages: [{ role: "system", content: run.rules }, { role: "user", content: JSON.stringify(run.input) }],
   });

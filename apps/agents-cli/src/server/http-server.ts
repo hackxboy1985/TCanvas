@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { createBackgroundHandler } from "./background-runs.js";
+import { longFetch } from "./background-fetch.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
@@ -1889,7 +1890,8 @@ export function startAgentsHttpServer(
 
   const privateData = (!!redisUrl && !!process.env.AGENTS_BACKGROUND_TOKEN) || process.env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined
     || process.env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined;
-  const handleBackground = createBackgroundHandler(process.env, fetch, token);
+  // 后台拆镜等远程工具可能同步执行数分钟，不能受内置 fetch 的 300 秒响应头超时限制。
+  const handleBackground = createBackgroundHandler(process.env, longFetch, token);
   const server = createServer(async (req, res) => {
     let requestClosedEarly = false;
     try {

@@ -800,10 +800,14 @@ function isRetryableHttpStatus(status: number): boolean {
   return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
-function createEventStreamParser(
+export function createEventStreamParser(
   onTextDelta?: (delta: string) => void,
   onReasoningDelta?: (delta: string) => void,
+  // 后台只接收单选 Chat Completions，禁止容错补造可执行的调用。
+  strictChat?: { onArguments: () => void },
 ) {
+  let done = false;
+  let usage: unknown;
   let lastJson: EventStreamState = {};
   let outputText = "";
   const outputItems: Array<ResponsesOutputItem | undefined> = [];
@@ -823,7 +827,7 @@ function createEventStreamParser(
       onTextDelta?.(text);
     },
     (text) => {
-      chatReasoning += text;
+      if (!strictChat) chatReasoning += text;
       onReasoningDelta?.(text);
     },
   );
@@ -884,13 +888,21 @@ function createEventStreamParser(
   const handleChatCompletionChunk = (choices: unknown[]) => {
     chatChunkSeen = true;
     const first = asObject(choices[0]);
+    if (strictChat && choices.length && (!first || choices.length !== 1 || chatFinishReason
+        || (first.index != null && first.index !== 0) || (first.finish_reason != null && !asString(first.finish_reason)))) {
+      throw new Error("INVALID_CHOICE");
+    }
     if (!first) return;
     const delta = asObject(first.delta);
+    if (strictChat && ((!delta && (first.delta != null || !first.finish_reason)) || first.message != null
+        || delta?.refusal != null || delta?.function_call != null
+        || (delta?.content != null && typeof delta.content !== "string")
+        || (delta?.tool_calls != null && !Array.isArray(delta.tool_calls)))) throw new Error("INVALID_COMPLETION");
     if (delta) {
       // 优先读取独立的 reasoning 字段（MiniMax reasoning_split / DeepSeek reasoner 等）
       const reasoningDelta = asString(delta.reasoning_content) || asString(delta.reasoning);
       if (reasoningDelta) {
-        chatReasoning += reasoningDelta;
+        if (!strictChat) chatReasoning += reasoningDelta;
         onReasoningDelta?.(reasoningDelta);
       }
       const content = asString(delta.content);
@@ -900,6 +912,10 @@ function createEventStreamParser(
       const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
       for (let i = 0; i < toolCalls.length; i += 1) {
         const raw = asObject(toolCalls[i]);
+        if (strictChat && (!raw || (raw.type != null && raw.type !== "function")
+            || (raw.index != null && !Number.isSafeInteger(raw.index)) || (raw.id != null && typeof raw.id !== "string"))) {
+          throw new Error("INVALID_TOOL_CALL");
+        }
         if (!raw) continue;
         const indexRaw = raw.index;
         const index = typeof indexRaw === "number" ? indexRaw : i;
@@ -908,6 +924,12 @@ function createEventStreamParser(
         const name = asString(fn?.name);
         const argsDelta = asString(fn?.arguments);
         const existing = chatToolCalls.get(index) ?? { id: "", name: "", arguments: "" };
+        if (strictChat) {
+          if (index < 0 || (id && existing.id && id !== existing.id) || (name && existing.name && name !== existing.name)
+              || (raw.function != null && !fn) || (fn?.name != null && typeof fn.name !== "string")
+              || (fn?.arguments != null && typeof fn.arguments !== "string")) throw new Error("INVALID_TOOL_CALL");
+          if (argsDelta) strictChat.onArguments();
+        }
         if (id) existing.id = id;
         if (name) existing.name = name;
         existing.arguments += argsDelta;
@@ -921,6 +943,11 @@ function createEventStreamParser(
   const handleEvent = (parsed: JsonObject) => {
     // chat.completions 流：{choices:[{delta,finish_reason}]}（OpenAI 兼容端点常见格式）
     const choices = Array.isArray(parsed.choices) ? (parsed.choices as unknown[]) : null;
+    if (strictChat && (parsed.error != null || (!choices && (parsed.choices != null || parsed.usage == null)))) {
+      throw new Error("INVALID_ENVELOPE");
+    }
+    if (parsed.usage != null) usage = parsed.usage;
+    if (strictChat && !choices) return;
     if (choices) {
       handleChatCompletionChunk(choices);
       return;
@@ -1033,6 +1060,7 @@ function createEventStreamParser(
       return;
     }
     if (rawWithNewlines === "[DONE]" || rawNoNewlines === "[DONE]") {
+      done = true;
       buffer = [];
       return;
     }
@@ -1040,6 +1068,7 @@ function createEventStreamParser(
     try {
       parsed = JSON.parse(rawWithNewlines);
     } catch {
+      if (strictChat) throw new Error("INVALID_ENVELOPE");
       try {
         parsed = JSON.parse(rawNoNewlines);
       } catch {
@@ -1049,6 +1078,7 @@ function createEventStreamParser(
     }
     buffer = [];
     const record = asObject(parsed);
+    if (!record && strictChat) throw new Error("INVALID_ENVELOPE");
     if (!record) return;
     handleEvent(record);
   };
@@ -1057,18 +1087,24 @@ function createEventStreamParser(
     tryParseBuffer(true);
     // 收口未闭合的 <think> 缓冲，保证不丢字也不把思考混进正文
     chatContentFilter.finish();
+    if (strictChat && !chatFinishReason) throw new Error("MODEL_TRANSPORT");
     if (chatChunkSeen) {
       // chat.completions 流：还原成 callChat 期望的 {choices:[{message:{content,tool_calls}}]} 结构
       const message: JsonObject = {
         role: "assistant",
         content: chatText,
       };
-      if (chatReasoning) {
+      if (chatReasoning && !strictChat) {
         message.reasoning_content = chatReasoning;
       }
       const toolCalls = Array.from(chatToolCalls.entries())
         .sort((left, right) => left[0] - right[0])
-        .filter(([, call]) => Boolean(call.name))
+        .filter(([index, call], position) => {
+          if (strictChat && chatFinishReason !== "length" && (index !== position || !call.id || !call.name || !call.arguments)) {
+            throw new Error("INVALID_TOOL_CALL");
+          }
+          return Boolean(call.name);
+        })
         .map(([index, call]) => ({
           index,
           id: call.id || "call_" + index,
@@ -1079,6 +1115,7 @@ function createEventStreamParser(
         message.tool_calls = toolCalls;
       }
       return {
+        ...(usage != null ? { usage } : {}),
         choices: [{ index: 0, message, finish_reason: chatFinishReason }],
       } as EventStreamState;
     }
@@ -1110,7 +1147,9 @@ function createEventStreamParser(
   };
 
   return {
+    get done() { return done; },
     pushLine(line: string) {
+      if (strictChat && /^event:\s*error\s*$/u.test(line)) throw new Error("INVALID_ENVELOPE");
       const trimmed = line.trimEnd();
       if (!trimmed) {
         tryParseBuffer(true);
@@ -1118,7 +1157,7 @@ function createEventStreamParser(
       }
       if (!trimmed.startsWith("data:")) return;
       buffer.push(trimmed.slice(5).trim());
-      tryParseBuffer(false);
+      if (!strictChat || buffer[0] === "[DONE]") tryParseBuffer(false);
     },
     finish() {
       return finalize();

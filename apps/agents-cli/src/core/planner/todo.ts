@@ -39,6 +39,11 @@ export class TodoManager {
     return this.render();
   }
 
+  /** 只保存已校验的清单，供当前尝试的加密检查点恢复。 */
+  snapshot(): TodoItem[] {
+    return this.items.map(item => ({ ...item }));
+  }
+
   render() {
     if (this.items.length === 0) return "No todos.";
     const lines = this.items.map((item) => {

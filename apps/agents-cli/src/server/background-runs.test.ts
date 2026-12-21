@@ -6,6 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { test, type TestContext } from "node:test";
+import { CheckpointCipher } from "./background-checkpoint.js";
+import { longFetch } from "./background-fetch.js";
+import { createTodoTool } from "../core/tools/todo.js";
+import { TodoManager } from "../core/planner/todo.js";
+import { backgroundTools, parseCalls, resolveTools } from "./background-tools.js";
 import { createBackgroundHandler } from "./background-runs.js";
 
 const config = {
@@ -91,7 +96,7 @@ test("拒绝无授权、错误摘要、任意模型和额外上下文", async (t
   const api = await start(t, async () => { calls++; return Response.json(envelope); });
   assert.equal((await fetch(api.base)).status, 401);
   for (const change of [{ model: "other" }, { packageDigest: "bad" }, { tools: [] }, { claimVersion: 0 },
-    { input: [] }, { scope: "" }, { deadlineAt: new Date(0).toISOString() }, { maxTokens: 32769 }]) {
+    { input: [] }, { scope: "" }, { deadlineAt: new Date(0).toISOString() }, { maxTokens: -1 }]) {
     assert.equal((await api.submit({ ...task(), ...change })).status, 400);
   }
   assert.equal(calls, 0);
@@ -114,7 +119,7 @@ test("仅传规则和数据；同请求返回原回执，不同请求冲突", as
   assert.deepEqual(await (await api.read()).json(), expected);
   assert.deepEqual(await (await api.read("/one/cancel")).json(), expected);
   assert.equal(requests.length, 1);
-  assert.deepEqual(JSON.parse(String(requests[0].body)), { model: "demo", max_tokens: 50, stream: false, store: false,
+  assert.deepEqual(JSON.parse(String(requests[0].body)), { model: "demo", max_tokens: 50, stream: true, stream_options: { include_usage: true }, store: false,
     response_format: { type: "json_object" }, messages: [{ role: "system", content: rules }, { role: "user", content: JSON.stringify(data.input) }] });
   assert.equal(new Headers(requests[0].headers).get("Authorization"), "Bearer test-model");
   assert.equal(requests[0].redirect, "error");
@@ -164,6 +169,106 @@ const requestTools = (...calls: ReturnType<typeof call>[]) => Response.json({
   choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: calls } }], usage,
 });
 
+const sessionId = "c9e44418-8948-494c-ab4e-6dd3a91c7578";
+const sessionConfig = { ...authorized, AGENTS_BACKGROUND_TOOL_URL: "https://tools.invalid/internal/tools/execute" };
+const eventUrl = "https://tools.invalid/internal/session/events";
+
+test("会话仅接受 UUID、已授权策略及固定工具路径，未传不回调", async t => {
+  for (const env of [config, authorized, sessionConfig]) {
+    const calls: string[] = [];
+    const api = await start(t, async url => { calls.push(String(url)); return Response.json(envelope); }, env);
+    const data = task();
+    for (const id of [null, "", "one", 3, ...(env === sessionConfig ? [] : [sessionId])]) {
+      assert.equal((await api.submit({ ...data, sessionId: id })).status, 400);
+    }
+    assert.equal((await api.submit(data)).status, 202);
+    assert.deepEqual(calls, [config.AGENTS_BACKGROUND_MODEL_URL]);
+  }
+});
+
+test("会话按序记录公开正文和工具历史，模型仍读取原文并支持 32768", async t => {
+  const data = { ...withTools(), sessionId, maxTokens: 32768 };
+  const requests: { url: string; body: string; auth: string | null; method?: string }[] = [];
+  let turns = 0;
+  const api = await start(t, async (url, init) => {
+    requests.push({ url: String(url), body: String(init?.body), auth: new Headers(init?.headers).get("authorization"), method: init?.method });
+    if (url === eventUrl) return new Response(null, { status: 204 });
+    if (url === sessionConfig.AGENTS_BACKGROUND_TOOL_URL) return Response.json({ content: "工具原文" });
+    if (turns++) return Response.json({ choices: [{ finish_reason: "stop", message: {
+      content: '<think>隐私</think>{"ok":true}', reasoning_content: "私有" } }] });
+    const invocation = call();
+    invocation.function.arguments = '{"q":1,"apiKey":"秘密"}';
+    return Response.json({ choices: [{ finish_reason: "tool_calls", message: { tool_calls: [invocation],
+      content: "<THINK>隐私</THINK>公开 test-model<THINK>未闭合", reasoning_content: "私有" } }] });
+  }, { ...sessionConfig, AGENTS_BACKGROUND_TOOLS: JSON.stringify([{ ...lookup, skills: [skill],
+    historyPolicy: "placeholder", historyPlaceholder: "已省略" }]) });
+  assert.equal((await api.submit(data)).status, 202);
+  const receipt = await (await api.read()).json();
+  assert.equal(receipt.status, "SUCCESS");
+  assert.doesNotMatch(JSON.stringify(receipt), /私有|隐私|reasoning_content/u);
+  const callbacks = requests.filter(req => req.url === eventUrl);
+  const events = callbacks.map(req => {
+    assert.equal(req.auth, "Bearer test-callback");
+    assert.equal(req.method, "POST");
+    assert.doesNotMatch(req.body, /隐私|未闭合|私有|工具原文|秘密|test-model|test-service|test-callback|示例|仅返回 JSON/u);
+    const { events, ...identity } = JSON.parse(req.body);
+    assert.deepEqual(identity, { attemptId: data.attemptId, scope: data.scope, skill, packageDigest: data.packageDigest,
+      claimVersion: 1, sessionId });
+    assert.equal(events.length, 1);
+    assert.ok(Number.isSafeInteger(events[0].at));
+    return events[0];
+  });
+  assert.deepEqual(events.map(e => e.id), ["model:1", "assistant:1", "call:1", "tool:1", "result:1", "model:2", "assistant:2"]);
+  assert.deepEqual(events.map(e => e.role), ["model", "assistant", "call", "tool", "result", "model", "assistant"]);
+  for (const e of events.slice(2, 5)) { assert.equal(e.callId, "call1"); assert.equal(e.tool, lookup.name); }
+  assert.match(events[1].content, /^公开/u);
+  assert.deepEqual(JSON.parse(events[2].content), { q: 1 });
+  assert.equal(events[4].content, "已省略");
+  assert.equal(events[6].content, '{"ok":true}');
+  const models = requests.filter(req => req.url === config.AGENTS_BACKGROUND_MODEL_URL);
+  assert.equal(models.length, 2);
+  for (const req of models) {
+    assert.equal(JSON.parse(req.body).max_tokens, 32768);
+    assert.doesNotMatch(req.body, /historyPolicy|已省略|sessionId/u);
+  }
+  assert.match(models[1].body, /工具原文/u);
+  assert.equal((await api.submit(data)).status, 200);
+  assert.equal(requests.length, 10);
+});
+
+test("会话事件限长，模型失败仅回传错误码，回调故障不继续执行", async t => {
+  for (const mode of ["long", "model", "http", "network"]) {
+    const events: { role: string; content: string }[] = [];
+    let models = 0;
+    const api = await start(t, async (url, init) => {
+      if (url === eventUrl) {
+        events.push(...JSON.parse(String(init?.body)).events);
+        if (mode === "network") throw new Error("私有");
+        return new Response("私有", { status: mode === "http" ? 403 : 200 });
+      }
+      models++;
+      if (mode === "model") return new Response("私有", { status: 400 });
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ text: "长".repeat(20000) }) } }] });
+    }, sessionConfig);
+    assert.equal((await api.submit({ ...task(), sessionId })).status, 202);
+    const receipt = await (await api.read()).json();
+    assert.doesNotMatch(JSON.stringify({ events, receipt }), /私有/u);
+    if (mode === "long") {
+      assert.equal(receipt.status, "SUCCESS");
+      assert.equal(events[1].content.length, 16000);
+    } else if (mode === "model") {
+      assert.equal(receipt.status, "FAILED");
+      assert.equal(events[1].role, "error");
+      assert.equal(events[1].content, "MODEL_HTTP_400");
+    } else {
+      assert.equal(models, 0);
+      assert.equal(events.length, 1);
+      assert.equal(receipt.status, "UNKNOWN");
+      assert.equal(receipt.errorCode, mode === "http" ? "SESSION_HTTP_403" : "SESSION_TRANSPORT");
+    }
+  }
+});
+
 const template = {
   ...config, AGENTS_BACKGROUND_TEMPLATE_GRANTS: "true",
   AGENTS_BACKGROUND_TOOL_URL: authorized.AGENTS_BACKGROUND_TOOL_URL,
@@ -171,7 +276,7 @@ const template = {
 };
 
 /** 按发送方的原始字节构造签名，允许测试传入格式错误但已签名的载荷。 */
-function signed(data: ReturnType<typeof task>, definitions: typeof lookup[],
+function signed(data: ReturnType<typeof task>, definitions: Array<typeof lookup | { name: string; sourceType: string }>,
     toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url")) {
   const { attemptId, claimVersion, scope, skill, packageDigest, deadlineAt } = data;
   const payload = [attemptId, claimVersion, scope, skill, packageDigest, deadlineAt, toolGrant].join("\n");
@@ -212,6 +317,80 @@ test("模板授权绑定尝试、顺序和定义，空列表也必须签名", as
   assert.equal((await api.submit(empty)).status, 202);
   assert.equal(JSON.parse(requests[0]).tools, undefined);
   assert.equal((await api.submit(grant)).status, 409);
+});
+
+const localTodo = { name: "TodoWrite", sourceType: "LOCAL" };
+
+test("待办仅接受签名末项的精确本地标记，远程名额独立限制为 32", async t => {
+  const api = await start(t, async () => Response.json(envelope), template);
+  const data = task();
+  const remote = Array.from({ length: 32 }, (_, i) => ({ ...lookup, name: "lookup" + i }));
+  const valid = signed(data, [...remote, localTodo]);
+  for (const invalid of [signed(data, [localTodo, lookup]), signed(data, [localTodo, localTodo]),
+    signed(data, [{ ...localTodo, name: "bash" }]), signed(data, [{ ...localTodo, sourceType: "REMOTE" }]),
+    signed(data, [{ ...lookup, name: localTodo.name }]), signed(data, [{ ...lookup, ...localTodo }]),
+    signed(data, [...remote, lookup]), signed(data, [...remote, lookup, localTodo]),
+    { ...valid, remoteTools: [...remote.map(tool => tool.name), "other"] }, { ...valid, toolSignature: undefined }]) {
+    assert.equal((await api.submit(invalid)).status, 400);
+  }
+  assert.equal((await api.submit(valid)).status, 202);
+  assert.equal(backgroundTools({ ...authorized, AGENTS_BACKGROUND_TOOLS: JSON.stringify([
+    { ...lookup, name: localTodo.name, skills: [skill] },
+  ]) }), null);
+});
+
+test("待办管理器按尝试隔离，加密检查点中的清单可无调用地恢复", () => {
+  const policy = backgroundTools(template);
+  assert.ok(policy);
+  const grant = signed(task(), [localTodo]);
+  const first = resolveTools(policy, grant);
+  const second = resolveTools(policy, signed(task("two"), [localTodo]));
+  assert.ok(first?.todo && second?.todo);
+  assert.deepEqual(first.remote, []);
+  first.todo.manager.update([{ content: "核对", activeForm: "核对中", status: "in_progress" }]);
+  assert.deepEqual(second.todo.manager.snapshot(), []);
+  const restored = resolveTools(policy, grant);
+  assert.ok(restored?.todo);
+  const cipher = new CheckpointCipher("ab".repeat(32));
+  const sealed = cipher.seal({ todos: first.todo.manager.snapshot() }, grant.attemptId);
+  const progress = cipher.open(sealed, grant.attemptId) as { todos: ReturnType<TodoManager["snapshot"]> };
+  restored.todo.manager.update(progress.todos);
+  assert.equal(restored.todo.manager.render(), first.todo.manager.render());
+});
+
+test("待办使用内置定义、会话事件与结果，混合批次只回调远程工具", async t => {
+  const events: Array<{ role: string; tool: string; callId: string; content: string }> = [];
+  const remotes: string[] = [];
+  const models: string[] = [];
+  const todoCall = call(localTodo.name, "todo1");
+  todoCall.function.arguments = JSON.stringify({ items: [{ content: "核对", activeForm: "核对中", status: "completed" }] });
+  const api = await start(t, async (url, init) => {
+    const raw = String(init?.body);
+    if (url === eventUrl) {
+      events.push(...JSON.parse(raw).events);
+      return new Response(null, { status: 204 });
+    }
+    if (url === sessionConfig.AGENTS_BACKGROUND_TOOL_URL) {
+      remotes.push(JSON.parse(raw).toolName);
+      return Response.json({ content: "远程结果" });
+    }
+    models.push(raw);
+    return models.length === 1 ? requestTools(todoCall, call()) : Response.json(envelope);
+  }, { ...template, AGENTS_BACKGROUND_TOOL_URL: sessionConfig.AGENTS_BACKGROUND_TOOL_URL });
+  assert.equal((await api.submit({ ...signed(task(), [lookup, localTodo]), sessionId })).status, 202);
+  assert.equal((await (await api.read()).json()).status, "SUCCESS");
+  assert.deepEqual(remotes, [lookup.name]);
+  assert.deepEqual(JSON.parse(models[0]).tools.map((tool: { function: unknown }) => tool.function),
+    [lookup, createTodoTool(new TodoManager()).definition]);
+  const todoEvents = events.filter(event => event.tool === localTodo.name);
+  assert.deepEqual(todoEvents.map(event => event.role), ["call", "tool", "result"]);
+  assert.ok(todoEvents.every(event => event.callId === todoCall.id));
+  assert.deepEqual(JSON.parse(todoEvents[0].content), JSON.parse(todoCall.function.arguments));
+  assert.deepEqual(JSON.parse(todoEvents[2].content), JSON.parse(todoCall.function.arguments));
+  assert.ok(JSON.parse(models[1]).messages.at(-2).content.startsWith("[x] 核对"));
+  assert.deepEqual(JSON.parse(models[1]).messages.at(-2), {
+    role: "tool", tool_call_id: todoCall.id, content: JSON.parse(models[1]).messages.at(-2).content,
+  });
 });
 
 test("并发模板同名工具定义逐轮隔离，签名不进入模型和固定回调", async t => {
@@ -294,7 +473,7 @@ test("共用循环只暴露任务工具，携带独立身份回调，结果仅�
 test("拒绝越权配置、跨技能工具及包含非法调用的整个批次", async t => {
   let count = 0;
   const api = await start(t, async () => { count++; return requestTools(call(), call("bash", "bad")); }, authorized);
-  for (const change of [{ remoteToolConfig: {} }, { remoteTools: ["other"] }, { remoteTools: [lookup] }, { maxTurns: 17 }]) {
+  for (const change of [{ remoteToolConfig: {} }, { remoteTools: ["other"] }, { remoteTools: [lookup] }, { maxTurns: 65 }]) {
     assert.equal((await api.submit({ ...withTools(), ...change })).status, 400);
   }
   await api.submit(withTools());
@@ -426,4 +605,106 @@ test("最终回执按 UTF-8 编码计算身份和信封的总长度", async t =>
   assert.equal(receipt.errorCode, "RESPONSE_LIMIT");
   assert.equal(receipt.status, "UNKNOWN");
   assert.equal(receipt.envelope, undefined);
+});
+
+const frame = (delta: object, finish_reason: string | null = null) =>
+  "data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\r\n\r\n";
+const trailer = "data: " + JSON.stringify({ choices: [], usage }) + "\n\ndata: [DONE]\n\n";
+const sse = (body: BodyInit) => new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+
+test("回环 HTTP 在模型结束前收到进度，分帧工具整批校验后才执行并保留尾帧用量", { timeout: 5000 }, async t => {
+  const events: { role: string; content: string; id: string }[] = [];
+  let models = 0;
+  let executions = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (++models === 1) {
+      res.write(frame({ reasoning_content: "私有" }) + frame({ tool_calls: [{ ...call(), index: 0,
+        function: { name: lookup.name, arguments: '{"q":' } }] }));
+      // 首次回调后再放行剩余帧，整包缓冲会导致超时。
+      release = () => res.end(frame({ tool_calls: [{ index: 0, function: { arguments: "1}" } }] }, "tool_calls") + trailer);
+    } else {
+      res.write(frame({ content: "<thi" }) + frame({ content: "nk>秘密</think>{" }));
+      release = () => res.end(frame({ content: '"ok":true}' }, "stop") + trailer);
+    }
+  });
+  let release: () => void;
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const api = await start(t, async (url, init) => {
+    if (url === eventUrl) {
+      const [event] = JSON.parse(String(init?.body)).events;
+      events.push(event);
+      if (event.role === "progress") {
+        assert.equal(executions, models - 1);
+        release();
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (url === sessionConfig.AGENTS_BACKGROUND_TOOL_URL) {
+      executions++;
+      assert.deepEqual(JSON.parse(String(init?.body)).args, { q: 1 });
+      return Response.json({ content: "结果" });
+    }
+    return longFetch(url, init);
+  }, { ...sessionConfig, AGENTS_BACKGROUND_MODEL_URL: "http://127.0.0.1:" + address.port + "/model" });
+  const data = { ...withTools(), sessionId, maxTurns: 64, deadlineAt: new Date(Date.now() + 1800000).toISOString() };
+  assert.equal((await api.submit({ ...data, deadlineAt: new Date(Date.now() + 2410000).toISOString() })).status, 400);
+  assert.equal((await api.submit(data)).status, 202);
+  let receipt;
+  do { receipt = await (await api.read()).json(); } while (receipt.status === "RUNNING");
+  assert.equal(receipt.status, "SUCCESS");
+  assert.deepEqual(receipt.turnUsage, [usage, usage]);
+  assert.deepEqual(receipt.envelope.usage, usage);
+  assert.equal(executions, 1);
+  assert.equal(models, 2);
+  assert.doesNotMatch(JSON.stringify([receipt, events]), /秘密|私有|reasoning/u);
+  assert.deepEqual(events.filter(e => e.role === "progress").map(e => [e.id, e.content]),
+    [["progress:1:1", "正在接收工具参数"], ["progress:2:1", "已接收 1 个字符"]]);
+});
+
+test("不完整、截断、错误、超限和断流不执行工具也不重发", async t => {
+  const content = frame({ tool_calls: [{ ...call(), index: 0 }] });
+  const cases = [
+    [content, "MODEL_TRANSPORT"],
+    [content + frame({}, "length") + trailer, "TRUNCATED"],
+    [content + 'data: {"error":"敏感"}\n\n' + frame({}, "tool_calls"), "INVALID_ENVELOPE"],
+    [content + "data: {\n\n" + frame({}, "tool_calls"), "INVALID_ENVELOPE"],
+    [content + frame({ tool_calls: [{ index: 0, function: { arguments: "{" } }] }, "tool_calls") + trailer, "INVALID_TOOL_ARGS"],
+    [content + ":".repeat(1024 * 1024 + 1), "RESPONSE_LIMIT"],
+  ];
+  let count = 0;
+  const api = await start(t, async () => sse(cases[count++][0]), authorized);
+  for (const [i, [, code]] of cases.entries()) {
+    const data = { ...withTools(), attemptId: "stream" + i };
+    await api.submit(data);
+    const receipt = await (await api.submit(data)).json();
+    assert.equal(receipt.errorCode, code);
+    if (code === "TRUNCATED") assert.deepEqual(receipt.turnUsage, [usage]);
+    assert.doesNotMatch(JSON.stringify(receipt), /敏感|lookup/u);
+    assert.equal(count, i + 1);
+  }
+});
+
+test("取消挂起的 SSE 即释放 reader，不等待网关收尾", { timeout: 3000 }, async t => {
+  let cancelled = false;
+  const api = await start(t, async () => sse(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(frame({ content: "{" }))); },
+    cancel() { cancelled = true; },
+  })));
+  await api.submit(task());
+  await api.read("/one/cancel");
+  await api.shutdown();
+  assert.equal(cancelled, true);
+});
+
+test("128 次工具预算跨轮累计，超限整批拒绝", () => {
+  const raw = { choices: [{ finish_reason: "tool_calls", message: { tool_calls: [call()] } }] };
+  const ids = new Set(Array.from({ length: 127 }, (_, i) => String(i)));
+  assert.equal(parseCalls(raw, [lookup], ids)?.toolCalls.length, 1);
+  assert.throws(() => parseCalls(raw, [lookup], ids), /TOOL_LIMIT/u);
 });

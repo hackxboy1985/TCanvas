@@ -29,10 +29,10 @@ vi.mock('../ui/PreviewModal', () => ({ default: () => null }))
 vi.mock('../ui/toast', () => ({ ToastHost: () => null }))
 vi.mock('../ui/uiStore', () => ({ useUIStore: { getState: () => ({ setRestoreViewport: vi.fn() }), subscribe: () => () => undefined } }))
 vi.mock('@xyflow/react', () => ({
-  ReactFlow: ({ nodes, nodesDraggable, nodesConnectable, elementsSelectable, deleteKeyCode, defaultViewport, children }: {
+  ReactFlow: ({ nodes, nodesDraggable, nodesConnectable, elementsSelectable, deleteKeyCode, fitView, fitViewOptions, children }: {
     nodes: { id: string }[]; nodesDraggable: boolean; nodesConnectable: boolean; elementsSelectable: boolean
-    deleteKeyCode: null; defaultViewport: { zoom: number }; children: ReactNode
-  }) => <div data-testid="snapshot" data-preview={JSON.stringify({ nodesDraggable, nodesConnectable, elementsSelectable, deleteKeyCode, defaultViewport })}>{nodes.map(node => node.id)}{children}</div>,
+    deleteKeyCode: null; fitView: boolean; fitViewOptions: { padding: number; maxZoom: number }; children: ReactNode
+  }) => <div data-testid="snapshot" data-preview={JSON.stringify({ nodesDraggable, nodesConnectable, elementsSelectable, deleteKeyCode, fitView, fitViewOptions })}>{nodes.map(node => node.id)}{children}</div>,
   Controls: () => null,
   Handle: () => null,
   Position: { Left: 'left', Right: 'right' },
@@ -99,7 +99,7 @@ describe('同一云端画布', () => {
     expect(preview.textContent).toBe('shot')
     expect(JSON.parse(preview.dataset.preview || '')).toEqual({
       nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, deleteKeyCode: null,
-      defaultViewport: flow.viewport,
+      fitView: true, fitViewOptions: { padding: 0.16, maxZoom: 1.25 },
     })
     expect(draft.load).not.toHaveBeenCalled()
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
@@ -179,5 +179,266 @@ describe('同一云端画布', () => {
     unmount()
     expect(draft.restore).toHaveBeenCalledWith('lens_freeform_canvas_v1:42')
     expect(draft.save).toHaveBeenCalledWith('lens_freeform_canvas_v1:42')
+  })
+
+  const task = { runId, status: 'RUNNING', stage: 'DECIDING', entryKey: 'film', skillKey: 'custom' }
+  const sessionPath = '/api/canvas/freeform/runs/' + runId
+  const history = {
+    sessionId: 's', canViewDetails: true, status: 'RUNNING', stage: 'DECIDING', revision: 7, canCancel: true, canRestart: false,
+    events: [
+      { id: '1', attemptId: 'a', at: 1000, role: 'status', content: '上次已停止' },
+      { id: '2', attemptId: 'b', at: 2000, role: 'call', content: '内容'.repeat(300), tool: '读取画布' },
+    ],
+  }
+  const finished = { ...history, status: 'SUCCESS', stage: 'SUCCESS', canCancel: false, canRestart: true }
+  const ok = (data: unknown) => response({ code: 200, data })
+  const taskCanvas = (editable: boolean) => ok({ ...item, editable, flow, task: editable ? { ...task, status: 'SUCCESS', stage: 'SUCCESS' } : task })
+
+  it.each([false, true])('同源只读会话按轮次与调用关联多项任务，详情权限 %s', async canViewDetails => {
+    setupEditor()
+    const call = { attemptId: 'a', callId: 'c', tool: '生成画面', at: 1020 }
+    const events = [
+      { id: 'u', attemptId: 'a', role: 'user', at: 1000, content: canViewDetails ? JSON.stringify({ prompt: '画一幅画', context: '内部上下文' }) : '画一幅画', taskId: null, taskType: null, eventType: null },
+      { id: 's', attemptId: 'a', role: 'system', at: 1001, content: '真实提示' },
+      { id: 'm', attemptId: 'a', role: 'model', at: 1002, content: 'model-X' },
+      { ...call, id: 'c', role: 'call', content: '原始入参' },
+      { ...call, id: 't', role: 'tool', content: '开始调用工具' },
+      { ...call, id: 'sub', role: 'status', taskId: '9123456789012345678', eventType: 'TASK_SUBMITTED', content: '已入队' },
+      { ...call, id: 'r', role: 'result', at: 1120, taskId: '9123456789012345678', taskType: 'image', eventType: 'TASK_COMPLETED',
+        content: JSON.stringify({ status: 'SUCCESS', fileUrl: 'https://example.com/image' }) },
+      { ...call, id: 'v', role: 'result', taskId: '2', taskType: 'video', eventType: 'TASK_FAILED',
+        content: JSON.stringify({ queueId: '2', reason: '生成失败', fileUrl: 'javascript:alert(1)' }) },
+      { id: 'a', role: 'assistant', attemptId: 'a', at: 1200, content: '已返回画面' },
+      { ...call, id: 'c2', attemptId: 'b', role: 'call', content: '第二轮参数' },
+      { ...call, id: 'out', attemptId: 'b', role: 'result', content: '原始出参' },
+      { id: 'e', role: 'error', attemptId: 'b', at: 1300, content: '异常记录' },
+    ]
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({ ...finished, events, canViewDetails, canCancel: true }))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('画一幅画')
+    expect(screen.getByText('已返回画面')).toBeDefined()
+    const cards = screen.getAllByText('工具调用 · 生成画面')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].closest('details')?.open).toBe(false)
+    expect(screen.getByText(/#9123456789012345678/).closest('.freeform-session-operation')).toBe(cards[0].parentElement?.parentElement)
+    expect(screen.getByText('生成失败')).toBeDefined()
+    expect(screen.getAllByText('查看结果').map(el => el.getAttribute('href'))).toEqual(['https://example.com/image'])
+    expect(screen.getByText('异常记录')).toBeDefined()
+    for (const text of ['真实提示', 'model-X', '原始入参']) expect(screen.queryByText(text)).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    if (canViewDetails) {
+      fireEvent.click(screen.getByText('执行详情'))
+      for (const text of ['真实提示', 'model-X', '原始入参', '原始出参', '异常记录']) expect(screen.getByText(text)).toBeDefined()
+      expect(screen.getByText(/耗时 100 ms/)).toBeDefined()
+      fireEvent.click(screen.getByText('会话'))
+      expect(screen.queryByText('真实提示')).toBeNull()
+    } else {
+      for (const text of ['执行详情', '停止任务', '重新发起']) expect(screen.queryByText(text)).toBeNull()
+    }
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('会话按轮显示最新计划，执行详情可折叠查看每次真实结果', async () => {
+    setupEditor()
+    const plan = { attemptId: 'a', role: 'result', eventType: 'PLAN', callId: 'c', at: 1000 }
+    const snapshot = (content: string) => JSON.stringify({ items: [{ content, status: 'pending', activeForm: '' }] })
+    const events = [
+      { ...plan, id: 'call', role: 'call', content: snapshot('计划入参') },
+      { ...plan, id: 'first', content: snapshot('最早快照') },
+      { ...plan, id: 'second', callId: 'd', content: snapshot('首轮计划') },
+      { ...plan, id: 'latest', attemptId: 'b', content: JSON.stringify({ items: [
+        { content: '读取素材', status: 'completed', activeForm: '正在读取' },
+        { content: '生成分镜', status: 'in_progress', activeForm: '正在生成分镜' },
+        { content: '导出', status: 'pending', activeForm: '' },
+      ] }) },
+      { ...plan, id: 'ordinary', attemptId: 'b', eventType: null, callId: 'other', tool: '其他操作', content: snapshot('普通出参') },
+    ]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({ ...finished, events, canViewDetails: true })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    const latest = await screen.findByText('执行计划 · 已完成 1/3')
+    expect(latest.closest('details')?.open).toBe(true)
+    expect(screen.getByText('首轮计划')).toBeDefined()
+    expect(screen.queryByText('最早快照')).toBeNull()
+    expect(screen.queryByText(/计划入参/)).toBeNull()
+    expect(screen.getByText('正在生成分镜')).toBeDefined()
+    expect(screen.queryByText('正在读取')).toBeNull()
+    expect(screen.getAllByText(/工具调用 ·/)).toHaveLength(1)
+    expect(screen.getByText(snapshot('普通出参'))).toBeDefined()
+    fireEvent.click(latest)
+    expect(latest.closest('details')?.open).toBe(false)
+    fireEvent.click(screen.getByText('执行详情'))
+    expect(screen.getAllByText(/执行计划 · 已完成/)).toHaveLength(3)
+    const first = screen.getByText('最早快照').closest('details')!
+    expect(first.open).toBe(false)
+    fireEvent.click(first.querySelector('summary')!)
+    expect(first.open).toBe(true)
+  })
+
+  it.each([false, true])('摘要不预读，按调用加载纯文本并支持重试、折叠和取消，详情权限 %s', async canViewDetails => {
+    setupEditor()
+    const html = '<img src=x onerror=alert(1)>'
+    const events = [{ id: 'r', role: 'result', attemptId: 'a/b', callId: 'c&1', at: 10, content: '结果摘要', resultType: 'OBJECT_STORAGE' }]
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({ ...finished, events, canViewDetails }))
+      .mockResolvedValueOnce(response({ code: 403, msg: '无权访问' })).mockResolvedValueOnce(ok({ content: html }))
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('结果摘要')
+    if (canViewDetails) fireEvent.click(screen.getByText('执行详情'))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByText('展开查看完整结果'))
+    await screen.findByText('无权访问')
+    expect(fetch.mock.calls[2][0]).toBe('/api/lens/background-agent/results/' + runId + '?attemptId=a%2Fb&callId=c%261')
+    fireEvent.click(screen.getByText('重试'))
+    expect((await screen.findByText(html)).children.length).toBe(0)
+    expect(screen.getByText('结果摘要')).toBeDefined()
+    fireEvent.click(screen.getByText('收起完整结果'))
+    expect(screen.queryByText(html)).toBeNull()
+    fireEvent.click(screen.getByText('展开查看完整结果'))
+    fireEvent.click(screen.getByText('收起完整结果'))
+    expect(fetch.mock.calls[4][1].signal.aborted).toBe(true)
+  })
+
+  it('主任务结束仍刷新排队中的产物，收到终态后停止', async () => {
+    setupEditor()
+    vi.useFakeTimers()
+    const submitted = { id: 's', attemptId: 'a', role: 'status', callId: 'c', taskId: '11', at: 120, eventType: 'TASK_SUBMITTED', content: '排队中' }
+    const done = { ...submitted, id: 'd', at: 123, role: 'result', eventType: 'TASK_COMPLETED', content: JSON.stringify({ fileUrl: 'http://example.com/v.mp4' }) }
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(true))
+      .mockResolvedValueOnce(ok({ ...finished, events: [submitted] }))
+      .mockResolvedValueOnce(ok({ ...finished, events: [submitted, done] }))
+    vi.stubGlobal('fetch', fetch)
+    await act(async () => { renderCanvas('?free=1&canvasId=' + item.canvasId) })
+    await act(async () => { fireEvent.click(screen.getByText('会话历史')) })
+    expect(screen.getByText('排队中')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8500) })
+    expect(screen.getByText('查看结果').getAttribute('href')).toBe('http://example.com/v.mp4')
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('普通云端画布不显示会话与任务参数', async () => {
+    setupEditor()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(success()))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    await screen.findByText('保存到云端')
+    expect(screen.queryByText('会话历史')).toBeNull()
+    expect(screen.queryByText('查看参数')).toBeNull()
+  })
+
+  it('只读会话按轮次展示、折叠长文本，运行时轮询，结束后停止并保留抽屉', async () => {
+    vi.useFakeTimers()
+    setupEditor()
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(false)).mockResolvedValueOnce(ok(history))
+      .mockResolvedValueOnce(ok(finished)).mockResolvedValueOnce(taskCanvas(true))
+    vi.stubGlobal('fetch', fetch)
+    await act(async () => { renderCanvas('?free=1&canvasId=' + item.canvasId) })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    fireEvent.click(screen.getByText('我知道了'))
+    await act(async () => { fireEvent.click(screen.getByText('会话历史')) })
+    expect(fetch).toHaveBeenCalledWith(sessionPath + '/session', expect.objectContaining({ method: 'GET' }))
+    expect(screen.getAllByText(/第 .* 轮/)).toHaveLength(2)
+    expect(screen.getByText('工具调用 · 读取画布')).toBeDefined()
+    expect(screen.queryByText('展开全文')).toBeNull()
+    fireEvent.click(screen.getByText('执行详情'))
+    fireEvent.click(screen.getByText('展开全文'))
+    expect(screen.getByText(history.events[1].content)).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.getByText('重新发起')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000) })
+    expect(screen.getByText('保存到云端')).toBeDefined()
+    expect(screen.getByText('收起')).toBeDefined()
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it.each([true, false])('确认后按版本操作并刷新会话和画布，初始可编辑 %s', async editable => {
+    setupEditor()
+    const action = editable ? 'restart' : 'cancel'
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(editable))
+      .mockResolvedValueOnce(ok({ ...(editable ? finished : history), events: [] }))
+      .mockResolvedValueOnce(ok(null))
+      .mockImplementation(async (url: string) => url === path ? taskCanvas(!editable) : ok(editable ? history : finished))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    if (!editable) fireEvent.click(await screen.findByText('我知道了'))
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('该任务暂无会话记录。')
+    fireEvent.click(screen.getByText(editable ? '重新发起' : '停止任务'))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    fireEvent.click(await screen.findByText(editable ? '确认重新发起' : '确认停止'))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5))
+    expect(fetch).toHaveBeenNthCalledWith(3, sessionPath + '/' + action, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ revision: 7 }), headers: { 'Content-Type': 'application/json' },
+    }))
+    expect(await screen.findByText('工具调用 · 读取画布')).toBeDefined()
+    expect(screen.queryByTestId('snapshot') !== null).toBe(editable)
+  })
+
+  it('重新发起时即时检查未保存编辑，拒绝提交并保留画布', async () => {
+    setupEditor()
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockImplementation(async () => ok(finished))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    fireEvent.click(await screen.findByText('重新发起'))
+    draft.graph = { nodes: [], edges: [] }
+    fireEvent.click(await screen.findByText('确认重新发起'))
+    await screen.findByText(/请先将画布修改保存到云端/)
+    expect(fetch.mock.calls.some(([, init]) => init.method === 'POST')).toBe(false)
+    expect(draft.load).toHaveBeenCalledTimes(1)
+    expect(leaving()).toBe(true)
+  })
+
+  it('任务提交后、画布刷新回包前新增的编辑也不覆盖', async () => {
+    setupEditor()
+    let finishRefresh!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finishRefresh = resolve })
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok(finished))
+      .mockResolvedValueOnce(ok(null)).mockImplementation((url: string) => url === path ? pending : Promise.resolve(ok(history)))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    fireEvent.click(await screen.findByText('重新发起'))
+    fireEvent.click(await screen.findByText('确认重新发起'))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5))
+    draft.graph = { nodes: [], edges: [] }
+    await act(async () => { finishRefresh(taskCanvas(false)) })
+    expect(screen.getByText(/已暂停刷新/)).toBeDefined()
+    expect(screen.getByText('保存到云端')).toBeDefined()
+    expect(draft.load).toHaveBeenCalledTimes(1)
+    expect(leaving()).toBe(true)
+  })
+
+  it('停止冲突后刷新权限和记录，不自动重放请求', async () => {
+    setupEditor()
+    const fetch = vi.fn().mockResolvedValueOnce(taskCanvas(false)).mockResolvedValueOnce(ok(history))
+      .mockResolvedValueOnce(response({ code: 409 })).mockResolvedValueOnce(ok(finished))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('我知道了'))
+    fireEvent.click(await screen.findByText('会话历史'))
+    fireEvent.click(await screen.findByText('停止任务'))
+    fireEvent.click(await screen.findByText('确认停止'))
+    await screen.findByText(/版本冲突/)
+    await screen.findByText('重新发起')
+    expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+  })
+
+  it('关联后台任务时展示参数入口和右侧参数面板', async () => {
+    const task = { runId, status: 'RUNNING', stage: 'DECIDING', entryKey: 'free-canvas-film', skillKey: 'custom-skill' }
+    const fetch = vi.fn().mockResolvedValue(response({ code: 200, data: { ...item, editable: false, flow, task } }))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    const trigger = await screen.findByText('查看参数')
+    fireEvent.click(trigger)
+    expect(await screen.findByText('任务参数')).toBeDefined()
+    expect(screen.getByText('free-canvas-film')).toBeDefined()
+    expect(screen.getByText('custom-skill')).toBeDefined()
+    expect(screen.getByText('正在规划')).toBeDefined()
+    expect(screen.getByText('执行中')).toBeDefined()
   })
 })

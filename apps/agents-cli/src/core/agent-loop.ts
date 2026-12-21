@@ -17,7 +17,7 @@ import { HookRunner } from "./hooks/runner.js";
 import type { LlmTurnTrace, RunHookContext, ToolCallTrace } from "./hooks/types.js";
 import { evaluateToolPolicy, recordPolicyDecision } from "./policy-engine.js";
 import { BackgroundTaskManager } from "./background/manager.js";
-import { executeRemoteTool } from "./tools/remote.js";
+import { executeRemoteTool, toolHistoryFields } from "./tools/remote.js";
 import {
   maybeWaitForPendingTeamAgents,
   type PendingTeamAgentsWaitDecision,
@@ -1027,13 +1027,7 @@ export class AgentRunner {
           role: "tool",
           content: toolOutput,
           toolCallId: call.id,
-          ...(outputPolicy.historyPolicy === "placeholder"
-            ? {
-                persistedContent:
-                  outputPolicy.historyPlaceholder ??
-                  `[${call.name} output omitted from history: ${toolOutput.length} chars]`,
-              }
-            : {}),
+          ...toolHistoryFields(call.name, toolOutput, outputPolicy),
         },
       };
     } catch (error) {

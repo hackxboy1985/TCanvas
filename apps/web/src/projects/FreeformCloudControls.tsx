@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { RefObject } from 'react'
+import type { MutableRefObject, RefObject } from 'react'
 import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core'
 import type { CanvasHandle } from '../canvas/Canvas'
 import { useRFStore } from '../canvas/store'
@@ -22,7 +22,9 @@ function currentFlow(canvas: CanvasHandle | null, initial: CanvasFlow): CanvasFl
 }
 
 /** 云端只手动保存，保存期间继续产生的修改仍需保留离页保护。 */
-export function CloudSave({ initial, editor }: { initial: CloudCanvas; editor: RefObject<CanvasHandle> }): JSX.Element {
+export function CloudSave({ initial, editor, saveGuard }: {
+  initial: CloudCanvas; editor: RefObject<CanvasHandle>; saveGuard?: MutableRefObject<(() => boolean) | null>
+}): JSX.Element {
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -49,16 +51,46 @@ export function CloudSave({ initial, editor }: { initial: CloudCanvas; editor: R
     useUIStore.getState().setRestoreViewport(initial.flow.viewport)
     baseline.current = JSON.stringify(currentFlow(null, initial.flow))
     let timer: number | undefined
+    // 首次挂载会自动适配视口，并为旧节点补齐默认提示词和尺寸。只在首次交互前接受这些新增默认值。
+    let initializing = true
+    const finishInitialization = () => { initializing = false }
+    const interactions = ['pointerdown', 'keydown', 'beforeinput', 'wheel'] as const
+    for (const name of interactions) window.addEventListener(name, finishInitialization, true)
     const changed = () => baseline.current !== JSON.stringify(currentFlow(editor.current, initial.flow))
+    const acceptDefaults = (viewportOnly: boolean) => {
+      if (!initializing) return
+      const previous: CanvasFlow = JSON.parse(baseline.current)
+      const current = currentFlow(editor.current, initial.flow)
+      previous.viewport = current.viewport
+      if (!viewportOnly) {
+        const nodes = new Map(current.nodes.map(node => [node.id, node]))
+        for (const node of previous.nodes) {
+          const data = nodes.get(node.id)?.data
+          if (!data) continue
+          for (const key of ['systemPrompt', 'nodeWidth', 'nodeHeight']) {
+            if (node.data[key] === undefined && data[key] !== undefined) node.data[key] = data[key]
+          }
+        }
+      }
+      baseline.current = JSON.stringify(previous)
+    }
+    // 重启任务前和刷新回包时同步检查，不能依赖防抖后的未保存标记。
+    if (saveGuard) saveGuard.current = () => busy.current || changed()
     const schedule = () => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => setDirty(changed()), 250)
     }
     const stopGraph = useRFStore.subscribe((state, previous) => {
-      if (state.nodes !== previous.nodes || state.edges !== previous.edges) schedule()
+      if (state.nodes !== previous.nodes || state.edges !== previous.edges) {
+        acceptDefaults(false)
+        schedule()
+      }
     })
     const stopViewport = useUIStore.subscribe((state, previous) => {
-      if (state.canvasViewport !== previous.canvasViewport) schedule()
+      if (state.canvasViewport !== previous.canvasViewport) {
+        acceptDefaults(true)
+        schedule()
+      }
     })
     const guard = (event: BeforeUnloadEvent) => {
       if (!busy.current && !changed()) return
@@ -68,11 +100,13 @@ export function CloudSave({ initial, editor }: { initial: CloudCanvas; editor: R
     window.addEventListener('beforeunload', guard)
     return () => {
       window.clearTimeout(timer)
+      if (saveGuard) saveGuard.current = null
+      for (const name of interactions) window.removeEventListener(name, finishInitialization, true)
       stopGraph()
       stopViewport()
       window.removeEventListener('beforeunload', guard)
     }
-  }, [initial, editor])
+  }, [initial, editor, saveGuard])
 
   const save = async () => {
     if (busy.current) return

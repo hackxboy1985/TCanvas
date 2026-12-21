@@ -1259,18 +1259,18 @@ function dedupeProgressLines(lines: string[]): string[] {
 /** 工具中文展示名兜底映射（Java 桥已下发 displayName 时优先用下发的，后续新增工具无需改前端） */
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
   // lens 画布 Agent 工具（2026-11-02 起前缀统一为 gycanvas_）
-  gycanvas_flow_get: $('读取画布'),
-  gycanvas_flow_patch: $('修改画布'),
+  gycanvas_flow_get: $('读取画布（剧画布）'),
+  gycanvas_flow_patch: $('修改画布（剧画布）'),
   gycanvas_free_flow_get: $('读取自由画布'),
   gycanvas_free_flow_patch: $('修改自由画布'),
-  gycanvas_free_node_submit: $('提交自由画布节点生成'),
+  gycanvas_free_node_submit: $('生成图片/视频（自由节点）'),
   gycanvas_free_task_get: $('查询自由画布节点任务'),
   gycanvas_project_context_get: $('查看项目资料'),
   gycanvas_executions_list: $('查询任务进度'),
-  gycanvas_split_storyboard: $('拆分镜'),
-  gycanvas_novel_to_script: $('小说转剧本'),
+  gycanvas_split_storyboard: $('拆分镜（剧画布）'),
+  gycanvas_novel_to_script: $('小说转剧本（自由节点）'),
   gycanvas_split_storyboard_freeform: $('拆分镜（自由节点）'),
-  gycanvas_run_canvas_nodes: $('生成图片/视频'),
+  gycanvas_run_canvas_nodes: $('生成图片/视频（剧画布）'),
   gycanvas_skill_load: $('加载技能'),
   gycanvas_skill_unload: $('卸载技能'),
   // 旧前缀兜底（历史会话/tapcanvas 主站协议仍可能带旧名）

@@ -148,31 +148,15 @@ async function verify(interruptTool) {
     assert.deepEqual(paths, before);
 
     await withWorker(directory, env, async request => {
-      if (interruptTool) {
-        const unknown = await request(run);
-        assert.equal(unknown.status, "UNKNOWN");
-        assert.equal(unknown.envelope, undefined);
-        assert.deepEqual(await request(run, "POST"), unknown);
-        await delay(200);
-        assert.deepEqual(await request(run), unknown);
-        return;
-      }
-      // 重启后先等模型请求，不能通过查询或重新提交触发恢复。
-      const resumed = await nextModel();
-      assert.deepEqual(resumed.body, secondTurn);
-      const envelope = completion({ content: JSON.stringify({ result }) }, "stop");
-      reply(resumed.res, envelope);
-      const until = Date.now() + timeout;
-      let receipt;
-      do {
-        receipt = await request(run);
-        if (receipt.status !== "RUNNING") break;
-        await delay(20);
-      } while (Date.now() < until);
-      assert.equal(receipt.status, "SUCCESS");
-      assert.deepEqual(receipt.envelope, envelope);
+      const unknown = await request(run);
+      assert.equal(unknown.status, "UNKNOWN");
+      assert.equal(unknown.errorCode, interruptTool ? "TOOL_OUTCOME_UNKNOWN" : "MODEL_OUTCOME_UNKNOWN");
+      assert.equal(unknown.envelope, undefined);
+      assert.deepEqual(await request(run, "POST"), unknown);
+      await delay(200);
+      assert.deepEqual(await request(run), unknown);
     });
-    assert.deepEqual(paths, interruptTool ? before : [...before, "/model"]);
+    assert.deepEqual(paths, before);
   } finally {
     await requests.return();
     server.close();
@@ -189,5 +173,5 @@ if (process.argv[2] === "--worker") {
 } else {
   await verify(false);
   await verify(true);
-  console.log("后台恢复验证通过：第二轮自动续推并成功，工具仅执行一次；工具在途重启后为 UNKNOWN，无重放。");
+  console.log("后台恢复验证通过：模型或工具在途重启后均为 UNKNOWN，无重放。");
 }

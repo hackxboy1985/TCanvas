@@ -1,39 +1,42 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readEnvelope, maxResponseBytes } from "./background-response.js";
 import { RedisReceipts } from "./background-redis.js";
 import { BackgroundReceipts, type StoredReceipt } from "./background-receipts.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { runAgentLoop } from "../core/run-agent-loop.js";
 import { AgentSessionEngine } from "../core/session/session-engine.js";
-import { executeRemoteTool } from "../core/tools/remote.js";
+import { projectMessageForPersistence } from "../core/memory/session.js";
+import { publicText, sessionEvents, SessionCallbackError } from "./background-events.js";
+import { executeRemoteTool, toolHistoryFields } from "../core/tools/remote.js";
 import { CheckpointCipher } from "./background-checkpoint.js";
-import type { Message, ToolCall, ToolDefinition } from "../types/index.js";
-import { backgroundTools, resolveTools, parseCalls, modelMessage, type ToolPolicy } from "./background-tools.js";
+import type { TodoItem } from "../core/planner/todo.js";
+import type { Message, ToolCall } from "../types/index.js";
+import { backgroundTools, resolveTools, parseCalls, modelMessage, type ToolPolicy, type ResolvedTools } from "./background-tools.js";
 
-// 不加载聊天配置、工作区、持久化会话和本地工具。
+// 不加载聊天配置、工作区、持久化会话和通用本地工具注册表。
 const root = "/internal/background/runs";
 const maxRequestBytes = 640 * 1024;
-const maxResponseBytes = 1024 * 1024;
 const maxConcurrent = 8;
 const maxRecords = 128;
 const defaultTtlSeconds = 900;
 type Store = BackgroundReceipts | RedisReceipts;
 // 同一 PID 在容器重启后可能被复用，记录进程启动时间作为第二重判断。
 const processStart = Date.now() - Math.floor(process.uptime() * 1000);
-const maxDurationMs = 300_000;
+const maxDurationMs = 2_400_000;
 const attemptPattern = /^(?!\.{1,2}$)[a-zA-Z0-9._:-]{1,160}$/u;
-const fields = ["attemptId", "claimVersion", "scope", "skill", "rules", "packageDigest", "input", "model", "maxTokens", "deadlineAt"];
+const fields = ["attemptId", "claimVersion", "scope", "skill", "rules", "packageDigest", "input", "model", "deadlineAt"];
 
 type ObjectData = Record<string, unknown>;
 type Status = "RUNNING" | "SUCCESS" | "FAILED" | "CANCELLED" | "UNKNOWN";
 type Identity = { attemptId: string; claimVersion: number; skill: string; packageDigest: string };
 type Submission = Identity & {
-  remoteTools?: string[]; maxTurns?: number; scope: string; rules: string; input: ObjectData; model: string; maxTokens: number; deadlineAt: string;
+  sessionId?: string; toolSignature?: string; toolGrant?: string; remoteTools?: string[]; maxTurns?: number; scope: string; rules: string; input: ObjectData; model: string; maxTokens?: number; deadlineAt: string;
 };
 type Receipt = Identity & { turnUsage?: unknown[]; status: Status; envelope?: ObjectData; errorCode?: string };
 type Progress = {
   version: 1; data: Submission; messages: Message[]; remainingBytes: number; binding: string;
-  phase: "READY" | "MODEL" | "TOOL"; pending: ToolCall[]; retries: number;
+  phase: "READY" | "MODEL" | "TOOL"; pending: ToolCall[]; todos?: TodoItem[];
 };
 type Run = { progress?: Progress; cipher?: CheckpointCipher; previous?: string; suspended?: boolean; scope: string; fingerprint: string; receipt: Receipt; controller: AbortController; expires: number;
   store?: Store; deadline: number; retentionMs: number };
@@ -107,22 +110,24 @@ function hash(text: string): Buffer {
 }
 
 function valid(value: unknown, settings: Config): value is Submission {
-  const allowed = [...fields, "remoteTools", "maxTurns"];
+  const allowed = [...fields, "sessionId", "remoteTools", "maxTurns", "maxTokens"];
   if (settings.policy?.mode === "template") allowed.push("toolGrant", "toolSignature");
   if (!object(value) || Object.keys(value).some(key => !allowed.includes(key)) || !fields.every((key) => Object.hasOwn(value, key))) return false;
   const { attemptId, claimVersion, scope, skill, rules, packageDigest, input, model, maxTokens, deadlineAt } = value;
-  const { remoteTools, maxTurns } = value;
-  if (maxTurns !== undefined && (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 16)) return false;
-  if (remoteTools !== undefined && (!Array.isArray(remoteTools) || remoteTools.length > 32
-      || new Set(remoteTools).size !== remoteTools.length || remoteTools.some((name: unknown) => typeof name !== "string"))) return false;
+  const { remoteTools, maxTurns, sessionId } = value;
+  if (sessionId !== undefined && (typeof sessionId !== "string"
+      || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu.test(sessionId)
+      || !settings.policy?.endpoint.endsWith("/tools/execute"))) return false;
+  if (maxTurns !== undefined && (typeof maxTurns !== "number" || !Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 64)) return false;
+  if (remoteTools !== undefined && (!Array.isArray(remoteTools) || remoteTools.some((name: unknown) => typeof name !== "string"))) return false;
   return typeof attemptId === "string" && attemptPattern.test(attemptId)
     && typeof claimVersion === "number" && Number.isSafeInteger(claimVersion) && claimVersion > 0
     && typeof scope === "string" && /^[!-~]{1,256}$/u.test(scope)
     && typeof skill === "string" && /^[a-zA-Z0-9._-]{1,128}@v[1-9][0-9]{0,8}$/u.test(skill)
-    && typeof rules === "string" && rules.trim().length > 0 && rules.length <= 16000
+    && typeof rules === "string" && rules.trim().length > 0 && rules.length <= 65536
     && packageDigest === hash(skill + "\n" + rules).toString("hex") && object(input)
     && typeof model === "string" && settings.models.has(model)
-    && typeof maxTokens === "number" && Number.isInteger(maxTokens) && maxTokens > 0 && maxTokens <= 32768
+    && (maxTokens === undefined || (typeof maxTokens === "number" && Number.isSafeInteger(maxTokens) && maxTokens > 0))
     && typeof deadlineAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(deadlineAt)
     && Number.isFinite(Date.parse(deadlineAt));
 }
@@ -144,23 +149,6 @@ async function submission(req: IncomingMessage): Promise<unknown> {
       throw new Error("REQUEST_LIMIT");
     }
     chunks.push(chunk);
-  }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-}
-
-async function readEnvelope(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) return undefined;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if ((size += value.byteLength) > maxResponseBytes) {
-      await reader.cancel();
-      throw new Error("RESPONSE_LIMIT");
-    }
-    chunks.push(value);
   }
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
 }
@@ -216,7 +204,9 @@ async function persist(run: Run) {
   run.previous = row.receiptJson;
 }
 
-async function execute(run: Run, data: Submission, settings: Config, tools: ToolDefinition[], fetcher: typeof fetch): Promise<void> {
+async function execute(run: Run, data: Submission, settings: Config, resolved: ResolvedTools, fetcher: typeof fetch): Promise<void> {
+  const { definitions: tools, remote, todo } = resolved;
+  if (todo && run.progress?.todos) todo.manager.update(run.progress.todos);
   const deadline = Date.parse(data.deadlineAt);
   const timeout = setTimeout(() => {
     void finish(run, "UNKNOWN", "DEADLINE");
@@ -234,8 +224,8 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
   const policy = settings.policy;
   // 多轮累计限制，避免工具正文和供应商附加字段反复放大。
   let remainingBytes = progress?.remainingBytes ?? 4 * maxResponseBytes;
-  const readTurn = async (response: Response) => {
-    const value = await readEnvelope(response);
+  const readTurn = async (response: Response, model = false) => {
+    const value = await readEnvelope(response, signal, checkAbort, model ? { turn: turnNumber, report } : undefined);
     if (value !== undefined) {
       try { remainingBytes -= Buffer.byteLength(JSON.stringify(value)); }
       catch { throw new Error("INVALID_ENVELOPE"); }
@@ -245,9 +235,16 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
   };
   const maxTurns = data.maxTurns ?? (tools.length ? 8 : 1);
   const signal = run.controller.signal;
+  const report = data.sessionId && policy ? sessionEvents(
+    { attemptId, claimVersion, scope, skill, packageDigest, sessionId: data.sessionId }, policy, fetcher, signal,
+    [settings.token, settings.apiKey, data.toolSignature ?? "", data.toolGrant ?? ""],
+  ) : undefined;
   const ids = new Set(messages.flatMap(message => message.toolCalls?.map(call => call.id) ?? []));
   const completedTurns = messages.filter(message => message.role === "assistant").length;
-  let attemptedTool = messages.some(message => message.role === "tool");
+  let turnNumber = completedTurns;
+  let toolNumber = messages.filter(message => message.role === "tool").length;
+  let currentCall: ToolCall | undefined;
+  let attemptedTool = toolNumber > 0;
   let envelope: ObjectData | undefined;
   const checkpoint = async () => {
     if (!run.store) return;
@@ -271,15 +268,25 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
     if (!policy) throw new Error("TOOL_DENIED");
     for (const call of calls) {
       checkAbort();
+      currentCall = call;
+      toolNumber++;
+      if (report) {
+        await report("call", toolNumber, call.arguments, call);
+        await report("tool", toolNumber, "开始调用工具", call);
+        checkAbort();
+      }
       if (progress || run.store instanceof RedisReceipts) {
         if (progress) progress.phase = "TOOL";
         await checkpoint();
         checkAbort();
       }
       attemptedTool = true;
-      const result = await executeRemoteTool({
+      const local = todo && call.name === todo.handler.definition.name;
+      const result = local ? await todo.handler.execute(JSON.parse(call.arguments), {
+        cwd: "", depth: 0, state: session.getState(),
+      }, call.id) : await executeRemoteTool({
         name: call.name, args: JSON.parse(call.arguments), toolCallId: call.id,
-        meta: { remoteTools: tools, remoteToolConfig: { endpoint: policy.endpoint, authToken: policy.authToken } },
+        meta: { remoteTools: remote, remoteToolConfig: { endpoint: policy.endpoint, authToken: policy.authToken } },
         transport: {
           fetcher, signal, identity: { attemptId, claimVersion, scope, skill, packageDigest },
           readContent: async response => {
@@ -295,8 +302,23 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
         },
       });
       if (!result) throw new Error("TOOL_DENIED");
+      if (local) {
+        remainingBytes -= Buffer.byteLength(JSON.stringify(result));
+        if (remainingBytes < 0) throw new Error("RESPONSE_LIMIT");
+        if (progress) progress.todos = todo.manager.snapshot();
+      }
       checkAbort();
-      session.appendToolMessage({ role: "tool", ...result });
+      const message = { role: "tool" as const, ...result,
+        ...toolHistoryFields(call.name, result.content, tools.find(tool => tool.name === call.name)) };
+      session.appendToolMessage(message);
+      if (report) {
+        // 模型继续读取原工具文本；会话只投影校验通过的结构化快照，失败不能展示旧清单。
+        const recorded = local && !result.content.startsWith("Error:")
+          ? JSON.stringify({ items: todo.manager.snapshot() }) : projectMessageForPersistence(message).content;
+        await report("result", toolNumber, recorded, call);
+        checkAbort();
+      }
+      currentCall = undefined;
       if (progress) {
         progress.pending.shift();
         progress.phase = "READY";
@@ -309,6 +331,11 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
     const result = await runAgentLoop({
       session, maxTurns: maxTurns - completedTurns, checkAbort,
       infer: async () => {
+        turnNumber++;
+        if (report) {
+          await report("model", turnNumber, data.model);
+          checkAbort();
+        }
         // 发起请求即占一格，失联、取消或超限均保留未知用量。
         if (progress) progress.phase = "MODEL";
         const usage = tools.length || progress ? (run.receipt.turnUsage ??= []) : undefined;
@@ -319,26 +346,36 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
           method: "POST", redirect: "error", signal,
           headers: { "Content-Type": "application/json", Authorization: "Bearer " + settings.apiKey },
           body: JSON.stringify({
-            model: data.model, max_tokens: data.maxTokens, stream: false, store: false,
+            model: data.model, max_tokens: data.maxTokens, stream: true, stream_options: { include_usage: true }, store: false,
             response_format: { type: "json_object" },
             messages: [{ role: "system", content: data.rules }, ...session.getMessages().map(modelMessage)],
-            ...(tools.length ? { tools: tools.map(definition => ({ type: "function", function: definition })) } : {}),
+            ...(tools.length ? { tools: tools.map(({ name, description, parameters }) => ({ type: "function", function: { name, description, parameters } })) } : {}),
           }),
         });
         if (!response.ok) {
           await response.body?.cancel();
           throw new Error("MODEL_HTTP_" + response.status);
         }
-        const raw = await readTurn(response);
+        const raw = await readTurn(response, true);
         checkAbort();
         if (!object(raw)) throw new Error("INVALID_ENVELOPE");
         try { canonical(raw); } catch { throw new Error("INVALID_ENVELOPE"); }
+        if (Buffer.byteLength(JSON.stringify(raw.usage ?? null)) > 8192) throw new Error("RESPONSE_LIMIT");
         if (usage) {
-          if (Buffer.byteLength(JSON.stringify(raw.usage ?? null)) > 8192) throw new Error("RESPONSE_LIMIT");
           usage[usage.length - 1] = raw.usage ?? null;
           if (!progress) await checkpoint();
         }
         envelope = raw;
+        if (Array.isArray(raw.choices) && raw.choices.length === 1) {
+          const message: unknown = raw.choices[0]?.message;
+          if (object(message)) {
+            delete message.reasoning;
+            delete message.reasoning_content;
+            delete message.reasoning_details;
+            delete message.thinking;
+            if (typeof message.content === "string") message.content = publicText(message.content);
+          }
+        }
         const calls = parseCalls(raw, tools, ids);
         if (calls) return calls;
         const error = completionError(raw);
@@ -346,6 +383,10 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
         const [choice] = raw.choices as [{ message: { content: string } }];
         return { text: choice.message.content, toolCalls: [] };
       },
+      inspect: report ? async ({ text }) => {
+        if (text.trim()) await report("assistant", turnNumber, text);
+        return "accept";
+      } : undefined,
       execute: async (calls, turn) => {
         if (!policy || completedTurns + turn + 1 >= maxTurns) throw new Error("TURN_LIMIT");
         if (progress) progress.pending = [...calls];
@@ -360,7 +401,15 @@ async function execute(run: Run, data: Submission, settings: Config, tools: Tool
     const code = error instanceof SyntaxError ? "INVALID_ENVELOPE" : error instanceof Error ? error.message : "";
     const known = /^(?:INVALID_[A-Z_]+|TRUNCATED|RESPONSE_LIMIT|TURN_LIMIT|TOOL_DENIED|TOOL_LIMIT|DEADLINE|(?:MODEL|TOOL)_HTTP_\d{3})$/u.test(code);
     const unknown = attemptedTool || !known || /^(?:DEADLINE|MODEL_HTTP_(?:5\d\d|408))$/u.test(code);
-    await finish(run, unknown ? "UNKNOWN" : "FAILED", known ? code : attemptedTool ? "RUN_TRANSPORT" : "MODEL_TRANSPORT",
+    const failure = known ? code : attemptedTool ? "RUN_TRANSPORT" : "MODEL_TRANSPORT";
+    if (error instanceof SessionCallbackError) return finish(run, "UNKNOWN", error.message);
+    if (report && !signal.aborted && run.receipt.status === "RUNNING") {
+      try { await report("error", turnNumber, failure, currentCall); }
+      catch (callbackError) {
+        return finish(run, "UNKNOWN", callbackError instanceof SessionCallbackError ? callbackError.message : "SESSION_EVENT_FAILED");
+      }
+    }
+    await finish(run, unknown ? "UNKNOWN" : "FAILED", failure,
       !unknown && envelope ? { usage: envelope.usage } : undefined);
   } finally {
     clearTimeout(timeout);
@@ -401,9 +450,9 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
   let closing = false;
   let reserving = 0;
   const full = () => active.size + reserving >= maxConcurrent || runs.size + reserving >= maxRecords;
-  const binding = (tools: ToolDefinition[]) => hash(canonical({ tools, url: settings?.url,
+  const binding = ({ definitions: tools }: ResolvedTools) => hash(canonical({ tools, url: settings?.url,
     endpoint: settings?.policy?.endpoint ?? null, mode: settings?.policy?.mode ?? null })).toString("hex");
-  const launch = (run: Run, data: Submission, tools: ToolDefinition[]) => {
+  const launch = (run: Run, data: Submission, tools: ResolvedTools) => {
     runs.set(data.attemptId, run);
     // 租约由共享端裁决，丢失或无法核实即停止本地执行，不覆盖对端的取消或接管。
     const heartbeat = redis ? setInterval(async () => {
@@ -447,8 +496,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
     if (deadline <= Date.now()) return stop("DEADLINE");
     const tools = resolveTools(settings.policy, data);
     if (!tools || progress.binding !== binding(tools)) return stop("GRANT_CHANGED");
-    // 一个尝试最多额外重推一次失联的模型请求，保留原轮的未知用量。
-    if (progress.phase === "MODEL" && ++progress.retries > 1) return stop("RECOVERY_LIMIT");
+    if (progress.phase === "MODEL") return stop("MODEL_OUTCOME_UNKNOWN");
     const run: Run = { scope: data.scope, fingerprint: row.fingerprint, controller: new AbortController(),
       receipt, store: db, deadline, cipher, progress, expires: Infinity, retentionMs };
     const claimed = snapshot(run);
@@ -500,7 +548,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
     if (path === root && req.method === "POST") {
       let data: unknown;
       let fingerprint: string;
-      let tools: ToolDefinition[] | undefined;
+      let tools: ResolvedTools | undefined;
       try {
         data = await submission(req);
         if (closing) return send(503, { errorCode: "BACKGROUND_CLOSING" });
@@ -541,7 +589,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
         try {
           if (cipher) {
             run.cipher = cipher;
-            run.progress = { version: 1, data, messages: [], phase: "READY", pending: [], retries: 0,
+            run.progress = { version: 1, data, messages: [], phase: "READY", pending: [],
               remainingBytes: 4 * maxResponseBytes, binding: binding(tools) };
           }
           const initial = snapshot(run);
@@ -606,7 +654,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
       clearInterval(timer);
       for (const run of runs.values()) {
         if (run.receipt.status !== "RUNNING") continue;
-        if (run.progress && run.progress.phase !== "TOOL") {
+        if (run.progress?.phase === "READY") {
           run.suspended = true;
           try { await persist(run); }
           catch { run.suspended = false; }

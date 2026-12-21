@@ -45,6 +45,13 @@ export function normalizeRemoteToolDefinitions(value: unknown): RemoteToolDefini
   return out;
 }
 
+/** 工具原文只供当前模型轮次使用，外部会话共享同一历史占位策略。 */
+export function toolHistoryFields(name: string, content: string, policy?: Pick<RemoteToolDefinition, "historyPolicy" | "historyPlaceholder">) {
+  return policy?.historyPolicy === "placeholder"
+    ? { persistedContent: policy.historyPlaceholder ?? `[${name} output omitted from history: ${content.length} chars]` }
+    : {};
+}
+
 export function readRemoteToolDefinitions(meta?: Record<string, unknown>): RemoteToolDefinition[] {
   return normalizeRemoteToolDefinitions(meta?.remoteTools);
 }

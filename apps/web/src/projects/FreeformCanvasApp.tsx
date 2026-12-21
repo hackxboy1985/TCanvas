@@ -14,6 +14,8 @@ import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/r
 import { toOssResponsiveUrl } from '../canvas/utils/ossResponsive'
 import { canvasHref, getCanvas, resolveRunCanvas, type CanvasTask, type CloudCanvas } from './freeformRun'
 import { CloudLibrary, CloudSave } from './FreeformCloudControls'
+import { SessionButton, SessionDrawer } from './FreeformSession'
+import FreeformTaskParams from './FreeformTaskParams'
 import { Alert, Badge, Button, Center, Group, Loader, Menu, Modal, Stack, Text } from '@mantine/core'
 import {
   IconArrowLeft,
@@ -125,6 +127,8 @@ function CanvasTaskBadge({ task, readOnly = false }: { task: CanvasTask; readOnl
 function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: string | null }): JSX.Element {
   const [canvas, setCanvas] = useState<CloudCanvas>()
   const [error, setError] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const saveGuard = useRef<(() => boolean) | null>(null)
   const [attempt, setAttempt] = useState(0)
   // 只读画布关联成片任务时居中提示一次，避免用户把预览壳误认为编辑器故障
   const [readOnlyNoticeOpen, setReadOnlyNoticeOpen] = useState(false)
@@ -142,6 +146,10 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
         const result = await getCanvas(id, signal)
         if (signal.aborted) return
         if (runId !== null) window.history.replaceState(window.history.state, '', canvasHref(id))
+        if (saveGuard.current?.()) {
+          setError($('画布有未保存的修改，已暂停刷新。请先保存或在新标签页查看最新画布。'))
+          return
+        }
         setCanvas(result)
         if (!result.editable) timer = window.setTimeout(() => refresh(id), 5000)
       } catch (reason) {
@@ -156,14 +164,25 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   }, [runId, canvasId, attempt])
   // 成片任务执行中首次加载只读画布时弹出说明；轮询刷新不重复弹窗，任务结束后随只读分支一起卸载
   useEffect(() => {
-    if (!canvas || canvas.editable || canvas.task?.status !== 'RUNNING'
-      || readOnlyNotified.current === canvas.canvasId) return
+    if (!canvas || canvas.editable || canvas.task?.status !== 'RUNNING') {
+      setReadOnlyNoticeOpen(false)
+      return
+    }
+    if (readOnlyNotified.current === canvas.canvasId) return
     readOnlyNotified.current = canvas.canvasId
     setReadOnlyNoticeOpen(true)
   }, [canvas])
-  if (canvas?.editable) return <CanvasEditor key={canvas.canvasId} cloud={canvas} />
+  const openHistory = () => setHistoryOpen(true)
   const flow = canvas?.flow
-  return (
+  return <>
+    {canvas?.task && historyOpen && <SessionDrawer key={canvas.task.runId} runId={canvas.task.runId}
+      onClose={() => setHistoryOpen(false)} hasChanges={() => !!saveGuard.current?.()}
+      onChanged={() => {
+        readOnlyNotified.current = canvas.canvasId
+        setAttempt(value => value + 1)
+      }} />}
+    {canvas?.editable ? <CanvasEditor key={canvas.canvasId} cloud={canvas} saveGuard={saveGuard}
+      onHistory={openHistory} refreshError={error} onRetry={() => setAttempt(value => value + 1)} /> : (
     <div className="freeform-canvas-app">
       <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
@@ -172,13 +191,18 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
           {canvas?.task && <CanvasTaskBadge task={canvas.task} readOnly />}
           {!canvas?.task && flow && <Text className="freeform-preview-title" fw={600}>{$('只读')}</Text>}
         </Group>
-        <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
+        <Group className="freeform-preview-actions" gap="xs" wrap="nowrap">
+          {canvas?.task && <SessionButton onClick={openHistory} />}
+          {canvas?.task && <FreeformTaskParams task={canvas.task} />}
+          <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
+        </Group>
       </Group>
       <div className="freeform-canvas-body" style={{ height: 'calc(100vh - 56px)' }}>
         {flow && !error ? <ReactFlow className="freeform-preview" nodeTypes={previewTypes}
           nodes={flow.nodes.map(({ id, position, data, parentId }) => ({ id, position, data, parentId, type: 'preview' }))}
           edges={flow.edges.map(({ id, source, target }) => ({ id, source, target }))}
-          defaultViewport={flow.viewport} nodesDraggable={false} nodesConnectable={false}
+          fitView={flow.nodes.length > 0} fitViewOptions={{ padding: 0.16, maxZoom: 1.25 }}
+          nodesDraggable={false} nodesConnectable={false}
           elementsSelectable={false} edgesReconnectable={false} deleteKeyCode={null} disableKeyboardA11y>
           <Controls showInteractive={false} />
         </ReactFlow> : <Center className="freeform-preview-state" h="100%">
@@ -191,7 +215,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
       <Modal
         className="freeform-canvas-readonly-modal"
         title={$('成片任务执行中，画布暂时只读')}
-        opened={readOnlyNoticeOpen}
+        opened={readOnlyNoticeOpen && !historyOpen}
         onClose={() => setReadOnlyNoticeOpen(false)}
         centered
         size="sm"
@@ -213,11 +237,15 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
         </Stack>
       </Modal>
     </div>
-  )
+    )}
+  </>
 }
 
 /** 云端与本地共用原编辑器，两个存储路径互斥。 */
-function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
+function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
+  cloud?: CloudCanvas; saveGuard?: React.MutableRefObject<(() => boolean) | null>; onHistory?: () => void
+  refreshError?: string; onRetry?: () => void
+}): JSX.Element {
   const freeformSplit = useFreeformSplit()
   const addNode = useRFStore((state) => state.addNode)
   const load = useRFStore((state) => state.load)
@@ -374,7 +402,7 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
           {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
           <Text className="freeform-canvas-title" size="sm" fw={600}>{$('自由画布')}</Text>
           {cloud?.task && <CanvasTaskBadge task={cloud.task} />}
-          {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} /> : <>
+          {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} saveGuard={saveGuard} /> : <>
           <CloudLibrary />
           <Text
             className="freeform-canvas-draft-status"
@@ -409,8 +437,10 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
             </Menu.Dropdown>
           </Menu>
         </Group>
-        {!embeddedInHost && (
-          <Group className="freeform-canvas-topbar-right" gap="xs" wrap="nowrap">
+        <Group className="freeform-canvas-topbar-right" gap="xs" wrap="nowrap">
+          {cloud?.task && onHistory && <SessionButton onClick={onHistory} />}
+          {cloud?.task && <FreeformTaskParams task={cloud.task} />}
+          {!embeddedInHost && (
             <Button
               className="freeform-canvas-back-button"
               size="xs"
@@ -420,10 +450,13 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
             >
               {$('返回短剧')}
             </Button>
-          </Group>
-        )}
+          )}
+        </Group>
       </Group>
       <div className="freeform-canvas-body" style={{ position: 'relative', height: 'calc(100vh - 56px)' }}>
+        {refreshError && <Alert className="freeform-refresh-error" pos="absolute" top={8} left={8} style={{ zIndex: 20 }} color="red">
+          {refreshError}<Button className="freeform-refresh-retry" variant="subtle" onClick={onRetry}>{$('重试')}</Button>
+        </Alert>}
         <Canvas className="app-canvas" ref={canvasApiRef} freeformSplit={freeformSplit} />
       </div>
       <ParamModal />

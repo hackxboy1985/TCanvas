@@ -28,7 +28,25 @@ const root = '/api/canvas/freeform/canvases'
 const canvasKey = z.string().regex(/^[A-Za-z0-9_-]+$/)
 /** 关联后台成片任务时返回的状态，普通自由画布没有 task 字段。 */
 const taskStatus = z.enum(['RUNNING', 'SUCCESS', 'FAILED', 'UNKNOWN'])
-const task = z.object({ runId: z.string().min(1), status: taskStatus })
+const task = z.object({
+  runId: z.string().min(1),
+  status: taskStatus,
+  stage: z.string().min(1),
+  entryKey: z.string().min(1),
+  skillKey: z.string().min(1),
+})
+const sessionEvent = z.object({
+  id, attemptId: id, at: z.number().int(), content: z.string(),
+  role: z.enum(['system', 'user', 'model', 'assistant', 'call', 'tool', 'result', 'error', 'status']),
+  tool: z.string().nullish(), callId: z.string().nullish(), resultType: z.string().nullish(),
+  eventType: z.string().nullish(), taskId: id.nullish(), taskType: z.string().nullish(),
+})
+const session = z.object({
+  sessionId: z.string().nullish(), status: taskStatus, stage: z.string(), events: sessionEvent.array(),
+  canViewDetails: z.boolean(), canCancel: z.boolean(), canRestart: z.boolean(), revision: z.number().int().nonnegative(),
+})
+export type RunSession = z.infer<typeof session>
+export type RunAction = 'cancel' | 'restart'
 const summary = z.object({ canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish() })
 const detail = summary.extend({ flow: snapshot, editable: z.boolean() })
 export type CanvasTaskStatus = z.infer<typeof taskStatus>
@@ -65,6 +83,25 @@ export async function resolveRunCanvas(runId: string, signal: AbortSignal): Prom
   if (!z.string().uuid().safeParse(runId).success) throw new Error($('运行编号无效'))
   const result = await request('/api/canvas/freeform/runs/' + runId, z.object({ canvasId: canvasKey }), { signal })
   return result.canvasId
+}
+
+/** 只读取该后台任务的会话，不通过编辑器聊天通道。 */
+export function getRunSession(runId: string, signal: AbortSignal): Promise<RunSession> {
+  return request('/api/canvas/freeform/runs/' + encodeURIComponent(runId) + '/session', session, { signal })
+}
+
+/** 仅在展开时读取本次调用的完整文本，授权沿用画布请求。 */
+export function getRunResult(runId: string, attemptId: string, callId: string | null | undefined, signal: AbortSignal, eventId: string) {
+  const query = new URLSearchParams(callId ? { attemptId, callId } : { attemptId, eventId })
+  return request('/api/lens/background-agent/results/' + encodeURIComponent(runId) + '?' + query,
+    z.object({ content: z.string() }), { signal })
+}
+
+/** 使用用户确认时看到的版本，冲突时不得自动重放操作。 */
+export async function changeRun(runId: string, action: RunAction, revision: number): Promise<void> {
+  await request('/api/canvas/freeform/runs/' + encodeURIComponent(runId) + '/' + action, z.unknown(), {
+    method: 'POST', body: JSON.stringify({ revision }),
+  })
 }
 
 function resource(canvasId: string): string {
