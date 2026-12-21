@@ -12,9 +12,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/react'
 import { toOssResponsiveUrl } from '../canvas/utils/ossResponsive'
-import { canvasHref, getCanvas, resolveRunCanvas, type CloudCanvas } from './freeformRun'
+import { canvasHref, getCanvas, resolveRunCanvas, type CanvasTask, type CloudCanvas } from './freeformRun'
 import { CloudLibrary, CloudSave } from './FreeformCloudControls'
-import { Alert, Button, Center, Group, Loader, Menu, Stack, Text } from '@mantine/core'
+import { Alert, Badge, Button, Center, Group, Loader, Menu, Modal, Stack, Text } from '@mantine/core'
 import {
   IconArrowLeft,
   IconFileText,
@@ -89,11 +89,46 @@ function PreviewNode({ data, id }: NodeProps): JSX.Element {
 
 const previewTypes = { preview: PreviewNode }
 
+/** 关联成片任务时在画布顶栏持续展示的状态文案。 */
+const TASK_LABELS: Record<CanvasTask['status'], string> = {
+  RUNNING: '成片任务执行中',
+  SUCCESS: '成片任务已完成',
+  FAILED: '成片任务失败',
+  UNKNOWN: '成片任务待核对',
+}
+
+/** 关联成片任务时在画布顶栏持续展示的状态颜色。 */
+const TASK_COLORS: Record<CanvasTask['status'], string> = {
+  RUNNING: 'yellow',
+  SUCCESS: 'green',
+  FAILED: 'red',
+  UNKNOWN: 'gray',
+}
+
+/** 画布顶栏的任务标识：普通自由画布不显示，关联后台成片任务的画布始终显示状态。 */
+function CanvasTaskBadge({ task, readOnly = false }: { task: CanvasTask; readOnly?: boolean }): JSX.Element {
+  return (
+    <Badge
+      className={`freeform-canvas-task-badge freeform-canvas-task-badge--${task.status.toLowerCase()}`}
+      color={TASK_COLORS[task.status]}
+      variant="light"
+      size="sm"
+      radius="sm"
+      title={task.runId}
+    >
+      {$(TASK_LABELS[task.status])}{readOnly ? ` · ${$('只读')}` : ''}
+    </Badge>
+  )
+}
+
 /** 只轮询正在执行的画布。可编辑后立即停止拉取，保护编辑器中的未保存内容。 */
 function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: string | null }): JSX.Element {
   const [canvas, setCanvas] = useState<CloudCanvas>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  // 只读画布关联成片任务时居中提示一次，避免用户把预览壳误认为编辑器故障
+  const [readOnlyNoticeOpen, setReadOnlyNoticeOpen] = useState(false)
+  const readOnlyNotified = useRef<string | null>(null)
   const embeddedInHost = isInHostIframe()
   useEffect(() => {
     const controller = new AbortController()
@@ -119,6 +154,13 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
       window.clearTimeout(timer)
     }
   }, [runId, canvasId, attempt])
+  // 成片任务执行中首次加载只读画布时弹出说明；轮询刷新不重复弹窗，任务结束后随只读分支一起卸载
+  useEffect(() => {
+    if (!canvas || canvas.editable || canvas.task?.status !== 'RUNNING'
+      || readOnlyNotified.current === canvas.canvasId) return
+    readOnlyNotified.current = canvas.canvasId
+    setReadOnlyNoticeOpen(true)
+  }, [canvas])
   if (canvas?.editable) return <CanvasEditor key={canvas.canvasId} cloud={canvas} />
   const flow = canvas?.flow
   return (
@@ -126,7 +168,9 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
       <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
           {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
-          <Text className="freeform-preview-title" fw={600}>{canvas?.name} {flow && $('只读 · 自动刷新')}</Text>
+          <Text className="freeform-preview-title" fw={600}>{canvas?.name}</Text>
+          {canvas?.task && <CanvasTaskBadge task={canvas.task} readOnly />}
+          {!canvas?.task && flow && <Text className="freeform-preview-title" fw={600}>{$('只读')}</Text>}
         </Group>
         <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
       </Group>
@@ -144,6 +188,30 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
           </Alert> : <Loader className="freeform-preview-loader" />}
         </Center>}
       </div>
+      <Modal
+        className="freeform-canvas-readonly-modal"
+        title={$('成片任务执行中，画布暂时只读')}
+        opened={readOnlyNoticeOpen}
+        onClose={() => setReadOnlyNoticeOpen(false)}
+        centered
+        size="sm"
+        closeOnClickOutside={false}
+      >
+        <Stack className="freeform-canvas-readonly-notice" gap="sm">
+          <Text className="freeform-canvas-readonly-detail" size="sm">
+            {$('这张画布关联的成片任务还没有结束，当前只能查看，不能编辑。任务完成后会自动进入编辑器，无需手动刷新。')}
+          </Text>
+          <Group className="freeform-canvas-readonly-actions" justify="flex-end" mt={4}>
+            <Button
+              className="freeform-canvas-readonly-confirm"
+              size="xs"
+              onClick={() => setReadOnlyNoticeOpen(false)}
+            >
+              {$('我知道了')}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </div>
   )
 }
@@ -305,6 +373,7 @@ function CanvasEditor({ cloud }: { cloud?: CloudCanvas }): JSX.Element {
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
           {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
           <Text className="freeform-canvas-title" size="sm" fw={600}>{$('自由画布')}</Text>
+          {cloud?.task && <CanvasTaskBadge task={cloud.task} />}
           {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} /> : <>
           <CloudLibrary />
           <Text

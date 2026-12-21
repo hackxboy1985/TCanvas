@@ -26,8 +26,13 @@ const snapshot = z.object({
 
 const root = '/api/canvas/freeform/canvases'
 const canvasKey = z.string().regex(/^[A-Za-z0-9_-]+$/)
-const summary = z.object({ canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative() })
+/** 关联后台成片任务时返回的状态，普通自由画布没有 task 字段。 */
+const taskStatus = z.enum(['RUNNING', 'SUCCESS', 'FAILED', 'UNKNOWN'])
+const task = z.object({ runId: z.string().min(1), status: taskStatus })
+const summary = z.object({ canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish() })
 const detail = summary.extend({ flow: snapshot, editable: z.boolean() })
+export type CanvasTaskStatus = z.infer<typeof taskStatus>
+export type CanvasTask = z.infer<typeof task>
 export type CanvasSummary = z.infer<typeof summary>
 export type CanvasFlow = { nodes: Node[]; edges: Edge[]; viewport: Viewport }
 export type CloudCanvas = CanvasSummary & { editable: boolean; flow: CanvasFlow }
