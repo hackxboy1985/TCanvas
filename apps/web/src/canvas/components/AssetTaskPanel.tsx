@@ -1,7 +1,9 @@
 import React from 'react'
+import { adoptFreeCanvasResult } from '../utils/adoptFreeCanvasResult'
 import { ActionIcon, Badge, Button, Group, Loader, Pagination, Select, Text } from '@mantine/core'
 import { IconArrowsMaximize, IconRefresh, IconX } from '@tabler/icons-react'
 import { CANVAS_NODE_ASSET_TYPE, LensAssetTaskStatus, listAssetImageTasks, listCanvasFreeNodeTasks, canViewTaskParams, type LensAssetTaskAdoptionTarget, type LensModelOption } from '../../api/lens'
+import { FreeCanvasTaskScope } from '../utils/freeCanvasTaskScope'
 import { getLensCanvasFlowId, readCanvasNodeAssetId } from '../utils/canvasNodeAssetId'
 import { readLensAssetTaskIdentity } from '../utils/lensAssetTaskIdentity'
 import { useRFStore } from '../store'
@@ -48,8 +50,9 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
   nodeId: string; data: Record<string, unknown>; onClose: () => void; onExpand?: () => void
 }) {
   const identity = readLensAssetTaskIdentity(data)
-  const dramaId = new URLSearchParams(window.location.search).get('dramaId')?.trim() || ''
-  const flowId = getLensCanvasFlowId()
+  const freeCanvasId = React.useContext(FreeCanvasTaskScope)
+  const dramaId = freeCanvasId === undefined ? new URLSearchParams(window.location.search).get('dramaId')?.trim() || '' : ''
+  const flowId = freeCanvasId === undefined ? getLensCanvasFlowId() : freeCanvasId ?? undefined
   const canvasNodeAssetId = readCanvasNodeAssetId(data)
   const assetId = identity?.assetId
   const assetType = identity?.assetType
@@ -124,13 +127,14 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
       setLoading(true)
       setError(null)
       try {
-        if (!dramaId) throw new Error($('缺少剧信息，无法查询任务'))
-        // 应用名解析表必须两个分支都加载：
+        if (!dramaId && freeCanvasId === undefined) throw new Error($('缺少剧信息，无法查询任务'))
+        if (!dramaId && (!flowId || !canvasNodeAssetId)) throw new Error($('画布节点缺少任务归属信息，无法查询任务'))
+        // 云端免剧任务直接使用任务返回的模型名，不依赖生图应用列表。剧画布两个分支都加载：
         // 自由节点（含局部修改等衍生节点）虽然查询不按应用筛选，但任务卡片要把 originAppId
         // 显示成用户选择的应用名；此前只在业务资产分支加载，自由节点恒为空数组，
         // 导致任务显示成「未匹配应用（73）」。loadLensAssetTaskApplications 空列表不抛错。
         // 该函数自带会话级缓存（并发去重 + 5 分钟 TTL），面板 5 秒轮询不会重复打接口。
-        const models = await loadLensAssetTaskApplications()
+        const models = dramaId ? await loadLensAssetTaskApplications() : []
         if (disposed) return
         setApplications(models)
         // 画布自由节点（含衍生节点）：按节点自身的归属三元组查询，只查本节点的任务
@@ -141,6 +145,7 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
             sceneId: flowId,
             assetType: CANVAS_NODE_ASSET_TYPE,
             assetId: canvasNodeAssetId,
+            taskStatus: status,
             pageNum: page,
             pageSize: PAGE_SIZE,
           })
@@ -148,10 +153,10 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
           // 节点复用数字ID时，旧节点的历史任务会挂在同一 assetId 下，按节点入画布时间过滤
           const freeRows: PanelTaskRecord[] = filterTasksAfterNodeCreated(
             Array.isArray(freeResult.rows) ? freeResult.rows : [],
-            data.nodeCreatedAt,
+            dramaId ? data.nodeCreatedAt : undefined,
           )
           setRecords(freeRows)
-          setTotal(freeRows.length)
+          setTotal(dramaId ? freeRows.length : freeResult.total)
           if (freeRows.some((record) => PENDING_STATUSES.has(record.taskStatus || record.status || ''))) {
             timer = setTimeout(() => { void query() }, POLL_INTERVAL_MS)
           }
@@ -188,7 +193,7 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
     setTotal(0)
     void query()
     return () => { disposed = true; if (timer) clearTimeout(timer) }
-  }, [assetId, assetType, canvasNodeAssetId, flowId, dramaId, page, status, refresh])
+  }, [assetId, assetType, canvasNodeAssetId, flowId, freeCanvasId, dramaId, page, status, refresh])
 
   return (
     <aside className="lens-asset-task-panel nodrag nopan nowheel" aria-label={ $('资产任务列表') }
@@ -219,8 +224,10 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
         {error && <Button className="lens-asset-task-panel__retry" size="compact-xs" variant="subtle" onClick={() => setRefresh((value) => value + 1)}>{ $('重新加载') }</Button>}
         {!error && loading && records.length === 0 && <Loader className="lens-asset-task-panel__loading" size="sm" />}
         {!error && !loading && records.length === 0 && <Text className="lens-asset-task-panel__empty" size="sm">{ $('暂无任务记录') }</Text>}
-        {records.map((record, index) => <AssetTaskPanelCard key={record.id || index} record={record} derivedLabel={record.derivedLabel} applicationName={resolveLensTaskApplicationName(record.originAppId, applications)} canViewParams={canViewParams}
-          target={adoptTarget} onAdoptNodeImage={canAdoptToNode ? handleAdoptNodeImage : undefined} />)}
+        {records.map((record, index) => <AssetTaskPanelCard key={record.id || index} record={record} derivedLabel={record.derivedLabel} applicationName={!dramaId && record.moduleName ? record.moduleName : resolveLensTaskApplicationName(record.originAppId, applications)} canViewParams={canViewParams}
+          target={adoptTarget} nodeVideo={!!freeCanvasId && data.kind === 'video'}
+          onAdoptNodeImage={canAdoptToNode ? (freeCanvasId && data.kind === 'video'
+            ? resultUrl => adoptFreeCanvasResult({ nodeId, resultType: 'video', resultUrl }) : handleAdoptNodeImage) : undefined} />)}
       </div>
       {total > PAGE_SIZE && <Pagination className="lens-asset-task-panel__pagination" size="xs" siblings={0} boundaries={1}
         total={Math.ceil(total / PAGE_SIZE)} value={page} onChange={setPage} />}

@@ -50,6 +50,7 @@ import {
 } from '../canvas/nodes/storyboardUtils'
 import { resolveTaskErrorDisplay } from './taskErrorClassifier'
 import { $, $t } from '../canvas/i18n'
+import { runFreeformVideo } from './freeformVideoRunner'
 import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import { mergeExecutionPromptSequence } from './promptAssembly'
 import {
@@ -2959,11 +2960,13 @@ function beginQueuedRun(ctx: RunnerContext) {
 }
 
 export async function runNodeRemote(id: string, get: Getter, set: Setter) {
-  // 自由节点画布：无剧上下文，Layout 的 runTaskByCanvas 生图/生视频链路不可用（需要 dramaId/style_config）；
-  // 这里直接显式失败，避免落到 tapcanvas /public/tasks 后只报网络错误。
+  // 自由画布无剧上下文，禁止落入项目模型或通用厂商任务链路。
   if (isFreeformCanvasMode()) {
-    const message = $('自由画布暂不支持生图/生视频任务，请在项目画布中执行')
     const state = get()
+    if (state.nodes.find((node: Node) => node.id === id)?.data.kind === 'video') {
+      return runFreeformVideo(id, get)
+    }
+    const message = $('自由画布暂不支持此类任务，请在项目画布中执行')
     state.setNodeStatus?.(id, 'error', { progress: 0, lastError: message })
     state.appendLog?.(id, `[${nowLabel()}] error: ${message}`)
     if (!state.isCanceled?.(id)) {
@@ -3867,6 +3870,8 @@ async function runGenericVideoTask(ctx: RunnerContext, options: GenericVideoTask
 }
 
 export async function syncGenericVideoNodeOnce(id: string, get: Getter) {
+  // 自由画布的接续查询由云画布挂载时统一启动，禁止另走通用查询接口。
+  if (isFreeformCanvasMode()) return
   const runTokenAtStart = readNodeRunToken(get, id)
   const ctx = buildRunnerContext(id, get)
   if (!ctx || !ctx.isVideoTask) return

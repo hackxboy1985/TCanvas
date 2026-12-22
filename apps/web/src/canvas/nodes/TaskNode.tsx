@@ -162,7 +162,6 @@ import { VeoImageModal } from './taskNode/components/VeoImageModal'
 import { VideoResultModal } from './taskNode/VideoResultModal'
 import { renderFeatureBlocks } from './taskNode/featureRenderers'
 import { REMOTE_IMAGE_URL_REGEX, isRemoteUrl, normalizeClipRange, pickOnlyBookId, syncDraftWithExternalValue } from './taskNode/utils'
-import { runNodeRemote } from '../../runner/remoteRunner'
 import {
   appendReferenceAliasSlotPrompt,
   buildAssetRefId,
@@ -207,6 +206,7 @@ import {
 import { appendImageEditFocusGuidePrompt } from './taskNode/imageEditFocusGuide'
 import {
   collectOrderedUpstreamReferenceItems,
+  collectUpstreamReferenceStripItems,
   extractNodePrimaryAssetReference,
   getNodeLabel,
   type OrderedUpstreamReferenceItem,
@@ -238,6 +238,9 @@ import {
 import { useCanvasRenderContext } from '../CanvasRenderContext'
 import { getCanvasTaskStatus, runTaskByCanvas } from '../../api/lens'
 import { ensureCanvasNodeAssetId, getLensCanvasFlowId, readCanvasNodeAssetId } from '../utils/canvasNodeAssetId'
+import { isFreeformCanvasMode } from '../../utils/freeformCanvasMode'
+import { useFreeformVideoRun } from './taskNode/useFreeformVideoRun'
+import { freeformVideoControls, resolveFreeformVideo } from './taskNode/freeformVideo'
 import { isLensMode, readLensModelQualities } from '../../config/useModelOptions'
 import { $, $t } from '../i18n'
 import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
@@ -1394,6 +1397,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const isProjectDocNode = false
   const isPlainTextNode = coreKind === 'text'
   const isVideoNode = coreKind === 'video'
+  const freeVideo = kind === 'video' && isFreeformCanvasMode()
   const isStoryboardEditorNode = hasStoryboardEditor
   const presetType = React.useMemo<LlmNodePresetType>(
     () => inferNodePresetType({ isVideoNode, hasImage, hasImageResults }),
@@ -3213,6 +3217,8 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
       ? imageModel
       : modelKey
   const modelList = useModelOptions(kind as NodeKind)
+  const freeParams = React.useMemo(() => freeVideo ? resolveFreeformVideo(modelList, data) : null,
+    [freeVideo, modelList, data])
   const modelMenuOptions = React.useMemo<ModelOption[]>(() => {
     if (modelList.length) {
       return modelList.map((option) => ({
@@ -4575,7 +4581,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     ? !videoFramingControlledBySize && (hasOrientation || configuredOrientationOptions.length > 0)
     : hasOrientation
   React.useEffect(() => {
-    if (!modelList.length) return
+    if (freeVideo || !modelList.length) return
     /**
      * 模型选择优先级：剧配置 > 节点已有值 > 模型接口默认首项
      *
@@ -4666,7 +4672,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   }, [data, isStoryboardNode, isVideoNode, lensProjectConfig])
 
   React.useEffect(() => {
-    if (!isVideoNode || !videoModelConfig) return
+    if (freeVideo || !isVideoNode || !videoModelConfig) return
 
     const patch: Record<string, unknown> = {}
     /**
@@ -4775,7 +4781,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   }, [aspect, id, imageModelConfig, imageResolution, imageSize, isVideoNode, lensProjectConfig, updateNodeData])
 
   React.useEffect(() => {
-    if (!isVideoNode) return
+    if (freeVideo || !isVideoNode) return
     const storedVideoResolution = typeof (data as Record<string, unknown>)?.videoResolution === 'string'
       ? normalizeVideoResolution((data as Record<string, unknown>)?.videoResolution)
       : ''
@@ -4822,7 +4828,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
 
   React.useEffect(() => {
     if (!isVideoNode) return
-    if (existingVideoVendor || !videoModel) return
+    if (freeVideo || existingVideoVendor || !videoModel) return
     const vendor = findVendorForModel(videoModel)
     if (vendor) {
       updateNodeData(id, { videoModelVendor: vendor })
@@ -4929,7 +4935,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   }, [id, isVideoNode, updateNodeData, videoHd])
 
   React.useEffect(() => {
-    if (!isVideoNode || !hasDuration) return
+    if (freeVideo || !isVideoNode || !hasDuration) return
     const allowed = durationOptions
       .map((opt) => Number(opt.value))
       .filter((v) => Number.isFinite(v) && v > 0)
@@ -5531,6 +5537,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     orientationRef,
   ])
 
+  const freeRun = useFreeformVideoRun(id, freeVideo, data)
   const runNode = () => {
     if (isPlainTextNode) {
       updateNodeData(id, { prompt })
@@ -5538,6 +5545,12 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     }
     let nextPrompt = (prompt || (data as any)?.prompt || '').trim()
     const patch: Record<string, unknown> = {}
+    if (freeVideo) {
+      if (!freeParams) return toast($('请选择可用的视频模型'), 'warning')
+      if (!freeParams.params.duration) return toast($('请选择视频时长'), 'warning')
+      void freeRun.run(nextPrompt, freeParams.params)
+      return
+    }
     const featurePatch = buildFeaturePatch(nextPrompt)
     Object.assign(patch, featurePatch)
     if (hasImage) {
@@ -5862,7 +5875,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const serializedUpstreamReferenceItems = useRFStore(
     React.useCallback((state) => {
       if (!showUpstreamReferenceStrip) return ''
-      const items = collectOrderedUpstreamReferenceItems(state.nodes, state.edges, id)
+      const items = collectUpstreamReferenceStripItems(state.nodes, state.edges, id)
       if (items.length === 0) return ''
       return items.map((item) => JSON.stringify(item)).join('\n')
     }, [id, showUpstreamReferenceStrip]),
@@ -8564,6 +8577,24 @@ const rewritePromptWithCharacters = React.useCallback(
         disabled: viewOnly,
       }
     : null
+  // 自由视频不走厂商参数菜单：两个浮层均按分镜模型能力显示，避免普通工具栏隐藏时长。
+  const freeVideoToolbar = freeVideo ? {
+    summaryModelLabel: freeParams?.model.label ?? $('请选择视频模型'),
+    modelList: modelList.filter(item => !item.disabled),
+    showModelMenu: true,
+    isRunning: freeRun.busy,
+    onCancelRun: undefined,
+    onModelChange: (videoAppId: string) => {
+      const next = resolveFreeformVideo(modelList, { ...data, videoAppId })
+      if (next) updateNodeData(id, next.params)
+    },
+    showTimeMenu: false,
+    showResolutionMenu: false,
+    showOrientationMenu: false,
+    showSampleMenu: false,
+    mappedControls: freeParams ? freeformVideoControls(freeParams, params => updateNodeData(id, params)) : [],
+    requiredCreditsLabel: freeParams?.credits == null ? $('积分未配置') : $t('{{v1}}积分', { v1: freeParams.credits }),
+  } : {}
   const controlChipsNode = !isPlainTextNode ? (
     <ControlChips
       summaryChipStyles={summaryChipStyles}
@@ -8626,6 +8657,7 @@ const rewritePromptWithCharacters = React.useCallback(
       requiredCreditsLabel={requiredCreditsLabel}
       onCancelRun={handleCancelRun}
       onRun={runNode}
+      {...freeVideoToolbar}
     />
   ) : null
   const mediaFocusControlChipsNode = useMediaFocusToolbar && !isPlainTextNode ? (
@@ -8683,6 +8715,7 @@ const rewritePromptWithCharacters = React.useCallback(
       requiredCreditsLabel={requiredCreditsLabel}
       onCancelRun={handleCancelRun}
       onRun={runNode}
+      {...freeVideoToolbar}
     />
   ) : null
   const showVeoImageControls = Boolean(isVideoNode && resolvedVideoVendor === 'veo')

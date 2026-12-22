@@ -273,6 +273,21 @@ export function collectOrderedUpstreamReferenceItems(
   targetId: string,
   maxImageSources: number = DEFAULT_UPSTREAM_IMAGE_SOURCE_LIMIT,
 ): OrderedUpstreamReferenceItem[] {
+  return buildReferenceItems(nodes, edges, targetId, maxImageSources, false)
+}
+
+/** 视频弹窗按实际入边展示所有图片资产；未出图的卡片只供展示，不进入生成引用。 */
+export function collectUpstreamReferenceStripItems(nodes: Node[], edges: Edge[], targetId: string): OrderedUpstreamReferenceItem[] {
+  const target = nodes.find(node => node.id === targetId)
+  if (!isVideoReferenceNodeKind(getTrimmedString(target?.data.kind))) {
+    return collectOrderedUpstreamReferenceItems(nodes, edges, targetId)
+  }
+  return buildReferenceItems(nodes, edges, targetId, Number.POSITIVE_INFINITY, true)
+}
+
+function buildReferenceItems(
+  nodes: Node[], edges: Edge[], targetId: string, maxImageSources: number, videoStrip: boolean,
+): OrderedUpstreamReferenceItem[] {
   const { imageSources, videoTailSource } = collectOrderedUpstreamMediaSources(nodes, edges, targetId, maxImageSources)
   const items: OrderedUpstreamReferenceItem[] = []
 
@@ -289,8 +304,9 @@ export function collectOrderedUpstreamReferenceItems(
 
   imageSources.forEach(({ edgeId, node }) => {
     const previewUrl = pickPrimaryImageFromNode(node)
-    if (!isRemoteUrl(previewUrl)) return
     const kind = getTrimmedString(getNodeDataRecord(node).kind)
+    // 自由画布的角色、场景和道具也是图片节点，不要求拥有剧集投影身份。
+    if (!isRemoteUrl(previewUrl) && !(videoStrip && kind === 'image' && (!previewUrl || previewUrl.startsWith('/')))) return
     items.push({
       edgeId,
       sourceNodeId: node.id,

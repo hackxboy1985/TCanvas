@@ -9,7 +9,11 @@
  * <p>本地模式草稿保存在本机浏览器（localStorage，按 Lens userId 隔离），刷新/重开可恢复；
  * 云端模式读写 /api/canvas/freeform/canvases。嵌入态左上角显示「返回列表」回 Lens 画布首页，不显示画布内「返回短剧」。</p>
  */
-import { useEffect, useRef, useState } from 'react'
+import { FreeCanvasTaskScope, freeCanvasTaskId } from '../canvas/utils/freeCanvasTaskScope'
+import { readCanvasNodeAssetId } from '../canvas/utils/canvasNodeAssetId'
+import { adoptFreeCanvasResult } from '../canvas/utils/adoptFreeCanvasResult'
+import { TaskResultDrawer, type TaskResultTarget } from '../canvas/components/TaskResultDrawer'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/react'
 import { toOssResponsiveUrl } from '../canvas/utils/ossResponsive'
 import { canvasHref, getCanvas, resolveRunCanvas, type CanvasTask, type CloudCanvas } from './freeformRun'
@@ -247,6 +251,15 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
   refreshError?: string; onRetry?: () => void
 }): JSX.Element {
   const freeformSplit = useFreeformSplit()
+  const canvasId = freeCanvasTaskId(cloud?.canvasId)
+  const [taskTarget, setTaskTarget] = useState<TaskResultTarget | null>(null)
+  const openTaskResult = useCallback((nodeId: string) => {
+    const data = useRFStore.getState().nodes.find(node => node.id === nodeId)?.data
+    setTaskTarget({
+      nodeId, kind: 'canvas', title: String(data?.label || data?.title || $('画布节点')), dramaId: '',
+      canvasFlowId: canvasId ?? undefined, canvasNodeAssetId: readCanvasNodeAssetId(data) ?? undefined,
+    })
+  }, [canvasId])
   const addNode = useRFStore((state) => state.addNode)
   const load = useRFStore((state) => state.load)
   const clearSelection = useRFStore((state) => state.clearSelection)
@@ -457,7 +470,11 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
         {refreshError && <Alert className="freeform-refresh-error" pos="absolute" top={8} left={8} style={{ zIndex: 20 }} color="red">
           {refreshError}<Button className="freeform-refresh-retry" variant="subtle" onClick={onRetry}>{$('重试')}</Button>
         </Alert>}
-        <Canvas className="app-canvas" ref={canvasApiRef} freeformSplit={freeformSplit} />
+        <FreeCanvasTaskScope.Provider value={canvasId}>
+          <Canvas className="app-canvas" ref={canvasApiRef} freeformSplit={freeformSplit}
+            onOpenTaskResult={canvasId ? openTaskResult : undefined} />
+        </FreeCanvasTaskScope.Provider>
+        {taskTarget && <TaskResultDrawer target={taskTarget} onAdoptResult={adoptFreeCanvasResult} opened onClose={() => setTaskTarget(null)} />}
       </div>
       <ParamModal />
       <PreviewModal />

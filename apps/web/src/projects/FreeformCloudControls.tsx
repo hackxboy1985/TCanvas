@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject, RefObject } from 'react'
 import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core'
 import type { CanvasHandle } from '../canvas/Canvas'
+import { bindFreeformVideoCanvas } from '../runner/freeformVideoRunner'
 import { useRFStore } from '../canvas/store'
 import { useUIStore } from '../ui/uiStore'
 import { sanitizeFlowValueForPersistence } from '../canvas/utils/persistenceSanitizer'
@@ -97,9 +98,12 @@ export function CloudSave({ initial, editor, saveGuard }: {
       event.preventDefault()
       event.returnValue = true
     }
+    // 视频提交与手动保存共用版本、互斥锁和未保存基线，只有当前可编辑画布可发起。
+    const unbindVideo = bindFreeformVideoCanvas(initial, save, useRFStore.getState)
     window.addEventListener('beforeunload', guard)
     return () => {
       window.clearTimeout(timer)
+      unbindVideo()
       if (saveGuard) saveGuard.current = null
       for (const name of interactions) window.removeEventListener(name, finishInitialization, true)
       stopGraph()
@@ -109,7 +113,7 @@ export function CloudSave({ initial, editor, saveGuard }: {
   }, [initial, editor, saveGuard])
 
   const save = async () => {
-    if (busy.current) return
+    if (busy.current) throw new Error($('画布正在保存，请稍后再试'))
     busy.current = true
     setSaving(true)
     setError('')
@@ -120,8 +124,10 @@ export function CloudSave({ initial, editor, saveGuard }: {
       version.current = result.version
       baseline.current = submitted
       setDirty(JSON.stringify(currentFlow(editor.current, initial.flow)) !== submitted)
+      return result
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : $('保存失败'))
+      throw reason
     } finally {
       busy.current = false
       setSaving(false)
@@ -131,7 +137,7 @@ export function CloudSave({ initial, editor, saveGuard }: {
     <Text className="freeform-cloud-status" role="status" size="xs" c={error ? 'red' : 'dimmed'}>
       {error || (dirty ? $('未保存') : $('已同步'))}
     </Text>
-    <Button className="freeform-save-button" size="xs" loading={saving} onClick={save}>{$('保存到云端')}</Button>
+    <Button className="freeform-save-button" size="xs" loading={saving} onClick={() => { void save().catch(reason => console.error('[freeform] 保存失败', reason)) }}>{$('保存到云端')}</Button>
     <Button className="freeform-local-link" size="xs" variant="light" component="a" href={canvasHref()}>{$('本地草稿')}</Button>
   </Group>
 }

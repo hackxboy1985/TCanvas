@@ -10,13 +10,21 @@ vi.mock('../../src/config/useModelOptions', async (original) => {
     { value: '201', label: '视频模型甲', unitConsume: 10, resolutions: ['720p', '1080p'], creditPricing: { perSecond: true, cost: 10, resolutionPrices: { '720p': 10, '1080p': 23 } } },
     { value: '202', label: '视频模型乙', unitConsume: 7, resolutions: ['1080p'], creditPricing: { perSecond: true, cost: 7, resolutionPrices: { '1080p': 14 } } },
   ])
-  return { ...actual, useModelOptions: () => models }
+  return { ...actual, useLensModelOptions: () => models }
 })
-vi.mock('../../src/canvas/store', () => ({ useRFStore: { getState: () => ({ nodes: [], updateNodeData: vi.fn() }) } }))
+vi.mock('../../src/canvas/store', () => {
+  const state = { nodes: [], edges: [], updateNodeData: vi.fn() }
+  const useRFStore = (selector: (value: typeof state) => unknown) => selector(state)
+  return { useRFStore: Object.assign(useRFStore, { getState: () => state }) }
+})
 const { openTaskResult, setCenter } = vi.hoisted(() => ({ openTaskResult: vi.fn(), setCenter: vi.fn() }))
-vi.mock('../../src/canvas/CanvasRenderContext', () => ({ useCanvasRenderContext: () => ({ onOpenTaskResult: openTaskResult }) }))
+import { setLanguage } from '../../src/canvas/i18n'
+setLanguage('zh')
+const editing = vi.hoisted(() => ({ editingNodeId: '' }))
+vi.mock('../../src/canvas/CanvasRenderContext', () => ({ useCanvasRenderContext: () => ({ ...editing,  onOpenTaskResult: openTaskResult }) }))
 vi.mock('../../src/api/lens', () => ({ editStoryboard: vi.fn().mockResolvedValue({}), clearStoryboardSpeaker: vi.fn(), submitShotVideo: vi.fn() }))
 vi.mock('@xyflow/react', () => ({
+  useStore: (selector: (state: Record<string, unknown>) => unknown) => selector({}),
   Handle: () => null, Position: { Bottom: 'bottom', Top: 'top', Left: 'left', Right: 'right' },
   NodeToolbar: ({ children }: { children: React.ReactNode }) => <div className="test-shot-toolbar">{children}</div>,
   useReactFlow: () => ({ getNode: () => ({ position: { x: 100, y: 200 }, width: 800, height: 450 }), setCenter }),
@@ -72,23 +80,26 @@ describe('分镜节点底部视频积分联动', () => {
   })
   it('选中节点时工具栏不滚动，长提示词留在固定行数编辑框中', () => {
     const props = { id: 'shot-scroll', data: { prompt: '长提示词'.repeat(100), scriptContent: '短剧本' }, selected: true } as React.ComponentProps<typeof LensShotNode>
+    editing.editingNodeId = props.id
     const { container } = render(<MantineProvider><LensShotNode {...props} /></MantineProvider>)
     const frame = container.querySelector<HTMLElement>('.test-shot-toolbar .tc-task-node__toolbar-frame')
-    const editor = container.querySelector<HTMLTextAreaElement>('.lens-shot-prompt-editor textarea')
+    const editor = () => container.querySelector<HTMLElement>('.lens-shot-prompt-editor')
     expect(frame?.style.overflow).toBe('visible')
     expect(frame?.style.maxHeight).toBe('')
-    expect(editor?.rows).toBe(7)
-    expect(editor?.value).toBe('长提示词'.repeat(100))
+    expect(editor()?.style.minHeight).toBe('calc(7 * 1.6em + 16px)')
+    expect(editor()?.style.maxHeight).toBe(editor()?.style.minHeight)
+    expect(editor()?.textContent).toBe('长提示词'.repeat(100))
     fireEvent.click(screen.getByLabelText('提示词'))
-    expect(editor?.value).toBe('短剧本')
+    expect(editor()?.textContent).toBe('短剧本')
     expect(frame?.style.overflow).toBe('visible')
     fireEvent.click(screen.getByLabelText('提示词'))
-    expect(editor?.value).toBe('长提示词'.repeat(100))
+    expect(editor()?.textContent).toBe('长提示词'.repeat(100))
     expect(frame?.style.overflow).toBe('visible')
   })
   it('工具栏任务结果入口复用当前分镜的抽屉回调', () => {
     openTaskResult.mockClear()
     const props = { id: 'shot-42', data: { model: '201', time: 5 }, selected: true } as React.ComponentProps<typeof LensShotNode>
+    editing.editingNodeId = props.id
     const { container } = render(<MantineProvider><LensShotNode {...props} /></MantineProvider>)
     const button = container.querySelector<HTMLButtonElement>('.lens-shot-task-results')
     expect(button?.textContent).toBe('任务结果')
@@ -98,6 +109,7 @@ describe('分镜节点底部视频积分联动', () => {
   })
   it('切分辨率、生成秒数、模型后更新实际显示的总积分', () => {
     const props = { id: 'shot-1', data: { model: '201', resolution: '720p', time: 5 }, selected: true } as React.ComponentProps<typeof LensShotNode>
+    editing.editingNodeId = props.id
     render(<MantineProvider><LensShotNode {...props} /></MantineProvider>)
     expect(screen.getByText('50 积分')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('分辨率'), { target: { value: '1080p' } })

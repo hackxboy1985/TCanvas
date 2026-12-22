@@ -64,7 +64,7 @@ type ControlChipsProps = {
     disabled?: boolean
   } | null
   requiredCreditsLabel?: string | null
-  onCancelRun: () => void
+  onCancelRun?: () => void
   onRun: () => void
   /** 提交按钮前的提示词操作，不与执行节点混为一个动作。 */
   promptActions?: React.ReactNode
@@ -394,7 +394,7 @@ export function ControlChips({
               {requiredCreditsLabel}
             </span>
           )}
-          {isRunning && (
+          {isRunning && onCancelRun && (
             <ActionIcon className="control-chips-stop" size="md" variant="light" color="red" title={$("停止当前任务")} onClick={onCancelRun}>
               <IconPlayerStop className="control-chips-stop-icon" size={16} />
             </ActionIcon>

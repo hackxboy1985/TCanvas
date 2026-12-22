@@ -5,6 +5,7 @@ import { useUIStore } from '../../ui/uiStore'
 import { toast } from '../../ui/toast'
 import { IconCopy, IconEye } from '@tabler/icons-react'
 import { AssetTaskAdoptButton, AssetTaskNodeImageAdoptButton } from './AssetTaskAdoptButton'
+import { taskMediaType } from '../utils/freeCanvasTaskScope'
 import { toOssResponsiveUrl } from '../utils/ossResponsive'
 import { $, $t } from '../i18n'
 
@@ -64,7 +65,8 @@ function safeMediaUrl(value: unknown): string {
  *
  * @param derivedLabel 衍生节点任务的来源标签（角度修改/打光调整/自定义编辑）；为空表示原资产任务
  */
-export function AssetTaskPanelCard({ record, canViewParams, target, applicationName, derivedLabel, onAdoptNodeImage }: {
+export function AssetTaskPanelCard({ record, canViewParams, target, applicationName, derivedLabel, onAdoptNodeImage, nodeVideo }: {
+  nodeVideo?: boolean
   record: LensTaskRecord; applicationName: string; canViewParams: boolean; target?: LensAssetTaskAdoptionTarget; derivedLabel?: string
   /** 画布自由节点/衍生节点的采纳回调：把该结果设为节点自身当前图（无业务实体可落库时使用） */
   onAdoptNodeImage?: (imageUrl: string) => void
@@ -82,13 +84,13 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
       const results = parseJson(record.results)
       if (Array.isArray(results)) for (const result of results) {
         const url = safeMediaUrl(isRecord(result) ? result.url : result)
-        if (url) media.push({ url, type: isRecord(result) && result.type === 'video' ? 'video' : 'image',
+        if (url) media.push({ url, type: isRecord(result) && result.type === 'video' ? 'video' : taskMediaType(url, record.fileType),
           thumbnail: isRecord(result) ? safeMediaUrl(result.thumbnail) : undefined })
       }
     } catch { errors.push($('结果数据格式异常')) }
     if (!media.length) for (const value of record.fileUrl?.split(',') || []) {
       const url = safeMediaUrl(value)
-      if (url) media.push({ url, type: 'image' })
+      if (url) media.push({ url, type: taskMediaType(url, record.fileType) })
     }
     try {
       const params = parseJson(rawParams)
@@ -109,7 +111,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
       }
     } catch { errors.push($('任务参数格式异常')) }
     return { media, references, ratio, parameters, errors }
-  }, [record.results, record.fileUrl, record.referenceImages, rawParams])
+  }, [record.results, record.fileUrl, record.fileType, record.referenceImages, rawParams])
   const failed = [LensAssetTaskStatus.Failed, 'ERROR', 'SYNC_FAILED'].includes(status)
   const pending = ['CREATE', 'CREATED', 'QUEUED', 'RUNNING', 'SYNCING'].includes(status)
   const copyPrompt = async (): Promise<void> => {
@@ -147,7 +149,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
       {details.errors.map((error) => <Text className="lens-asset-task-panel__error" key={error} size="xs" c="red">{error}</Text>)}
       <Group className="lens-asset-task-panel__actions" gap={6}>
         {target && <AssetTaskAdoptButton target={target} images={details.media.filter((media) => media.type === 'image' && /^https?:/.test(media.url)).map((media) => media.url)} />}
-        {!target && onAdoptNodeImage && <AssetTaskNodeImageAdoptButton images={details.media.filter((media) => media.type === 'image' && /^https?:/.test(media.url)).map((media) => media.url)} onAdopt={onAdoptNodeImage} />}
+        {!target && onAdoptNodeImage && <AssetTaskNodeImageAdoptButton video={nodeVideo} images={details.media.filter((media) => media.type === (nodeVideo ? 'video' : 'image') && /^https?:/.test(media.url)).map((media) => media.url)} onAdopt={onAdoptNodeImage} />}
         {!!record.prompt && <Button className="lens-asset-task-panel__copy" size="compact-xs" variant="outline" color="gray" leftSection={<IconCopy className="lens-asset-task-panel__copy-icon" size={13} />} onClick={() => { void copyPrompt() }}>{ $('复制提示词') }</Button>}
         {canViewParams && rawParams && <Button className="lens-asset-task-panel__params" size="compact-xs" variant="light" color="gray" leftSection={<IconEye className="lens-asset-task-panel__params-icon" size={13} />} onClick={() => setParamsOpened(true)}>{ $('查看参数') }</Button>}
       </Group>

@@ -6423,6 +6423,15 @@ body {
   transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 
+.tc-task-node__upstream-reference-card--pending {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  cursor: grab;
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.2;
+}
+
 .tc-task-node__upstream-reference-card:active {
   cursor: grabbing;
 }

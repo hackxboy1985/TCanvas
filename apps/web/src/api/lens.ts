@@ -554,7 +554,9 @@ export interface LensTaskRecord {
   taskStatus?: string
   /** 状态（分镜生视频任务字段名） */
   status?: string
-  /** 结果图 URL（多张以逗号分隔） */
+  /** 任务结果文件类型 */
+  fileType?: string
+  /** 结果媒体 URL（多张以逗号分隔） */
   fileUrl?: string
   /** 结果 JSON 数组（含 type/url/thumbnail） */
   results?: string
@@ -1508,7 +1510,8 @@ export const CANVAS_NODE_ASSET_TYPE = 10
 
 /** 画布任务结果查询参数（任务结果展开） */
 export interface LensTaskQueryParams {
-  /** 剧ID，用于后端权限校验（非管理员必须传，否则只能查到自己提交的任务） */
+  taskStatus?: LensAssetTaskStatus
+  /** 剧画布传剧ID，免剧画布仅允许精确查询单个节点。 */
   dramaId: string
   /**
    * 画布自由节点的归属三元组之一：画布 flowId。
@@ -1612,8 +1615,13 @@ export async function canViewTaskParams(): Promise<boolean> {
  * @returns 任务列表 + 总数
  */
 export async function listCanvasFreeNodeTasks(params: LensTaskQueryParams): Promise<LensTaskPage> {
+  if (!params.dramaId && (params.assetType !== CANVAS_NODE_ASSET_TYPE || !Number.isSafeInteger(params.sceneId)
+      || !params.sceneId || params.sceneId <= 0 || !Number.isSafeInteger(Number(params.assetId)) || Number(params.assetId) <= 0)) {
+    throw new Error('画布节点缺少任务归属信息，无法查询任务')
+  }
   const body: Record<string, unknown> = {
-    dramaId: params.dramaId,
+    ...(params.dramaId ? { dramaId: params.dramaId } : { noDramaId: true }),
+    taskStatus: params.taskStatus || undefined,
     pageNum: params.pageNum ?? 1,
     pageSize: params.pageSize ?? 20,
   }

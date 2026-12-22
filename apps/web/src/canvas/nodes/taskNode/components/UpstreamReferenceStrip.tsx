@@ -59,6 +59,7 @@ export function UpstreamReferenceStrip({
             <div
               className={[
                 'tc-task-node__upstream-reference-card',
+                !item.previewUrl ? 'tc-task-node__upstream-reference-card--pending' : '',
                 draggedEdgeId === item.edgeId ? 'tc-task-node__upstream-reference-card--dragging' : '',
               ].join(' ')}
               title={item.label}
@@ -75,6 +76,7 @@ export function UpstreamReferenceStrip({
                 // 单击打开站内大图预览（原图）；拖拽排序结束不会触发 click，删除按钮已 stopPropagation，互不冲突
                 event.preventDefault()
                 event.stopPropagation()
+                if (!item.previewUrl) return
                 useUIStore.getState().openPreview({ url: item.previewUrl, kind: 'image', name: item.label })
               }}
               onDragOver={(event) => {
@@ -89,27 +91,33 @@ export function UpstreamReferenceStrip({
                 onReorder(sourceEdgeId, item.edgeId)
               }}
             >
-              <ManagedImage
-                className="tc-task-node__upstream-reference-image"
-                src={item.previewUrl}
-                alt={item.label}
-                kind="preview"
-                variantKey="preview"
-                priority="prefetch"
-                ownerNodeId={targetNodeId}
-                ownerSurface="task-node-upstream-reference"
-                ownerRequestKey={`task-node-upstream-reference:${targetNodeId}:${item.edgeId}`}
-                loading="lazy"
-                decoding="async"
-                fetchPriority="low"
-                referrerPolicy="no-referrer"
-              />
-              <span className="tc-task-node__upstream-reference-drag-handle" aria-hidden="true">
-                <IconGripVertical size={10} stroke={1.8} />
-              </span>
-              <span className="tc-task-node__upstream-reference-order">
-                {index + 1}
-              </span>
+              {item.previewUrl ? (
+                <>
+                  <ManagedImage
+                    className="tc-task-node__upstream-reference-image"
+                    src={item.previewUrl}
+                    alt={item.label}
+                    kind="preview"
+                    variantKey="preview"
+                    priority="prefetch"
+                    ownerNodeId={targetNodeId}
+                    ownerSurface="task-node-upstream-reference"
+                    ownerRequestKey={`task-node-upstream-reference:${targetNodeId}:${item.edgeId}`}
+                    loading="lazy"
+                    decoding="async"
+                    fetchPriority="low"
+                    referrerPolicy="no-referrer"
+                  />
+                  <span className="tc-task-node__upstream-reference-drag-handle" aria-hidden="true">
+                    <IconGripVertical size={10} stroke={1.8} />
+                  </span>
+                  <span className="tc-task-node__upstream-reference-order">
+                    {index + 1}
+                  </span>
+                </>
+              ) : (
+                <span className="tc-task-node__upstream-reference-status">{$('无图')}</span>
+              )}
               <ActionIcon
                 className="tc-task-node__upstream-reference-remove"
                 size="xs"

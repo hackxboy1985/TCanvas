@@ -59,6 +59,7 @@ import { useUIStore } from '../../ui/uiStore'
 import { readLensAssetTaskIdentity } from '../utils/lensAssetTaskIdentity'
 import { syncLensAssetTaskImage } from '../utils/lensAssetTaskAdoption'
 import { loadLensAssetTaskApplications, resolveLensTaskApplicationName } from '../utils/lensAssetTaskApplications'
+import { taskMediaType } from '../utils/freeCanvasTaskScope'
 import { getLensCanvasFlowId } from '../utils/canvasNodeAssetId'
 import { collectDerivedTaskRows, filterTasksAfterNodeCreated } from '../utils/derivedTasks'
 import { $, $t } from '../i18n'
@@ -303,7 +304,7 @@ function parseResults(record: LensTaskRecord): TaskResultMedia[] {
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
       if (typeof item === 'string') {
-        if (item.trim()) out.push({ type: 'image', url: item.trim() })
+        if (item.trim()) out.push({ type: taskMediaType(item.trim(), record.fileType), url: item.trim() })
         continue
       }
       if (!item || typeof item !== 'object') continue
@@ -311,7 +312,7 @@ function parseResults(record: LensTaskRecord): TaskResultMedia[] {
       const url = typeof obj.url === 'string' ? obj.url.trim() : ''
       if (!url) continue
       out.push({
-        type: obj.type === 'video' ? 'video' : 'image',
+        type: obj.type === 'video' ? 'video' : taskMediaType(url, record.fileType),
         url,
         thumbnail: typeof obj.thumbnail === 'string' ? obj.thumbnail : undefined,
       })
@@ -321,7 +322,7 @@ function parseResults(record: LensTaskRecord): TaskResultMedia[] {
   if (out.length === 0) {
     const fileUrl = String(record.fileUrl || '').trim()
     for (const u of fileUrl.split(',').map((s) => s.trim()).filter(Boolean)) {
-      out.push({ type: 'image', url: u })
+      out.push({ type: taskMediaType(u, record.fileType), url: u })
     }
   }
   return out
@@ -556,12 +557,13 @@ export function TaskResultDrawer({
           // 任务卡片的模型列按 originAppId 解析用户选择的应用名，必须先加载应用列表；
           // 此前只在资产分支加载，画布节点任务恒显示「未匹配应用（73）」。
           // 函数自带会话级缓存，重复调用不会重复请求接口。
-          setApplications(await loadLensAssetTaskApplications())
+          setApplications(target.dramaId ? await loadLensAssetTaskApplications() : [])
           const res = await listCanvasFreeNodeTasks({
             dramaId: target.dramaId,
             sceneId: target.canvasFlowId,
             assetType: CANVAS_NODE_ASSET_TYPE,
             assetId: target.canvasNodeAssetId,
+            taskStatus,
             pageNum: targetPage,
             pageSize: PAGE_SIZE,
           })
@@ -573,7 +575,7 @@ export function TaskResultDrawer({
           )
           setRecords(rows)
           // 与内嵌面板一致：过滤后的条数才是该节点真实任务数，不能直接用后端 total
-          setTotal(rows.length)
+          setTotal(target.dramaId ? rows.length : res.total)
           return
         }
         // 角色/场景/道具：按业务实体查询（与归一角色界面同口径）
@@ -772,9 +774,9 @@ export function TaskResultDrawer({
   const cards = React.useMemo(() => records.map((record, index) => {
     const card = toCardModel(record, index)
     // 资产任务展示用户选择的应用名，内部模型字段仅供分镜任务使用。
-    if (target?.kind !== 'storyboard') card.modelName = resolveLensTaskApplicationName(record.originAppId, applications)
+    if (target?.kind !== 'storyboard' && (target?.dramaId || !card.modelName)) card.modelName = resolveLensTaskApplicationName(record.originAppId, applications)
     return card
-  }), [applications, records, target?.kind])
+  }), [applications, records, target?.kind, target?.dramaId])
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
   /**
    * 「采纳结果」是否可用。
@@ -788,7 +790,7 @@ export function TaskResultDrawer({
    * 角色/场景/道具的任务在本抽屉里不提供采纳（各自走资产面板的关联接口）。
    */
   const adoptStoryboardId = target?.kind === 'storyboard' ? target.storyboardId : undefined
-  const canAdoptToCanvas = target?.kind === 'canvas'
+  const canAdoptToCanvas = target?.kind === 'canvas' && Boolean(onAdoptResult)
   // 业务资产节点（角色/场景/道具）：采纳 = 调关联接口把结果图写回资产，再同步画布投影。
   // 此前这类节点在右侧抽屉里没有采纳入口，用户只能去节点内嵌面板操作，口径不一致。
   const canAdoptToAsset = Boolean(target && assetCategory && target.entityId && target.dramaId)
@@ -994,9 +996,7 @@ export function TaskResultDrawer({
                     className="lens-task-adopt-tip"
                     label={
                       canAdoptToCanvas
-                        ? card.results.length > 1
-                          ? $('选择本任务中的一条结果设为本节点当前图片')
-                          : $('把该结果设为本节点当前图片')
+                        ? $('将所选结果设为本节点当前素材')
                         : canAdoptToAsset
                           ? card.results.length > 1
                             ? $t('选择本任务中的一条结果采纳到{{asset}}', { asset: target?.title ?? $('资产') })
