@@ -43,6 +43,34 @@ function fixture() {
   return { data, save, canvas, get, run: () => runFreeformVideo('v', get) }
 }
 
+it('点亮角色时校验绑定并提交本镜标记，音频地址只由服务端解析', async () => {
+  const { data, get, run, save } = fixture()
+  Object.assign(get().nodes[0].data, { assetKind: 'ROLE', assetName: '小雨' })
+  data.speakerName = '小雨'
+  await run()
+  expect(save).not.toHaveBeenCalled()
+  expect(fetchMock).not.toHaveBeenCalled()
+  get().nodes.push({ id: 'voice', position: { x: 0, y: 0 }, data: { kind: 'audio', audioUrl: 'https://example.org/rain.wav' } })
+  get().edges.push({ id: 'voice-edge', source: 'voice', target: '0' })
+  fetchMock.mockResolvedValueOnce(response({ taskId })).mockResolvedValueOnce(response({ taskId, pending: false, videoUrl }))
+  await run()
+  const body = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+  expect(body.speakerName).toBe('小雨')
+  expect(body.audios).toBeUndefined()
+})
+
+it('保存期间熄灭角色不能按旧选择提交', async () => {
+  const { data, get, run, save, canvas } = fixture()
+  Object.assign(get().nodes[0].data, { assetKind: 'ROLE', assetName: '小雨' })
+  data.speakerName = '小雨'
+  get().nodes.push({ id: 'voice', position: { x: 0, y: 0 }, data: { kind: 'audio', audioUrl: 'https://example.org/rain.wav' } })
+  get().edges.push({ id: 'voice-edge', source: 'voice', target: '0' })
+  save.mockImplementationOnce(async () => { data.speakerName = ''; return structuredClone(canvas) })
+  await run()
+  expect(save).toHaveBeenCalledOnce()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
 it('先保存，连续点击只提交一次，全量图位按序去重后轮询并保留旧产物', async () => {
   vi.useFakeTimers()
   const { data, save, run } = fixture()

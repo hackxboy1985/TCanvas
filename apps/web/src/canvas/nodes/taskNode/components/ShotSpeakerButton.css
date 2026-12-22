@@ -1,0 +1,22 @@
+.tc-shot-speaker {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: rgba(110,110,110,.78);
+  color: rgba(255,255,255,.95);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.6);
+  z-index: 3;
+}
+.tc-shot-speaker[aria-pressed=true] { background: rgba(34,197,94,.92); }
+.tc-shot-speaker:disabled { cursor: default; }
+.tc-shot-speaker:focus-visible { outline: 2px solid var(--mantine-primary-color-filled); }

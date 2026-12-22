@@ -61,6 +61,7 @@ import {
   resolveModelResolutionOptions,
 } from '../utils/lensShotModelParams'
 import { $, $t } from '../i18n'
+import { ShotSpeakerButton } from './taskNode/components/ShotSpeakerButton'
 import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
 
 /** 上游参考卡片底部名称最多显示的字数，超出部分直接截断并补一个「.」 */
@@ -2073,41 +2074,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
                          * 放在左下角，图标用微信语音消息那种「声波」形，选中绿色、未选中灰色。
                          */}
                         {isRoleRef && (
-                          <span
-                            className="nodrag nopan"
-                            role="button"
-                            aria-label={isSpeakerRef ? $('取消说话者') : $('设为说话者')}
-                            title={isSpeakerRef ? $('取消说话者') : $('设为说话者')}
-                            style={{
-                              position: 'absolute',
-                              left: 2,
-                              bottom: 2,
-                              width: 18,
-                              height: 18,
-                              borderRadius: 9,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: 'pointer',
-                              // 选中绿色、未选中灰色；加半透明白描边保证在任意底色上可辨
-                              background: isSpeakerRef ? 'rgba(34,197,94,0.92)' : 'rgba(110,110,110,0.78)',
-                              color: 'rgba(255,255,255,0.95)',
-                              backdropFilter: 'blur(4px)',
-                              boxShadow: '0 0 0 1px rgba(255,255,255,0.6)',
-                              zIndex: 3,
-                            }}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              setSaveState(toggleSpeaker(id, data, ref))
-                            }}
-                          >
-                            {/* 声波图标：左侧圆点 + 两道弧，视觉近似微信语音消息按钮 */}
-                            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                              <circle cx="3.2" cy="8" r="1.15" fill="currentColor" stroke="none" />
-                              <path d="M6.6 4.9a4.6 4.6 0 0 1 0 6.2" />
-                              <path d="M9.4 2.9a8 8 0 0 1 0 10.2" />
-                            </svg>
-                          </span>
+                          <ShotSpeakerButton active={isSpeakerRef} onToggle={() => setSaveState(toggleSpeaker(id, data, ref))} />
                         )}
 
                         {/* 删除按钮 */}

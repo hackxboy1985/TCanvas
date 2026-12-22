@@ -4,6 +4,7 @@ import { fireEvent, render } from '@testing-library/react'
 import type { Edge } from '@xyflow/react'
 import { roleName, rolePatch, speakerList } from '../roleVoice'
 import { RoleVoiceBadge, RoleVoiceEditor } from './RoleVoice'
+import { ShotSpeakerButton } from './ShotSpeakerButton'
 
 const graph = vi.hoisted(() => ({
   nodes: [
@@ -47,19 +48,20 @@ describe('角色和逐镜音色', () => {
     expect(play).toHaveBeenCalledOnce()
     play.mockRestore()
   })
-  it('逐镜添加说话者，自动连角色，保留已有顺序，空串清除', () => {
-    graph.edges = [{ id: '1', source: 'a', target: 'r' }, { id: '2', source: 'r', target: 'v' }]
-    const ui = render(<RoleVoiceEditor id="v" data={{ kind: 'video', speakerName: '小雨' }} readOnly={false} />)
-    expect(ui.queryByRole('alert')).toBeNull()
-    fireEvent.change(ui.getByLabelText('添加说话者'), { target: { value: 's' } })
-    expect(graph.onConnect).toHaveBeenCalledWith({ source: 's', target: 'v', sourceHandle: 'out-image', targetHandle: 'in-any' })
-    expect(graph.updateNodeData).toHaveBeenCalledWith('v', { speakerName: '小雨,小雪' })
-    fireEvent.click(ui.getByText('无台词'))
-    expect(graph.updateNodeData).toHaveBeenLastCalledWith('v', { speakerName: '' })
+  it('逐镜开关只响应当前角色，不触发缩略图预览', () => {
+    const preview = vi.fn(), toggle = vi.fn()
+    const ui = render(<div onClick={preview}><ShotSpeakerButton active={false} onToggle={toggle} /></div>)
+    const icon = ui.getByRole('button')
+    expect(icon.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(icon)
+    expect(toggle).toHaveBeenCalledOnce()
+    expect(preview).not.toHaveBeenCalled()
   })
-  it('音频直连视频不算绑定，失联角色也须提示', () => {
-    graph.edges = [{ id: '1', source: 'a', target: 'v' }, { id: '2', source: 'r', target: 'v' }]
-    const ui = render(<RoleVoiceEditor id="v" data={{ kind: 'video', speakerName: '小雨,小雪' }} readOnly />)
-    expect(ui.getByRole('alert').textContent).toContain('小雨：未绑定唯一可用音色；小雪：未连接角色卡')
+  it('只读时仍点亮说话者，但不能修改', () => {
+    const toggle = vi.fn()
+    const ui = render(<ShotSpeakerButton active disabled onToggle={toggle} />)
+    expect(ui.getByRole('button').getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(ui.getByRole('button'))
+    expect(toggle).not.toHaveBeenCalled()
   })
 })

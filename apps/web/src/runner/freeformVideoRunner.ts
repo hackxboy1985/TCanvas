@@ -2,6 +2,7 @@ import type { useRFStore } from '../canvas/store'
 import type { CloudCanvas } from '../projects/freeformRun'
 import { $ } from '../canvas/i18n'
 import { collectOrderedUpstreamMediaSources, getNodeLabel, pickPrimaryImageFromNode } from '../canvas/nodes/taskNode/upstreamReferences'
+import { speakerList, voiceGraph, speakerIssue } from '../canvas/nodes/taskNode/roleVoice'
 import { ensureCanvasNodeAssetId } from '../canvas/utils/canvasNodeAssetId'
 import { toast } from '../ui/toast'
 import { queryVideo, submitVideo, VideoRejected } from './freeformVideoApi'
@@ -27,6 +28,12 @@ export function bindFreeformVideoCanvas(initial: CloudCanvas, save: Canvas['save
     }
   }
   return () => { if (current === canvas) current = undefined }
+}
+
+/** 分镜编辑器和顶部保存按钮共用同一云画布版本锁。 */
+export async function saveFreeShot() {
+  if (!current) throw new Error($('请在可编辑的云端画布中保存分镜'))
+  await current.save()
 }
 
 /** 手动提交只接受后端支持的完整地址，不能把相对路径或临时预览当成已上传图片。 */
@@ -76,7 +83,17 @@ function buildBody(state: Store, nodeId: string, canvasNodeAssetId: number) {
     throw new Error($('请检查视频模型、画幅、分辨率和时长'))
   }
   const refImages = videoReferences(state, nodeId, data.upstreamReferenceOrder)
-  return JSON.stringify({ nodeId, canvasNodeAssetId, model, ratio, resolution, duration, prompt, refImages })
+  const speakers = speakerList(data.speakerName)
+  if (speakers?.length) {
+    const { roles } = voiceGraph(state.nodes, state.edges, nodeId)
+    for (const name of speakers) {
+      const issue = speakerIssue(name, roles)
+      if (issue) throw new Error(name + '：' + issue + $('，请先连接角色并绑定音色'))
+    }
+  }
+  // 标记只用于提交时校对已保存的镜头；真实音频由后端沿角色连线解析。
+  return JSON.stringify({ nodeId, canvasNodeAssetId, model, ratio, resolution, duration, prompt, refImages,
+    speakerName: speakers?.join(',') })
 }
 
 /** 从最新节点追加，兼顾后台成片仅写入 videoUrl 的情况。 */

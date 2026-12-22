@@ -1,6 +1,7 @@
 import type { Edge, Node } from '@xyflow/react'
 import { buildAssetRefId } from '../../../runner/assetReference'
 import { isRemoteUrl } from './utils'
+import { roleName } from './roleVoice'
 
 type NodeDataRecord = Record<string, unknown>
 type UnknownRecord = Record<string, unknown>
@@ -21,6 +22,8 @@ export type OrderedUpstreamReferenceItem = {
   sourceNodeId: string
   sourceKind: 'image' | 'imageEdit' | 'video'
   label: string
+  roleName?: string
+  assetCategory?: number
   previewUrl: string
   /** 是否为站位参考图（assetCategory=4 / 视频抽帧 / 锚点类型 staging） */
   isStagingReference: boolean
@@ -311,6 +314,8 @@ function buildReferenceItems(
       edgeId,
       sourceNodeId: node.id,
       sourceKind: kind === 'imageEdit' ? 'imageEdit' : 'image',
+      ...(videoStrip && (node.data.assetKind === 'SCENE' || node.data.splitAssetCategory === 2) ? { assetCategory: 2 } : {}),
+      ...(videoStrip && roleName(node.data) ? { roleName: roleName(node.data) } : {}),
       label: videoStrip ? getTrimmedString(node.data.assetName) || getNodeLabel(node) : getNodeLabel(node),
       previewUrl,
       isStagingReference: isStagingReferenceNode(node),

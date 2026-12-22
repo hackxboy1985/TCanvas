@@ -5,6 +5,7 @@ import type { OrderedUpstreamReferenceItem } from '../upstreamReferences'
 import { ManagedImage } from '../../../../domain/resource-runtime'
 import { useUIStore } from '../../../../ui/uiStore'
 import { $, $t } from '../../../i18n'
+import { ShotSpeakerButton } from './ShotSpeakerButton'
 
 type UpstreamReferenceStripProps = {
   targetNodeId: string
@@ -27,6 +28,9 @@ type UpstreamReferenceStripProps = {
   /** 自由画布视频在缩略图下方常显资产名。 */
   showAssetNames?: boolean
   shotIndex?: number
+  speakers?: readonly string[]
+  onToggleSpeaker?: (name: string) => void
+  readOnly?: boolean
 }
 
 export function UpstreamReferenceStrip({
@@ -41,6 +45,9 @@ export function UpstreamReferenceStrip({
   headerActions,
   showAssetNames = false,
   shotIndex,
+  speakers = [],
+  onToggleSpeaker,
+  readOnly,
 }: UpstreamReferenceStripProps) {
   const [draggedEdgeId, setDraggedEdgeId] = React.useState<string | null>(null)
   const normalizedMaskGuideUrl = typeof maskGuideUrl === 'string' ? maskGuideUrl.trim() : ''
@@ -118,13 +125,14 @@ export function UpstreamReferenceStrip({
                   <span className="tc-task-node__upstream-reference-drag-handle" aria-hidden="true">
                     <IconGripVertical size={10} stroke={1.8} />
                   </span>
-                  <span className="tc-task-node__upstream-reference-order">
-                    {index + 1}
-                  </span>
+                  {!onToggleSpeaker && <span className="tc-task-node__upstream-reference-order">{index + 1}</span>}
                 </>
               ) : (
                 <span className="tc-task-node__upstream-reference-status">{$('无图')}</span>
               )}
+              {onToggleSpeaker && item.roleName && <ShotSpeakerButton
+                active={speakers.includes(item.roleName)} disabled={readOnly}
+                onToggle={() => { if (item.roleName) onToggleSpeaker(item.roleName) }} />}
               <ActionIcon
                 className="tc-task-node__upstream-reference-remove"
                 size="xs"

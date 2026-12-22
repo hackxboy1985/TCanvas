@@ -154,7 +154,8 @@ import { GenerationOverlay } from './taskNode/components/GenerationOverlay'
 import { PromptSection, type MentionSuggestionItem } from './taskNode/components/PromptSection'
 import { StructuredPromptSection } from './taskNode/components/StructuredPromptSection'
 import { RoleVoiceBadge, RoleVoiceEditor } from './taskNode/components/RoleVoice'
-import { roleName, rolePatch } from './taskNode/roleVoice'
+import { roleName, rolePatch, speakerList } from './taskNode/roleVoice'
+import { FreeShotPrompt, FreeShotFooter } from './taskNode/components/FreeShotEditor'
 import { UpstreamReferenceStrip } from './taskNode/components/UpstreamReferenceStrip'
 import { VideoContent } from './taskNode/components/VideoContent'
 import { TextContent } from './taskNode/components/TextContent'
@@ -472,6 +473,7 @@ type Data = {
   label: string
   source?: string
   shotIndex?: number
+  storyboardShotPrompt?: string
   assetKind?: string
   assetName?: string
   speakerName?: string
@@ -5912,9 +5914,17 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
       },
     })
   }, [canvasReferencePickerActive, closeCanvasReferencePicker, deleteEdge, id, openCanvasReferencePicker, upstreamReferenceItems])
-  const handleRemoveUpstreamReference = React.useCallback((edgeId: string) => {
+  const speakers = speakerList(data.speakerName) ?? []
+  const toggleFreeSpeaker = (name: string) => {
+    if (viewOnly || freeRun.busy) return
+    const selected = speakers.includes(name) ? speakers.filter(item => item !== name) : [...speakers, name]
+    updateNodeData(id, { speakerName: selected.join(',') })
+  }
+  const handleRemoveUpstreamReference = (edgeId: string) => {
+    const name = upstreamReferenceItems.find(item => item.edgeId === edgeId)?.roleName
+    if (freeVideo && name && speakers.includes(name)) toggleFreeSpeaker(name)
     deleteEdge(edgeId)
-  }, [deleteEdge])
+  }
   const handleReorderUpstreamReference = React.useCallback((draggedEdgeId: string, targetEdgeId: string) => {
     const currentIndex = upstreamReferenceItems.findIndex((item) => item.edgeId === draggedEdgeId)
     const targetIndex = upstreamReferenceItems.findIndex((item) => item.edgeId === targetEdgeId)
@@ -9681,6 +9691,9 @@ const rewritePromptWithCharacters = React.useCallback(
                     maskGuideUrl={poseMaskGuideUrl}
                     // 与分镜视频节点一致：标题行右上角提供「任务结果」入口
                     showAssetNames={freeVideo}
+                    speakers={speakers}
+                    readOnly={viewOnly || freeRun.busy}
+                    onToggleSpeaker={freeVideo ? toggleFreeSpeaker : undefined}
                     shotIndex={typeof data.shotIndex === 'number' ? data.shotIndex : undefined}
                     headerActions={freeVideo ? (
                       <AssetTaskListButton nodeId={id} data={data as Record<string, unknown>} showLabel onOpen={openAssetTaskPanel} />
@@ -9698,7 +9711,7 @@ const rewritePromptWithCharacters = React.useCallback(
                   />
                 )}
 
-                {(freeVideo || freeImage) && (
+                {freeImage && (
                   <RoleVoiceEditor id={id} data={data} readOnly={viewOnly} />
                 )}
 
@@ -9714,7 +9727,13 @@ const rewritePromptWithCharacters = React.useCallback(
                   />
                 )}
 
-                {isPlainTextNode ? null : isStructuredPromptMode ? (
+                {isPlainTextNode ? null : freeVideo ? (
+                  <FreeShotPrompt video={freeParams} items={upstreamReferenceItems} prompt={prompt}
+                    script={typeof data.storyboardShotPrompt === 'string' ? data.storyboardShotPrompt : ''}
+                    disabled={viewOnly || freeRun.busy}
+                    onChange={value => { setPrompt(value); updateNodeData(id, { prompt: value }) }}
+                    update={patch => updateNodeData(id, patch)} />
+                ) : isStructuredPromptMode ? (
                   <StructuredPromptSection
                     structuredValue={structuredPromptValue}
                     loading={structuredPromptRefineLoading}
@@ -9797,7 +9816,10 @@ const rewritePromptWithCharacters = React.useCallback(
               {useMediaFocusToolbar && (
                 <div className="tc-task-node__toolbar-footer">
                   <StatusBanner status={status} lastError={(data as any)?.lastError} httpStatus={(data as any)?.httpStatus} />
-                  {mediaFocusControlChipsNode || mediaFocusSettingsTrigger ? (
+                  {freeVideo ? (
+                  <FreeShotFooter video={freeParams} models={modelList} onRun={runNode}
+                    busy={freeRun.busy} readOnly={viewOnly} update={patch => updateNodeData(id, patch)} />
+                ) : mediaFocusControlChipsNode || mediaFocusSettingsTrigger ? (
                     <div className="tc-task-node__toolbar-controls tc-task-node__toolbar-controls--footer tc-task-node__toolbar-controls--media-footer">
                       {mediaFocusSettingsTrigger ? (
                         <div className="tc-task-node__toolbar-settings">
