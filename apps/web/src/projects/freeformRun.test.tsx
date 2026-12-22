@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import FreeformCanvasApp from './FreeformCanvasApp'
 import { getCanvas, createCanvas, deleteCanvas, resolveRunCanvas, type CanvasFlow } from './freeformRun'
+import { createCanvas as createLibraryCanvas } from './freeformCloudLibrary'
 
 vi.mock('../canvas/i18n', () => ({ $: (message: string) => message, $t: (message: string) => message }))
 
@@ -161,6 +162,69 @@ describe('同一云端画布', () => {
     expect(fetch).toHaveBeenNthCalledWith(1, '/api/canvas/freeform/canvases', expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: item.name, flow }) }))
     await deleteCanvas(created)
     expect(fetch).toHaveBeenNthCalledWith(2, path + '?version=3', expect.objectContaining({ method: 'DELETE' }))
+  })
+
+  it('按字符串组编号筛选，保留同名集和未分组画布，删除末项后回到全部', async () => {
+    setupEditor()
+    const first = { ...item, projectGroupId: '9007199254740992', projectGroupName: ' 春天 ', projectName: '第一集' }
+    const second = { ...first, canvasId: '22' }
+    const third = { ...first, canvasId: '33', projectGroupId: '9007199254740993', projectGroupName: '秋天' }
+    const fourth = { ...item, canvasId: '44', projectGroupId: null, projectGroupName: null }
+    const fetch = vi.fn().mockResolvedValueOnce(response({ code: 200, data: [first, third, second, fourth] }))
+      .mockResolvedValueOnce(response({ code: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderCanvas('?free=1')
+    fireEvent.click(await screen.findByText('云端画布'))
+    const filter = await screen.findByLabelText('筛选分组')
+    expect(screen.getAllByText('第一集')).toHaveLength(3)
+    expect(screen.getByText('分组：春天 (2)')).toBeTruthy()
+    fireEvent.change(filter, { target: { value: first.projectGroupId } })
+    expect(screen.getAllByText('第一集')).toHaveLength(2)
+    expect(screen.getByText('画布编号：' + item.canvasId)).toBeTruthy()
+    expect(screen.getByText('画布编号：22')).toBeTruthy()
+    fireEvent.change(filter, { target: { value: 'ungrouped' } })
+    expect(screen.getByText('画布编号：44')).toBeTruthy()
+    expect(screen.queryByText('第一集')).toBeNull()
+    fireEvent.change(filter, { target: { value: third.projectGroupId } })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('删除'))
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('第一集 · 33'))
+    await waitFor(() => expect(screen.getAllByText('第一集')).toHaveLength(2))
+    expect(screen.queryByText('画布编号：33')).toBeNull()
+  })
+
+  it('分组与名称去空白后校验，创建只发送组名、原 name 和空画布', async () => {
+    setupEditor()
+    const fetch = vi.fn().mockResolvedValueOnce(response({ code: 200, data: [] }))
+      .mockResolvedValueOnce(response({ code: 400, msg: '创建被拒绝' }))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1')
+    fireEvent.click(await screen.findByText('云端画布'))
+    const name = await screen.findByLabelText('画布名称')
+    const group = screen.getByLabelText('分组（选填）', { selector: 'input' })
+    const create = screen.getByRole('button', { name: '新建空白画布' })
+    const title = '集'.repeat(255)
+    const series = '剧'.repeat(100)
+    fireEvent.change(name, { target: { value: title + '集' } })
+    expect(create.hasAttribute('disabled')).toBe(true)
+    fireEvent.change(name, { target: { value: ' ' + title + ' ' } })
+    fireEvent.change(group, { target: { value: series + '剧' } })
+    expect(create.hasAttribute('disabled')).toBe(true)
+    fireEvent.change(group, { target: { value: ' ' + series + ' ' } })
+    fireEvent.click(create)
+    await screen.findByText('创建被拒绝')
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ name: title, projectGroupName: series,
+      flow: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } })
+  })
+
+  it('空白组名不发字段，创建响应保留组编号和集名', async () => {
+    const data = { ...item, projectName: '第二集', projectGroupName: '春天', projectGroupId: '9223372036854775807', editable: true, flow }
+    const fetch = vi.fn().mockResolvedValueOnce(success()).mockResolvedValueOnce(response({ code: 200, data }))
+    vi.stubGlobal('fetch', fetch)
+    await createLibraryCanvas(' 画布一 ', flow, '  ')
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ name: item.name, flow })
+    expect(await createLibraryCanvas('第二集', flow, '春天')).toMatchObject({ projectName: data.projectName, projectGroupId: data.projectGroupId, projectGroupName: data.projectGroupName })
   })
 
   it('本地入口按账号恢复草稿，打开列表和确认删除', async () => {

@@ -28,7 +28,7 @@ function fixture() {
   const position = { x: 0, y: 0 }
   const data: Record<string, unknown> = { kind: 'video', prompt: '镜头', videoAppId: '7', ratio: '16:9',
     resolution: '720p', duration: 5, videoUrl: old, upstreamReferenceOrder: ['3', '0', '1', '2', '4', '5'] }
-  const inputs: Node[] = ['a', '', 'a', 'b', 'c', 'd'].map((name, index) => ({ id: String(index), position,
+  const inputs: Node[] = ['a', 'b', 'a', 'b', 'c', 'd'].map((name, index) => ({ id: String(index), position,
     data: { kind: 'image', imageUrl: name && 'https://example.org/' + name } }))
   const nodes = [...inputs, { id: 'v', data, position }]
   const edges = inputs.map(({ id }) => ({ id, source: id, target: 'v' }))
@@ -64,6 +64,51 @@ it('先保存，连续点击只提交一次，全量图位按序去重后轮询�
     refImages: ['b', 'a', 'c', 'd'].map(name => 'https://example.org/' + name) })
   expect(fetchMock.mock.calls[2][0]).toBe('/api/canvas/freeform/canvases/123/videoNode/tasks/' + taskId)
   expect(data).toMatchObject({ status: 'success', videoUrl, videoPrimaryIndex: 1, videoResults: [{ url: old }, { id: taskId, url: videoUrl }] })
+})
+
+it('有图也不能跳过未出图资产，一次列全资产名且不自动补跑或清除未知回执', async () => {
+  const { get, run, data, save } = fixture()
+  const confirm = vi.fn(() => false)
+  vi.stubGlobal('window', { confirm })
+  data.freeformVideoUnconfirmed = true
+  Object.assign(get().nodes[3].data, { imageUrl: ' ', label: '角色', assetName: '林岚', prompt: '描述' })
+  Object.assign(get().nodes[0].data, { imageUrl: null, label: '旧仓库' })
+  Object.assign(get().nodes[5].data, { kind: 'imageEdit', imageUrl: '', assetName: '怀表' })
+  await run()
+  expect(data.lastError).toContain('林岚、旧仓库、怀表')
+  expect(data).toMatchObject({ status: 'error', freeformVideoUnconfirmed: true, videoUrl: old })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it.each(['/upload/role.png', 'blob:local', 'data:image/png;base64,AA', 'https://', 'https://user@example.org/a'])('不静默过滤无效图址 %s', async imageUrl => {
+  const { get, run, data, save } = fixture()
+  Object.assign(get().nodes[1].data, { imageUrl, assetName: '角色甲' })
+  await run()
+  expect(data.lastError).toContain('角色甲')
+  expect(save).not.toHaveBeenCalled()
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it('未指定图位按连线顺序去重，保留选中主图签名并忽略文本', async () => {
+  const { get, run, data } = fixture()
+  delete data.upstreamReferenceOrder
+  const url = 'https://example.org/a?sig=AB%2Bc'
+  Object.assign(get().nodes[0].data, { imageResults: [{ url: old }, { url }], imagePrimaryIndex: 1 })
+  Object.assign(get().nodes[5].data, { kind: 'text', imageUrl: '' })
+  fetchMock.mockResolvedValueOnce(response({ taskId })).mockResolvedValueOnce(response({ taskId, pending: false, videoUrl }))
+  await run()
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1].body)).refImages).toEqual([url, 'https://example.org/b', 'https://example.org/a', 'https://example.org/c'])
+})
+
+it('保存期间丢图也不提交', async () => {
+  const { get, run, data } = fixture()
+  const running = run()
+  Object.assign(get().nodes[0].data, { imageUrl: '', label: '场景甲' })
+  await running
+  expect(data.lastError).toContain('场景甲')
+  expect(fetchMock).not.toHaveBeenCalled()
 })
 
 it('云端版本冲突或未保存指定节点时不提交', async () => {

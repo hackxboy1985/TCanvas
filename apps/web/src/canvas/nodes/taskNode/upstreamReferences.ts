@@ -311,11 +311,18 @@ function buildReferenceItems(
       edgeId,
       sourceNodeId: node.id,
       sourceKind: kind === 'imageEdit' ? 'imageEdit' : 'image',
-      label: getNodeLabel(node),
+      label: videoStrip ? getTrimmedString(node.data.assetName) || getNodeLabel(node) : getNodeLabel(node),
       previewUrl,
       isStagingReference: isStagingReferenceNode(node),
     })
   })
 
-  return applyReferenceOrder(items, getReferenceOrderForTargetNode(nodes, targetId))
+  const order = getReferenceOrderForTargetNode(nodes, targetId)
+  // 视频工具栏与实际提交统一：用户指定顺序优先，其余按入边正序排列。
+  if (videoStrip) {
+    const ids = new Set(order)
+    for (const edge of edges) if (edge.target === targetId) ids.add(edge.source)
+    return applyReferenceOrder(items, [...ids])
+  }
+  return applyReferenceOrder(items, order)
 }

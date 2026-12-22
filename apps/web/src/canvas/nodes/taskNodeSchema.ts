@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react'
 import type { IconProps } from '@tabler/icons-react'
 import {
+  IconMusic,
   IconPhoto,
   IconLayoutGrid,
   IconTypography,
@@ -35,15 +36,16 @@ export type TaskNodeFeature =
   | 'storyboardEditor'
 
 export type TaskNodeCategory =
+  | 'audio'
   | 'document'
   | 'video'
   | 'image'
   | 'storyboard'
   | 'generic'
 
-export type TaskNodeKind = 'text' | 'video' | 'image' | 'imageEdit' | 'storyboard'
+export type TaskNodeKind = 'audio' | 'text' | 'video' | 'image' | 'imageEdit' | 'storyboard'
 
-export type TaskNodeCoreType = 'text' | 'video' | 'image' | 'storyboard'
+export type TaskNodeCoreType = 'audio' | 'text' | 'video' | 'image' | 'storyboard'
 
 export type TaskNodeHandleConfig = {
   id: string
@@ -163,6 +165,14 @@ const SHARED_IMAGE_FEATURES: TaskNodeFeature[] = [
 ]
 
 const TASK_NODE_SCHEMAS: Record<TaskNodeKind, TaskNodeSchema> = {
+  audio: {
+    kind: 'audio',
+    category: 'audio',
+    icon: IconMusic,
+    label: $('音频'),
+    features: ['audio'],
+    handles: { sources: [{ id: 'out-audio', type: 'audio', position: SOURCE }] },
+  },
   text: {
     kind: 'text',
     category: 'document',
@@ -231,6 +241,7 @@ const TASK_NODE_SCHEMAS: Record<TaskNodeKind, TaskNodeSchema> = {
 }
 
 const LEGACY_TASK_NODE_KIND_ALIASES: Record<string, TaskNodeKind> = {
+  audio: 'audio',
   text: 'text',
   noveldoc: 'text',
   scriptdoc: 'text',

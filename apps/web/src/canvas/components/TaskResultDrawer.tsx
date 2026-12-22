@@ -60,6 +60,8 @@ import { readLensAssetTaskIdentity } from '../utils/lensAssetTaskIdentity'
 import { syncLensAssetTaskImage } from '../utils/lensAssetTaskAdoption'
 import { loadLensAssetTaskApplications, resolveLensTaskApplicationName } from '../utils/lensAssetTaskApplications'
 import { taskMediaType } from '../utils/freeCanvasTaskScope'
+import { taskContentAudios, taskContentImages, type TaskAudioReference } from '../utils/taskContentImages'
+import { TaskAudioReferences } from './TaskAudioReferences'
 import { getLensCanvasFlowId } from '../utils/canvasNodeAssetId'
 import { collectDerivedTaskRows, filterTasksAfterNodeCreated } from '../utils/derivedTasks'
 import { $, $t } from '../i18n'
@@ -232,6 +234,8 @@ interface TaskCardModel {
   seqJobId: string
   /** 参考图 URL 列表 */
   refImages: string[]
+  /** 实际提交的参考音频及其原始编号 */
+  audioReferences: TaskAudioReference[]
   /** 参考图数量 */
   refCount: number
   /** 结果媒体列表 */
@@ -345,8 +349,8 @@ function parseResults(record: LensTaskRecord): TaskResultMedia[] {
  * @param raw taskParams / reqPar 原始值
  * @returns 画幅、时长、参考图列表与数量
  */
-function parseMeta(raw: unknown): { ratio: string; duration: string; refImages: string[]; refCount: number } {
-  const meta = { ratio: '', duration: '', refImages: [] as string[], refCount: 0 }
+function parseMeta(raw: unknown): { ratio: string; duration: string; refImages: string[]; audioReferences: TaskAudioReference[]; refCount: number } {
+  const meta = { ratio: '', duration: '', refImages: [] as string[], audioReferences: [] as TaskAudioReference[], refCount: 0 }
   const p = safeParse(raw)
   if (!p) return meta
 
@@ -374,7 +378,9 @@ function parseMeta(raw: unknown): { ratio: string; duration: string; refImages: 
 
   // 参考图两种来源：分镜链路的 refImages（JSON 字符串/数组），资产链路的 components[0].images
   const refs = safeParse(obj.refImages)
-  const refSource = Array.isArray(refs) ? refs : Array.isArray(obj.images) ? obj.images : null
+  meta.audioReferences = taskContentAudios(obj.content, obj.audios)
+  const submitted = taskContentImages(obj.content)
+  const refSource = submitted.length ? submitted : Array.isArray(refs) ? refs : Array.isArray(obj.images) ? obj.images : null
   if (refSource) {
     meta.refImages = refSource
       .map((r) =>
@@ -438,6 +444,7 @@ function toCardModel(record: LensTaskRecord, index: number): TaskCardModel {
     resMsg: String(record.resMsg || record.errorMsg || ''),
     seqJobId: String(record.seqJobId || ''),
     refImages,
+    audioReferences: meta.audioReferences,
     refCount: refImages.length || meta.refCount,
     results: parseResults(record),
     taskParams:
@@ -926,6 +933,8 @@ export function TaskResultDrawer({
                   ))}
                 </div>
               )}
+
+              <TaskAudioReferences className="lens-task-audio-refs" references={card.audioReferences} />
 
               {/* 提示词（hover 展示完整内容，超长截断） */}
               {card.prompt && (

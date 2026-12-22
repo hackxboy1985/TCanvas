@@ -18,10 +18,13 @@ import {
   type ConnectionLineComponentProps,
   type Edge as FlowEdge,
   type Node as FlowNode,
+  type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 
-import TaskNode from './nodes/TaskNode'
+import TaskNode, { type TaskNodeType } from './nodes/TaskNode'
+import AudioNode from './nodes/AudioNode'
+import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import IONode from './nodes/IONode'
 import GroupNode from './nodes/GroupNode'
 import LensShotNode from './nodes/LensShotNode'
@@ -48,7 +51,7 @@ import {
   IMAGE_NODE_DEFAULT_HEIGHT,
   IMAGE_NODE_DEFAULT_WIDTH,
 } from './utils/constants'
-import { buildEdgeValidator } from './utils/edgeRules'
+import { allowsAudioConnection, buildEdgeValidator } from './utils/edgeRules'
 import { buildCanvasThemeColors } from './utils/canvasTheme'
 import {
   getTaskNodeCoreType,
@@ -77,8 +80,13 @@ import { PanelCard } from '../ui/PanelCard'
 // 限制不同节点类型之间的连接关系；未匹配的类型默认放行，避免阻塞用户操作
 const isValidEdgeByType = buildEdgeValidator()
 
+/** 音频是纯参考素材，不挂载图片编辑器和任务执行器。 */
+function CanvasTaskNode(props: NodeProps<TaskNodeType>) {
+  return props.data.kind === 'audio' ? <AudioNode {...props} /> : <TaskNode {...props} />
+}
+
 const NODE_TYPES = Object.freeze({
-  taskNode: TaskNode,
+  taskNode: CanvasTaskNode,
   ioNode: IONode,
   groupNode: GroupNode,
   lensShot: LensShotNode,
@@ -319,7 +327,7 @@ type CanvasMiniMapClick = NonNullable<CanvasMiniMapProps['onClick']>
 type CanvasMiniMapNodeClick = NonNullable<CanvasMiniMapProps['onNodeClick']>
 
 const CANVAS_CONTEXT_ADDABLE_KINDS = ['text', 'image', 'storyboard', 'video'] as const
-const NODE_VISIBILITY_FILTERS = ['text', 'image', 'storyboard', 'video'] as const
+const NODE_VISIBILITY_FILTERS = [...CANVAS_CONTEXT_ADDABLE_KINDS, 'audio'] as const
 const HEAVY_SELECTION_DRAG_THRESHOLD = 6
 
 type NodeVisibilityFilter = (typeof NODE_VISIBILITY_FILTERS)[number]
@@ -340,6 +348,7 @@ const DEFAULT_NODE_VISIBILITY: NodeVisibilityState = {
   text: true,
   image: true,
   storyboard: true,
+  audio: true,
   video: true,
 }
 
@@ -357,6 +366,7 @@ const getNodeVisibilityFilter = (node: FlowNode): NodeVisibilityFilter | null =>
     ? (data as Record<string, unknown>).kind as string
     : undefined
   const coreType = getTaskNodeCoreType(kind)
+  if (coreType === 'audio') return 'audio'
   if (coreType === 'video') return 'video'
   if (coreType === 'storyboard') return 'storyboard'
   if (coreType === 'image') return 'image'
@@ -370,6 +380,7 @@ const isNodeVisibleByFilter = (node: FlowNode, visibility: NodeVisibilityState):
 }
 
 const buildNodeVisibilityLabel = (filter: NodeVisibilityFilter): string => {
+  if (filter === 'audio') return $('音频')
   if (filter === 'text') return $('文本')
   if (filter === 'image') return $('图片')
   if (filter === 'storyboard') return $('分镜')
@@ -377,6 +388,7 @@ const buildNodeVisibilityLabel = (filter: NodeVisibilityFilter): string => {
 }
 
 const getNodeVisibilityIcon = (filter: NodeVisibilityFilter) => {
+  if (filter === 'audio') return getTaskNodeSchema('audio').icon
   if (filter === 'text') return IconTypography
   if (filter === 'image') return IconPhoto
   if (filter === 'storyboard') return IconLayoutGrid
@@ -1464,7 +1476,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
 
     const sNode = nodes.find(n => n.id === sourceNodeId)
     const tNode = nodes.find(n => n.id === meta.targetNodeId)
-    if (!sNode || !tNode) return false
+    if (!sNode || !tNode || !allowsAudioConnection(sNode.data, tNode.data)) return false
     const sKind = (sNode.data as any)?.kind
     const tKind = (tNode.data as any)?.kind
     if (String(tKind || '').toLowerCase() === 'text') return false
@@ -1646,7 +1658,9 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
 
     if (!didConnectRef.current && from) {
       const snapped = autoSnap()
-      if (!snapped) {
+      if (!snapped && from.handleId === 'out-audio') {
+        toast($('请将音频连接到角色图片节点'), 'warning')
+      } else if (!snapped) {
         // 从 text 节点拖出并松手在空白处：打开插入菜单
         useInsertMenuStore.getState().openMenu({
           x: release.x,
@@ -2193,6 +2207,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
   const pickDefaultSourceHandle = useCallback((kind?: string | null) => {
     if (!kind) return 'out-any'
     const k = getTaskNodeCoreType(kind)
+    if (k === 'audio') return 'out-audio'
     if (k === 'image') return 'out-image'
     if (k === 'video') return 'out-video'
     if (k === 'text') return 'out-text'
@@ -2248,7 +2263,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
       if (showInvalidToast) toast($('文本节点仅支持作为提示词来源，不支持作为目标节点'), 'warning')
       return false
     }
-    if (!isValidEdgeByType(sKind, tKind)) {
+    if (!allowsAudioConnection(sourceNode.data, targetNode.data) || !isValidEdgeByType(sKind, tKind)) {
       if (showInvalidToast) toast($('当前两种节点类型不支持直连'), 'warning')
       return false
     }
@@ -3782,7 +3797,9 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
           if (createsCycle({ source: c.source, target: c.target })) { lastReason.current = $('连接会导致环'); return false }
           const dup = edges.some(e => e.source === c.source && e.target === c.target)
           if (dup) { lastReason.current = $('重复连接'); return false }
-          // 不做 feature/类型校验，仅阻止自连、重复和环路
+          const source = rf.getNode(c.source)
+          const target = rf.getNode(c.target)
+          if (!source || !target || !allowsAudioConnection(source.data, target.data)) return false
           lastReason.current = null
           return true
         }}
@@ -3857,7 +3874,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
             }}
           >
             <Group className="tc-canvas__visibility-panel-group" gap={4} wrap="nowrap">
-              {NODE_VISIBILITY_FILTERS.map((filter) => {
+              {(isFreeformCanvasMode() ? NODE_VISIBILITY_FILTERS : CANVAS_CONTEXT_ADDABLE_KINDS).map((filter) => {
                 const active = nodeVisibility[filter]
                 const Icon = getNodeVisibilityIcon(filter)
                 return (
@@ -4174,7 +4191,7 @@ function CanvasInner({ className, canvasApiRef, arrangeHandler, shotArrange, onS
           <Stack className="tc-canvas__context-menu-stack" gap={4} p="xs">
             {menu.type === 'canvas' && (
               <>
-                {CANVAS_CONTEXT_ADDABLE_KINDS.map((kind) => {
+                {(isFreeformCanvasMode() ? NODE_VISIBILITY_FILTERS : CANVAS_CONTEXT_ADDABLE_KINDS).map((kind) => {
                   const schema = getTaskNodeSchema(kind)
                   return (
                     <Button

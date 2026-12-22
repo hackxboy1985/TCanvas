@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MutableRefObject, RefObject } from 'react'
-import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core'
+import { Alert, Autocomplete, Button, Group, Loader, Modal, NativeSelect, Stack, Text, TextInput } from '@mantine/core'
 import type { CanvasHandle } from '../canvas/Canvas'
 import { bindFreeformVideoCanvas } from '../runner/freeformVideoRunner'
 import { useRFStore } from '../canvas/store'
@@ -8,9 +8,10 @@ import { useUIStore } from '../ui/uiStore'
 import { sanitizeFlowValueForPersistence } from '../canvas/utils/persistenceSanitizer'
 import { $ } from '../canvas/i18n'
 import {
-  canvasHref, createCanvas, deleteCanvas, listCanvases, saveCanvas,
-  type CanvasFlow, type CanvasSummary, type CloudCanvas,
+  canvasHref, deleteCanvas, saveCanvas, type CanvasFlow, type CloudCanvas,
 } from './freeformRun'
+import { createCanvas, listCanvases, type LibraryCanvas as CanvasSummary } from './freeformCloudLibrary'
+import './freeformCloudLibrary.css'
 
 /** 只存业务内容与布局，选择、拖拽、自动测量等临时状态不构成编辑。 */
 function currentFlow(canvas: CanvasHandle | null, initial: CanvasFlow): CanvasFlow {
@@ -142,11 +143,36 @@ export function CloudSave({ initial, editor, saveGuard }: {
   </Group>
 }
 
+/** 按服务端组编号聚合；保留列表顺序，不合并同名画布。 */
+function groupCanvases(items: CanvasSummary[]) {
+  const groups = new Map<string, { id: string; name: string; rows: CanvasSummary[] }>()
+  for (const item of items) {
+    const name = item.projectGroupName?.trim() || ''
+    const id = item.projectGroupId || (name ? 'name:' + name : 'ungrouped')
+    let group = groups.get(id)
+    if (!group) {
+      group = { id, name, rows: [] }
+      groups.set(id, group)
+    }
+    group.rows.push(item)
+  }
+  return Array.from(groups.values(), group => ({
+    ...group,
+    label: group.id === 'ungrouped' ? $('未分组') : $('分组：') + (group.name || group.id),
+  }))
+}
+
 /** 只在本地入口打开云端列表。新建使用空画布，避免隐式上传用户草稿。 */
 export function CloudLibrary(): JSX.Element {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
+  const [groupName, setGroupName] = useState('')
+  const [filter, setFilter] = useState('')
   const [items, setItems] = useState<CanvasSummary[]>()
+  const groups = useMemo(() => groupCanvases(items ?? []), [items])
+  const selected = groups.find(group => group.id === filter)
+  const nameError = Array.from(name.trim()).length > 255 && $('画布名称不能超过 255 个字符')
+  const groupError = Array.from(groupName.trim()).length > 100 && $('分组名称不能超过 100 个字符')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -163,7 +189,7 @@ export function CloudLibrary(): JSX.Element {
   }, [open])
 
   const update = async (item?: CanvasSummary) => {
-    if (busy || (item && !window.confirm($('确认删除画布？') + ' ' + item.name))) return
+    if (busy || (item && !window.confirm($('确认删除画布？') + ' ' + (item.projectName || item.name) + ' · ' + item.canvasId))) return
     setBusy(true)
     setError('')
     try {
@@ -171,7 +197,7 @@ export function CloudLibrary(): JSX.Element {
         await deleteCanvas(item)
         setItems(list => list?.filter(row => row.canvasId !== item.canvasId))
       } else {
-        const created = await createCanvas(name.trim(), { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })
+        const created = await createCanvas(name.trim(), { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, groupName.trim())
         window.location.assign(canvasHref(created.canvasId))
       }
     } catch (reason) {
@@ -182,20 +208,34 @@ export function CloudLibrary(): JSX.Element {
   }
   return <>
     <Button className="freeform-library-open" size="xs" onClick={() => setOpen(true)}>{$('云端画布')}</Button>
-    <Modal className="freeform-library" title={$('云端画布')} opened={open} onClose={() => !busy && setOpen(false)}>
+    <Modal className="freeform-library" size="lg" title={$('云端画布')} opened={open} onClose={() => !busy && setOpen(false)}>
       <Stack className="freeform-library-list" gap="sm">
-        <Group className="freeform-library-create" wrap="nowrap">
-          <TextInput className="freeform-library-name" flex={1} value={name} placeholder={$('画布名称')}
-            onChange={event => setName(event.currentTarget.value)} />
-          <Button className="freeform-library-new" disabled={busy || !name.trim()} onClick={() => update()}>{$('新建空白画布')}</Button>
-        </Group>
+        <div className="freeform-library-create">
+          <TextInput className="freeform-library-name" value={name} label={$('画布名称')} placeholder={$('画布名称')}
+            error={nameError} onChange={event => setName(event.currentTarget.value)} />
+          <Autocomplete className="freeform-library-group-name" label={$('分组（选填）')} placeholder={$('输入新组名或选择已有分组')}
+            data={Array.from(new Set(groups.map(group => group.name).filter(Boolean)))} comboboxProps={{ withinPortal: false }}
+            value={groupName} error={groupError} onChange={setGroupName} />
+          <Button className="freeform-library-new" disabled={busy || !name.trim() || !!nameError || !!groupError}
+            onClick={() => update()}>{$('新建空白画布')}</Button>
+        </div>
         {error && <Alert className="freeform-library-error" color="red">{error}</Alert>}
         {!items && !error && <Loader className="freeform-library-loading" size="sm" />}
         {items?.length === 0 && <Text className="freeform-library-empty" size="sm">{$('暂无云端画布')}</Text>}
-        {items?.map(item => <Group className="freeform-library-row" key={item.canvasId} wrap="nowrap" justify="space-between">
-          <Text className="freeform-library-link" component="a" c="blue" truncate href={canvasHref(item.canvasId)}>{item.name}</Text>
-          <Button className="freeform-library-delete" size="xs" color="red" variant="subtle" disabled={busy} onClick={() => update(item)}>{$('删除')}</Button>
-        </Group>)}
+        {groups.length > 0 && <NativeSelect className="freeform-library-filter" aria-label={$('筛选分组')}
+          value={selected?.id ?? ''} onChange={event => setFilter(event.currentTarget.value)}
+          data={[{ value: '', label: $('全部画布') + ' (' + items?.length + ')' },
+            ...groups.map(group => ({ value: group.id, label: group.label + ' (' + group.rows.length + ')' }))]} />}
+        {(selected ? [selected] : groups).map(group => <section className="freeform-library-section" key={group.id}>
+          <Text className="freeform-library-heading" component="h3" fw={600} size="sm">{group.label}</Text>
+          {group.rows.map(item => <Group className="freeform-library-row" key={item.canvasId} wrap="nowrap" justify="space-between">
+            <div className="freeform-library-info">
+              <Text className="freeform-library-link" component="a" c="blue" href={canvasHref(item.canvasId)}>{item.projectName || item.name}</Text>
+              <Text className="freeform-library-id" size="xs" c="dimmed">{$('画布编号：')}{item.canvasId}</Text>
+            </div>
+            <Button className="freeform-library-delete" size="xs" color="red" variant="subtle" disabled={busy} onClick={() => update(item)}>{$('删除')}</Button>
+          </Group>)}
+        </section>)}
       </Stack>
     </Modal>
   </>

@@ -195,6 +195,7 @@ export function buildFreeformSplitCanvasPlan(
           kind: 'image',
           label: name,
           prompt: name,
+          ...(group.category === 1 ? { assetKind: 'ROLE', assetName: name } : {}),
           source: FREEFORM_SPLIT_SOURCE,
           splitSourceNodeId: sourceNodeId,
           splitAssetCategory: group.category,

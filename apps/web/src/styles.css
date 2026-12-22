@@ -6409,6 +6409,17 @@ body {
   padding-bottom: 2px;
 }
 
+.tc-reference-column { display: contents; }
+.tc-free-shot-refs .tc-task-node__upstream-reference-strip-header { display: grid; grid-template-columns: 1fr auto 1fr; }
+.tc-free-shot-refs .tc-task-node__upstream-reference-strip-meta { display: none; }
+.tc-free-shot-title { grid-column: 2; }
+.tc-free-shot-refs .tc-task-node__upstream-reference-strip-actions { grid-column: 3; }
+.tc-free-shot-refs .tc-task-node__upstream-reference-strip-list { align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.tc-free-shot-refs .tc-reference-column { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.tc-free-shot-refs .tc-task-node__upstream-reference-card,
+.tc-free-shot-refs .tc-task-node__upstream-reference-add { width: 64px; height: 64px; border-radius: 8px; }
+.tc-free-shot-name { max-width: 64px; font-size: var(--mantine-font-size-xs); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .tc-task-node__upstream-reference-card {
   position: relative;
   flex: 0 0 auto;
@@ -10532,7 +10543,7 @@ div.tc-ai-chat__skill-picker-popover {
 .lens-asset-task-panel__submitter, .lens-asset-task-panel__channel { flex: 0 1 auto; min-width: 0; max-width: 24%; }
 .lens-asset-task-panel__model, .lens-asset-task-panel__submitter, .lens-asset-task-panel__channel, .lens-asset-task-panel__details { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lens-asset-task-panel__details { color: var(--mantine-color-text); }
-.lens-asset-task-panel__references { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.lens-asset-task-panel__references { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .lens-asset-task-panel__reference { width: 36px; height: 36px; object-fit: cover; display: block; }
 /* 参考图缩略图按钮：清掉默认样式，仅保留可点击放大 */
 .lens-asset-task-panel__reference-btn { padding: 0; border: 0; background: transparent; line-height: 0; cursor: zoom-in; }

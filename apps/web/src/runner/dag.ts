@@ -45,7 +45,7 @@ function isExecutableTaskNode(node: Node | null | undefined): boolean {
   const data = asRecord(node.data)
   const kind = typeof data?.kind === 'string' ? data.kind.trim() : ''
   const coreType = getTaskNodeCoreType(kind)
-  if (coreType === 'text') return false
+  if (coreType === 'text' || coreType === 'audio') return false
   if (kind === 'workflowInput' || kind === 'workflowOutput') return false
   if (data?.skipDagRun === true) return false
   return true
@@ -120,7 +120,7 @@ export async function runFlowDag(
     if (n.type !== 'taskNode') return false
     const kind = String((n.data as any)?.kind || '').trim().toLowerCase()
     // Text/document nodes are prompt/context carriers and should not be executed as tasks in DAG runs.
-    if (kind === 'text') return false
+    if (kind === 'text' || kind === 'audio') return false
     // Workflow IO nodes are structural; they should not execute.
     if (kind === 'workflowinput' || kind === 'workflowoutput') return false
     // Reference-only nodes can opt out of DAG execution while still feeding downstream refs.
@@ -289,6 +289,7 @@ export async function runNodeDagToTarget(
       await runNodeRemote(targetId, get, set)
       return
     }
+    if (coreType === 'audio') return
     await runNodeMock(targetId, get, set)
     return
   }

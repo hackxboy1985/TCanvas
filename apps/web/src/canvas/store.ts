@@ -4,6 +4,7 @@ import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react'
 import { runNodeMock } from '../runner/mockRunner'
 import { runNodeDagToTarget } from '../runner/dag'
 import { runFlowDag } from '../runner/dag'
+import { allowsAudioConnection } from './utils/edgeRules'
 import { getTaskNodeCoreType, getTaskNodeSchema, normalizeTaskNodeKind } from './nodes/taskNodeSchema'
 import { formatErrorMessage } from './utils/formatErrorMessage'
 import { getNodeAbsPosition, getNodeSize } from './utils/nodeBounds'
@@ -350,7 +351,7 @@ function sanitizeEdgesForNodes(nodes: Node[], edges: Edge[]): Edge[] {
   return (Array.isArray(edges) ? edges : []).filter((edge) => {
     const sourceNode = nodeById.get(edge.source)
     const targetNode = nodeById.get(edge.target)
-    if (!sourceNode || !targetNode) return false
+    if (!sourceNode || !targetNode || !allowsAudioConnection(sourceNode.data, targetNode.data)) return false
     const sourceHandle = typeof edge.sourceHandle === 'string' ? edge.sourceHandle.trim() : ''
     const targetHandle = typeof edge.targetHandle === 'string' ? edge.targetHandle.trim() : ''
     const sourceKnown = getTaskNodeHandles(sourceNode)
@@ -1970,12 +1971,22 @@ export const useRFStore = create<RFState>((set, get) => ({
     return { edges: sanitized, historyPast: past, historyFuture: [] }
   }),
   onConnect: (connection: Connection) => set((s) => {
+    const source = s.nodes.find(node => node.id === connection.source)
+    const target = s.nodes.find(node => node.id === connection.target)
+    if (!source || !target || !allowsAudioConnection(source.data, target.data)) return s
+    if (source.data.kind === 'audio' &&
+      ((connection.sourceHandle && connection.sourceHandle !== 'out-audio') ||
+        (connection.targetHandle && !getTaskNodeHandles(target)?.targets.has(connection.targetHandle)))) return s
     const exists = s.edges.some((e) =>
       e.source === connection.source &&
       e.target === connection.target &&
       e.sourceHandle === connection.sourceHandle &&
       e.targetHandle === connection.targetHandle
     )
+    // 角色换音色只替换其音频入边，其他参考与其他角色的绑定不变；整次改绑可一步撤销。
+    const audioSources = source.data.kind === 'audio'
+      ? new Set(s.nodes.filter(node => node.data.kind === 'audio').map(node => node.id))
+      : null
     const nextEdges = exists
       ? s.edges
       : addEdge(
@@ -1984,7 +1995,7 @@ export const useRFStore = create<RFState>((set, get) => ({
             animated: (connection as any)?.animated ?? false,
             type: (connection as any)?.type || 'typed',
           },
-          s.edges,
+          audioSources ? s.edges.filter(edge => edge.target !== target.id || !audioSources.has(edge.source)) : s.edges,
         )
     const sanitizedEdges = sanitizeEdgesForNodes(s.nodes, nextEdges)
     const past = exists ? s.historyPast : [...s.historyPast, cloneGraph(s.nodes, s.edges)].slice(-50)
@@ -2364,6 +2375,8 @@ export const useRFStore = create<RFState>((set, get) => ({
 
     return {
       nodes: nextNodes,
+      ...(['kind', 'label', 'assetKind', 'assetName'].some(key => key in normalizedPatch)
+        ? { edges: sanitizeEdgesForNodes(nextNodes, s.edges) } : {}),
       historyPast: [...s.historyPast, cloneGraph(s.nodes, s.edges)].slice(-50),
       historyFuture: [],
     }
@@ -2476,7 +2489,7 @@ export const useRFStore = create<RFState>((set, get) => ({
     const kind = normalizeTaskNodeKind((selected.data as any)?.kind as string | undefined)
     if (!kind) return
     const coreType = getTaskNodeCoreType(kind)
-    if (coreType === 'text') return
+    if (coreType === 'text' || coreType === 'audio') return
     if (coreType === 'image' || coreType === 'video' || coreType === 'storyboard') {
       await runNodeDagToTarget(selected.id, get, set, { concurrency: 1 })
       return

@@ -6,6 +6,8 @@ import { toast } from '../../ui/toast'
 import { IconCopy, IconEye } from '@tabler/icons-react'
 import { AssetTaskAdoptButton, AssetTaskNodeImageAdoptButton } from './AssetTaskAdoptButton'
 import { taskMediaType } from '../utils/freeCanvasTaskScope'
+import { taskContentAudios, taskContentImages, type TaskAudioReference } from '../utils/taskContentImages'
+import { TaskAudioReferences } from './TaskAudioReferences'
 import { toOssResponsiveUrl } from '../utils/ossResponsive'
 import { $, $t } from '../i18n'
 
@@ -77,6 +79,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
   const details = React.useMemo(() => {
     const media: Media[] = []
     const references: string[] = []
+    let audioReferences: TaskAudioReference[] = []
     let ratio = ''
     const parameters: string[] = []
     const errors: string[] = []
@@ -102,7 +105,9 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
           const value = component[key]
           if ((typeof value === 'string' && value.trim()) || typeof value === 'number') parameters.push(label + ' ' + value)
         }
-        const refs: unknown = component.images ?? component.refImages ?? record.referenceImages
+        audioReferences = taskContentAudios(component.content, component.audios)
+        const submitted = taskContentImages(component.content)
+        const refs: unknown = submitted.length ? submitted : component.images ?? component.refImages ?? record.referenceImages
         const parsed: unknown = typeof refs === 'string' ? JSON.parse(refs) : refs
         if (Array.isArray(parsed)) for (const reference of parsed) {
           const url = safeMediaUrl(isRecord(reference) ? reference.url : reference)
@@ -110,7 +115,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
         }
       }
     } catch { errors.push($('任务参数格式异常')) }
-    return { media, references, ratio, parameters, errors }
+    return { media, references, audioReferences, ratio, parameters, errors }
   }, [record.results, record.fileUrl, record.fileType, record.referenceImages, rawParams])
   const failed = [LensAssetTaskStatus.Failed, 'ERROR', 'SYNC_FAILED'].includes(status)
   const pending = ['CREATE', 'CREATED', 'QUEUED', 'RUNNING', 'SYNCING'].includes(status)
@@ -132,7 +137,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
       </Group>
       <Text className="lens-asset-task-panel__details" size="xs" title={detailText}>{detailText}</Text>
       {/* 参考图：点击打开站内大图预览，与结果图一致（原先只是裸缩略图，点不开） */}
-      {!!details.references.length && <div className="lens-asset-task-panel__references">{details.references.map((url, index) => (
+      {!!details.references.length && <div className="lens-asset-task-panel__references"><Text className="lens-asset-task-panel__reference-label" size="xs">{$('参考图')}</Text>{details.references.map((url, index) => (
         <button className="lens-asset-task-panel__reference-btn" type="button" key={url + index}
           aria-label={$t('预览参考图 {{index}}', { index: index + 1 })}
           onClick={() => useUIStore.getState().openPreview({ url, kind: 'image', name: $t('参考图 {{index}}', { index: index + 1 }) })}>
@@ -140,6 +145,7 @@ export function AssetTaskPanelCard({ record, canViewParams, target, applicationN
           <img className="lens-asset-task-panel__reference" src={toOssResponsiveUrl(url, REFERENCE_THUMB_DISPLAY_WIDTH)} alt={$t('参考图 {{index}}', { index: index + 1 })} loading="lazy" />
         </button>
       ))}</div>}
+      <TaskAudioReferences className="lens-task-audio-refs" references={details.audioReferences} />
       {!!record.prompt && <Text className="lens-asset-task-panel__prompt" size="xs" title={record.prompt}>{record.prompt}</Text>}
       <div className="lens-asset-task-panel__results">{details.media.map((media, index) => <button className="lens-asset-task-panel__preview" type="button" key={media.url + index}
         aria-label={$t('预览结果 {{index}}', { index: index + 1 })} onClick={() => useUIStore.getState().openPreview({ url: media.url, kind: media.type, name: applicationName })}>

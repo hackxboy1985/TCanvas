@@ -13,7 +13,7 @@ const snapshot = z.object({
     id, position, parentId: id.optional(),
     data: z.object({
       label: z.string().nullish(), kind: z.string().nullish(), prompt: z.string().nullish(),
-      imageUrl: mediaUrl, videoUrl: mediaUrl,
+      imageUrl: mediaUrl, videoUrl: mediaUrl, audioUrl: mediaUrl, audioId: id.nullish(),
     }).passthrough(),
   }).passthrough()),
   edges: z.array(z.object({ id, source: id, target: id }).passthrough()),
@@ -47,7 +47,10 @@ const session = z.object({
 })
 export type RunSession = z.infer<typeof session>
 export type RunAction = 'cancel' | 'restart'
-const summary = z.object({ canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish() })
+const summary = z.object({
+  canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish(),
+  projectName: z.string().trim().nullish(), projectGroupName: z.string().trim().nullish(), projectGroupId: id.nullish(),
+})
 const detail = summary.extend({ flow: snapshot, editable: z.boolean() })
 export type CanvasTaskStatus = z.infer<typeof taskStatus>
 export type CanvasTask = z.infer<typeof task>
@@ -76,6 +79,21 @@ async function request<T>(path: string, schema: z.ZodType<T>, options: RequestIn
   const data = schema.safeParse(result.data.data)
   if (!data.success) throw new Error($('画布数据无效'))
   return data.data
+}
+
+/** 音色编号由服务端以字符串传输，避免大整数精度损失。 */
+const voicePage = z.object({
+  rows: z.array(z.object({
+    audioId: id, name: z.string().trim().min(1), url: z.string().url().regex(/^https?:\/\//i),
+  })),
+  total: z.number().int().nonnegative(),
+})
+export type VoicePage = z.infer<typeof voicePage>
+
+/** 按名称分页加载可试听的系统音色。 */
+export function listVoices(pageNum: number, keyword: string, signal: AbortSignal): Promise<VoicePage> {
+  const query = new URLSearchParams({ pageNum: String(pageNum), keyword: keyword.trim() })
+  return request('/api/canvas/freeform/voices?' + query, voicePage, { signal })
 }
 
 /** 任务只用于定位画布，后续读写都使用同一个画布编号。 */
@@ -131,8 +149,8 @@ export function listCanvases(signal: AbortSignal): Promise<CanvasSummary[]> {
   return request(root, summary.array(), { signal })
 }
 
-export function createCanvas(name: string, flow: CanvasFlow): Promise<CloudCanvas> {
-  return request(root, detail, { method: 'POST', body: JSON.stringify({ name, flow }) })
+export function createCanvas(name: string, flow: CanvasFlow, projectGroupName?: string): Promise<CloudCanvas> {
+  return request(root, detail, { method: 'POST', body: JSON.stringify({ name: name.trim(), flow, projectGroupName: projectGroupName?.trim() || undefined }) })
 }
 
 export async function deleteCanvas({ canvasId, version }: CanvasSummary): Promise<void> {

@@ -1,8 +1,14 @@
 import React from 'react'
+import { getCurrentLanguage, setLanguage } from '../../src/canvas/i18n'
+import { afterAll } from 'vitest'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { MantineProvider } from '@mantine/core'
-import { AssetTaskPanel } from '../../src/canvas/components/AssetTaskPanel'
+// 任务状态文案在模块初始化时翻译，须先设定本套断言使用的语言。
+const language = getCurrentLanguage()
+setLanguage('zh')
+const { AssetTaskPanel } = await import('../../src/canvas/components/AssetTaskPanel')
 import { AssetTaskListButton } from '../../src/canvas/nodes/taskNode/components/AssetTaskListButton'
 import { CanvasRenderContext } from '../../src/canvas/CanvasRenderContext'
 import { LensAssetTaskStatus, type LensTaskPage } from '../../src/api/lens'
@@ -20,6 +26,16 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks() })
 describe('工具栏右侧资产任务列表', () => {
+
+  afterAll(() => setLanguage(language))
+
+  it('从视频渠道请求读取真实参考图，排除文本项', async () => {
+    const content = [{ type: 'image_url', image_url: { url: 'https://example.org/ref.jpg' } }, { type: 'text', text: '镜头' }]
+    mocks.list.mockResolvedValue({ rows: [{ id: '1', taskStatus: 'SUCCESS', reqPar: JSON.stringify({ content }) }], total: 1 })
+    render(wrap(<AssetTaskPanel data={data} onClose={vi.fn()} />))
+    const ref = await screen.findByRole('img', { name: '参考图 1' })
+    expect(ref.getAttribute('src')).toContain('ref.jpg')
+  })
   it('头部按刷新、数量、扩展排序，扩展调用页面抽屉入口', async () => {
     const expand = vi.fn(), close = vi.fn()
     render(wrap(<AssetTaskPanel data={data} onClose={close} onExpand={expand} />))

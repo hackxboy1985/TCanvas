@@ -43,7 +43,7 @@ describe('upstream reference source limits', () => {
     const edges = [1, 2, 3, 4, 5].map(buildEdge)
     edges.push({ ...buildEdge(3), id: '重复边' }, { ...buildEdge(6), target: '其他视频' })
     const items = collectUpstreamReferenceStripItems(nodes, edges, target.id)
-    expect(items.map(item => item.label)).toEqual(['小明', '街道', '背包', '参考图5', '参考图4'])
+    expect(items.map(item => item.label)).toEqual(['小明', '街道', '背包', '参考图4', '参考图5'])
     expect(items.slice(0, 3).map(item => item.previewUrl)).toEqual(['/role.png', '', ''])
     const generated = collectOrderedUpstreamReferenceItems(nodes, edges, target.id, 9)
     expect(generated.map(item => item.sourceNodeId)).toEqual(['image-5', 'image-4'])

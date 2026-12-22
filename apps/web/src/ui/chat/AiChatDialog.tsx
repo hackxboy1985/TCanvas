@@ -1262,6 +1262,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   gycanvas_flow_get: $('读取画布（剧画布）'),
   gycanvas_flow_patch: $('修改画布（剧画布）'),
   gycanvas_free_flow_get: $('读取自由画布'),
+  gycanvas_free_voices_list: $('查询系统音色'),
   gycanvas_free_flow_patch: $('修改自由画布'),
   gycanvas_free_node_submit: $('生成图片/视频（自由节点）'),
   gycanvas_free_task_get: $('查询自由画布节点任务'),

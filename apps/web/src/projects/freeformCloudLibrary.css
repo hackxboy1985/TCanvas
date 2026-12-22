@@ -1,0 +1,43 @@
+.freeform-library-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: start;
+  gap: var(--mantine-spacing-xs);
+}
+
+.freeform-library-create .freeform-library-new {
+  margin-top: 1.55rem;
+}
+
+.freeform-library-heading,
+.freeform-library-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.freeform-library-row {
+  padding-block: var(--mantine-spacing-xs);
+}
+
+.freeform-library-row + .freeform-library-row {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.freeform-library-row .freeform-library-delete {
+  flex-shrink: 0;
+}
+
+.freeform-library-id {
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+
+@media (max-width: 40em) {
+  .freeform-library-create {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .freeform-library-create .freeform-library-new {
+    margin-top: 0;
+  }
+}

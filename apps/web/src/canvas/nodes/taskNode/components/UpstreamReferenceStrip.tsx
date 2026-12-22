@@ -24,6 +24,9 @@ type UpstreamReferenceStripProps = {
   maskGuideLabel?: string
   /** 标题行右侧扩展操作（如「任务结果」），由节点按能力决定是否传入。 */
   headerActions?: React.ReactNode
+  /** 自由画布视频在缩略图下方常显资产名。 */
+  showAssetNames?: boolean
+  shotIndex?: number
 }
 
 export function UpstreamReferenceStrip({
@@ -36,12 +39,14 @@ export function UpstreamReferenceStrip({
   maskGuideUrl,
   maskGuideLabel = $('局部编辑引导图'),
   headerActions,
+  showAssetNames = false,
+  shotIndex,
 }: UpstreamReferenceStripProps) {
   const [draggedEdgeId, setDraggedEdgeId] = React.useState<string | null>(null)
   const normalizedMaskGuideUrl = typeof maskGuideUrl === 'string' ? maskGuideUrl.trim() : ''
 
   return (
-    <div className="tc-task-node__upstream-reference-strip">
+    <div className={showAssetNames ? 'tc-task-node__upstream-reference-strip tc-free-shot-refs' : 'tc-task-node__upstream-reference-strip'}>
       <div className="tc-task-node__upstream-reference-strip-header">
         <Text className="tc-task-node__upstream-reference-strip-title" size="xs" fw={600}>
           {$('上游参考')}
@@ -49,13 +54,15 @@ export function UpstreamReferenceStrip({
         <Text className="tc-task-node__upstream-reference-strip-meta" size="xs" c="dimmed">
           {canvasReferencePickerActive ? $('点击画布图片直接连接') : $('拖动调整顺序')}
         </Text>
+        {showAssetNames && Number.isInteger(shotIndex) && <Text className="tc-free-shot-title" fw={700}>{$('分镜#')}{shotIndex}</Text>}
         {headerActions ? (
           <div className="tc-task-node__upstream-reference-strip-actions">{headerActions}</div>
         ) : null}
       </div>
       <div className="tc-task-node__upstream-reference-strip-list">
         {items.map((item, index) => (
-          <Tooltip key={`${item.edgeId}-${item.previewUrl}`} label={item.label} withArrow openDelay={180}>
+          <div key={item.edgeId} className="tc-reference-column">
+          <Tooltip label={item.label} withArrow openDelay={180}>
             <div
               className={[
                 'tc-task-node__upstream-reference-card',
@@ -136,6 +143,10 @@ export function UpstreamReferenceStrip({
               </ActionIcon>
             </div>
           </Tooltip>
+          {showAssetNames && <span className="tc-free-shot-name" title={item.label}>
+            {item.label.length > 5 ? item.label.slice(0, 5) + '.' : item.label}
+          </span>}
+          </div>
         ))}
         {normalizedMaskGuideUrl ? (
           <Tooltip label={$t('{{v1}}（只读，点击预览）', { v1: maskGuideLabel })} withArrow openDelay={180}>

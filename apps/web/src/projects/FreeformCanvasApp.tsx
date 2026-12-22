@@ -25,6 +25,7 @@ import {
   IconArrowLeft,
   IconFileText,
   IconLayoutGrid,
+  IconMusic,
   IconPhoto,
   IconPlus,
   IconVideo,
@@ -53,6 +54,7 @@ const ADD_NODE_ITEMS = [
   { kind: 'image', label: '图像', Icon: IconPhoto },
   { kind: 'storyboard', label: '分镜编辑', Icon: IconLayoutGrid },
   { kind: 'video', label: '视频', Icon: IconVideo },
+  { kind: 'audio', label: '音频', Icon: IconMusic },
 ] as const
 
 /** 生成按用户隔离的草稿 key */
@@ -76,7 +78,7 @@ export default function FreeformCanvasApp(): JSX.Element {
 /** 快照使用独立节点，避免挂载编辑工具、快捷键和任务执行器。 */
 function PreviewNode({ data, id }: NodeProps): JSX.Element {
   const label = String(data.label || data.kind || id)
-  const image = typeof data.imageUrl === 'string' ? data.imageUrl : ''
+  const image = data.kind !== 'audio' && typeof data.imageUrl === 'string' ? data.imageUrl : ''
   const video = typeof data.videoUrl === 'string' ? data.videoUrl : ''
   return (
     <Stack className="freeform-preview-node" gap="xs" p="sm" bg="var(--mantine-color-body)" w={320} style={{ borderRadius: 10 }}>
@@ -85,6 +87,9 @@ function PreviewNode({ data, id }: NodeProps): JSX.Element {
       {image && <a className="freeform-preview-link" href={image} target="_blank" rel="noreferrer">
         <img className="freeform-preview-image" src={toOssResponsiveUrl(image, 320)} alt={label} width="100%" loading="lazy" />
       </a>}
+      {data.kind === 'audio' && typeof data.audioUrl === 'string' && data.audioUrl && (
+        <audio className="freeform-preview-audio nodrag" controls src={data.audioUrl} preload="none" />
+      )}
       {video && <video className="freeform-preview-video nodrag" controls src={video} preload="metadata" width="100%" />}
       {typeof data.prompt === 'string' && <Text className="freeform-preview-prompt nowheel nodrag" size="sm"
         style={{ maxHeight: 180, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.prompt}</Text>}
