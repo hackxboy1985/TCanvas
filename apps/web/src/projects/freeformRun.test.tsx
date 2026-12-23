@@ -71,6 +71,36 @@ function leaving() {
 }
 
 describe('同一云端画布', () => {
+  it('宿主仅读取已保存版本，刷新再次校验画布、版本及请求期间的本地编辑', async () => {
+    setupEditor()
+    vi.stubGlobal('parent', {})
+    let finish!: (response: Response) => void
+    const fetch = vi.fn().mockResolvedValueOnce(success()).mockResolvedValueOnce(success(true, 4))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    const { unmount } = renderCanvas('?free=1&canvasId=' + item.canvasId)
+    await screen.findByText('保存到云端')
+    const bridge = window.lensFreeCanvas!
+    expect(bridge.current()).toEqual({ freeCanvasId: item.canvasId, freeCanvasVersion: 3 })
+    expect(bridge.refresh('12', 3)).toBe(false)
+    expect(bridge.refresh(item.canvasId, 2)).toBe(false)
+    const loaded = vi.fn()
+    await act(async () => { expect(bridge.refresh(item.canvasId, 3, loaded)).toBe(true) })
+    expect(window.lensFreeCanvas?.current()?.freeCanvasVersion).toBe(4)
+    expect(loaded).toHaveBeenCalledTimes(1)
+    expect(bridge.refresh(item.canvasId, 3)).toBe(false)
+    await act(async () => { expect(window.lensFreeCanvas?.refresh(item.canvasId, 4, loaded)).toBe(true) })
+    draft.graph = { nodes: [], edges: [] }
+    expect(window.lensFreeCanvas?.current()).toBeNull()
+    expect(window.lensFreeCanvas?.refresh(item.canvasId, 4)).toBe(false)
+    await act(async () => { finish(success(true, 5)) })
+    expect(loaded).toHaveBeenCalledTimes(1)
+    expect(draft.load).toHaveBeenCalledTimes(2)
+    expect(leaving()).toBe(true)
+    unmount()
+    expect(window.lensFreeCanvas).toBeUndefined()
+  })
+
   it('任务只取画布编号，保留语言，使用服务端最新画布', async () => {
     document.cookie = 'Admin-Token=lens%20token; Path=/'
     const fetch = vi.fn().mockResolvedValueOnce(response({ code: 200, data: item })).mockResolvedValueOnce(success())

@@ -184,6 +184,8 @@ docker-compose --profile credit-worker up --build
 
 ## AI 对话架构（当前）
 
+Lens 嵌入页的全局对话由宿主和 Java 服务处理，不经过 Hono。宿主区分画布首页、剧画布实时剧集和自由画布；同源自由画布只向宿主提供本页已同步的编号和版本。文本写入成功后，宿主通知同一编辑器重新读取数据，加载前后校验版本和未保存状态，不重载整个页面。后台画布任务仍走独立授权。
+
 独立后台模型尝试与聊天共用 Agent Loop，但不经过 hono-api、/public/chat、持久化会话、记忆和通用本地工具注册表。每轮开启流式并请求用量，共用普通会话 SSE 解析器，接受同一响应直接返回 JSON；截断或断流不派发工具，绝不重发。总时限最多 2400 秒（可容纳三个各 360 秒的拆镜候选），可选 remoteTools 名单和 maxTurns（上限 64 轮，工具累计最多调用 128 次）；仅传入 UUID 格式的 sessionId 才启用后台会话事件，须配置工具策略。agents-cli 复用相同 Bearer 凭证，将工具地址末尾 `/tools/execute` 替换为 `/session/events`，按顺序回调模型开始、真实流式进度（role=progress，id 为 progress:轮号:序号，每轮最多每 2 秒一次，只报已接收字符数或正在接收工具参数，不含私有推理和参数片段）、公开正文、调用参数、工具开始、历史投影结果和错误码，单条内容最多 16000 字符；回调失败停止执行并在回执中明确报告。系统与用户消息由 Java 独立记录，不经过该回调。最多 32 个授权远程工具；仅模板签名 `toolGrant` 的末项严格为 `{"name":"TodoWrite","sourceType":"LOCAL"}` 且 `remoteTools` 末项同名时，可额外使用内置待办。待办按尝试隔离，使用本地定义与实现，不发远程执行请求，沿用 call/tool/result 事件和加密检查点恢复，不启用其他本地工具。远程工具须按版本技能授权，回调使用独立后台身份，工具结果仅回注当前尝试。仅受信服务可用独立 AGENTS_BACKGROUND_TOKEN 直接访问 agents-cli 的 POST /internal/background/runs，传入 attemptId、claimVersion、scope、skill、rules、packageDigest、input、model、maxTokens、deadlineAt；轮询 GET /internal/background/runs/{attemptId} 或 POST 同路径 /cancel 还须 X-Run-Scope。受理返回 RUNNING，终态为 SUCCESS、FAILED、CANCELLED 或 UNKNOWN，回执核对尝试号、领取版本、技能和包摘要，成功后验收模型 envelope 及用量。回执优先使用 AGENTS_REDIS_URL 或 REDIS_URL，多实例共享，终态默认 900 秒自动过期，未配置 Redis 时使用本机 AGENTS_BACKGROUND_RECEIPT_DB；默认中断未决按 UNKNOWN 核实；额外启用 AGENTS_BACKGROUND_CHECKPOINT_KEY 可在执行时限内从安全检查点续推，已发出的模型或工具请求不重放。持久模式的 agents-cli serve 关闭本地文件及命令工具。调用方遇到重启、超时、失联或句柄丢失不能自动重投；不回退到聊天。独立模型地址、密钥、白名单与容量限制见 [agents-cli 后台协议](../agents-cli/README.md#独立后台模型尝试内部-http默认关闭)。
 
 传入显式会话标识时，agents-cli 的自动记忆召回限于本会话摘要和共享长期笔记。主动全局检索仍有独立的作用域，不能仅凭会话标识隔离用户数据。

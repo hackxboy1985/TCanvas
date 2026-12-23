@@ -139,6 +139,8 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   const [historyOpen, setHistoryOpen] = useState(false)
   const saveGuard = useRef<(() => boolean) | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // 保持回调引用稳定，避免无关渲染导致编辑器重新装载并清空本地修改。
+  const reloadCanvas = useCallback(() => setAttempt(value => value + 1), [])
   // 只读画布关联成片任务时居中提示一次，避免用户把预览壳误认为编辑器故障
   const [readOnlyNoticeOpen, setReadOnlyNoticeOpen] = useState(false)
   const readOnlyNotified = useRef<string | null>(null)
@@ -152,10 +154,14 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
       try {
         const id = runId !== null && key === null ? await resolveRunCanvas(runId, signal) : key
         if (id === null || signal.aborted) return
+        const bridge = window.lensFreeCanvas
+        const before = bridge?.current()
         const result = await getCanvas(id, signal)
         if (signal.aborted) return
         if (runId !== null) window.history.replaceState(window.history.state, '', canvasHref(id))
-        if (saveGuard.current?.()) {
+        // 用户可能在请求期间完成一次保存，即使此时已不脏，也不允许旧响应覆盖新版本。
+        if (saveGuard.current?.() || (bridge && (bridge !== window.lensFreeCanvas || !before ||
+            bridge.current()?.freeCanvasVersion !== before.freeCanvasVersion || result.version < before.freeCanvasVersion))) {
           setError($('画布有未保存的修改，已暂停刷新。请先保存或在新标签页查看最新画布。'))
           return
         }
@@ -191,7 +197,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
         setAttempt(value => value + 1)
       }} />}
     {canvas?.editable ? <CanvasEditor key={canvas.canvasId} cloud={canvas} saveGuard={saveGuard}
-      onHistory={openHistory} refreshError={error} onRetry={() => setAttempt(value => value + 1)} /> : (
+      onHistory={openHistory} refreshError={error} onRetry={reloadCanvas} /> : (
     <div className="freeform-canvas-app">
       <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
         <Group className="freeform-canvas-topbar-left" gap="xs" wrap="nowrap">
@@ -420,7 +426,7 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
           {embeddedInHost && <CanvasReturnListButton className="freeform-canvas-return-list" />}
           <Text className="freeform-canvas-title" size="sm" fw={600}>{$('自由画布')}</Text>
           {cloud?.task && <CanvasTaskBadge task={cloud.task} />}
-          {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} saveGuard={saveGuard} /> : <>
+          {cloud ? <CloudSave initial={cloud} editor={canvasApiRef} saveGuard={saveGuard} onRefresh={onRetry} /> : <>
           <CloudLibrary />
           <Text
             className="freeform-canvas-draft-status"

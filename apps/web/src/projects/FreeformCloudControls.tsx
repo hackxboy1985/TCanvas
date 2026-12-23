@@ -11,7 +11,18 @@ import {
   canvasHref, deleteCanvas, saveCanvas, type CanvasFlow, type CloudCanvas,
 } from './freeformRun'
 import { createCanvas, listCanvases, type LibraryCanvas as CanvasSummary } from './freeformCloudLibrary'
+import { isInHostIframe } from '../utils/iframeHost'
 import './freeformCloudLibrary.css'
+
+declare global {
+  interface Window {
+    /** 仅嵌入态可编辑云画布提供；不暴露图数据或写入方法。 */
+    lensFreeCanvas?: {
+      current: () => { freeCanvasId: string; freeCanvasVersion: number } | null
+      refresh: (canvasId: string, version: number, onLoaded?: () => void) => boolean
+    }
+  }
+}
 
 /** 只存业务内容与布局，选择、拖拽、自动测量等临时状态不构成编辑。 */
 function currentFlow(canvas: CanvasHandle | null, initial: CanvasFlow): CanvasFlow {
@@ -24,8 +35,9 @@ function currentFlow(canvas: CanvasHandle | null, initial: CanvasFlow): CanvasFl
 }
 
 /** 云端只手动保存，保存期间继续产生的修改仍需保留离页保护。 */
-export function CloudSave({ initial, editor, saveGuard }: {
+export function CloudSave({ initial, editor, saveGuard, onRefresh }: {
   initial: CloudCanvas; editor: RefObject<CanvasHandle>; saveGuard?: MutableRefObject<(() => boolean) | null>
+  onRefresh?: () => void
 }): JSX.Element {
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -33,6 +45,7 @@ export function CloudSave({ initial, editor, saveGuard }: {
   const version = useRef(initial.version)
   const baseline = useRef('')
   const busy = useRef(false)
+  const pendingRefresh = useRef<{ id: string; version: number; onLoaded: () => void } | null>(null)
 
   useEffect(() => {
     const store = useRFStore.getState()
@@ -51,7 +64,10 @@ export function CloudSave({ initial, editor, saveGuard }: {
     store.clearSelection()
     useRFStore.setState({ historyPast: [], historyFuture: [] })
     useUIStore.getState().setRestoreViewport(initial.flow.viewport)
+    version.current = initial.version
     baseline.current = JSON.stringify(currentFlow(null, initial.flow))
+    setDirty(false)
+    setError('')
     let timer: number | undefined
     // 首次挂载会自动适配视口，并为旧节点补齐默认提示词和尺寸。只在首次交互前接受这些新增默认值。
     let initializing = true
@@ -77,7 +93,24 @@ export function CloudSave({ initial, editor, saveGuard }: {
       baseline.current = JSON.stringify(previous)
     }
     // 重启任务前和刷新回包时同步检查，不能依赖防抖后的未保存标记。
-    if (saveGuard) saveGuard.current = () => busy.current || changed()
+    const blocked = () => busy.current || changed()
+    if (saveGuard) saveGuard.current = blocked
+    // 同源宿主在发消息和点击刷新时同步取当前版本，不能用防抖后的 dirty 或 URL 猜测。
+    const bridge = {
+      current: () => blocked() ? null : { freeCanvasId: initial.canvasId, freeCanvasVersion: version.current },
+      refresh: (canvasId: string, expected: number, onLoaded?: () => void) => {
+        if (window.lensFreeCanvas !== bridge || !onRefresh || canvasId !== initial.canvasId ||
+            expected !== version.current || blocked()) return false
+        pendingRefresh.current = onLoaded ? { id: canvasId, version: expected, onLoaded } : null
+        onRefresh()
+        return true
+      },
+    }
+    if (isInHostIframe() && initial.editable && onRefresh) window.lensFreeCanvas = bridge
+    // 只有同一张画布的更新版本真正加载到编辑器后，才通知宿主刷新完成。
+    const pending = pendingRefresh.current
+    pendingRefresh.current = null
+    if (pending && initial.canvasId === pending.id && initial.version > pending.version) pending.onLoaded()
     const schedule = () => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => setDirty(changed()), 250)
@@ -105,13 +138,14 @@ export function CloudSave({ initial, editor, saveGuard }: {
     return () => {
       window.clearTimeout(timer)
       unbindVideo()
+      if (window.lensFreeCanvas === bridge) delete window.lensFreeCanvas
       if (saveGuard) saveGuard.current = null
       for (const name of interactions) window.removeEventListener(name, finishInitialization, true)
       stopGraph()
       stopViewport()
       window.removeEventListener('beforeunload', guard)
     }
-  }, [initial, editor, saveGuard])
+  }, [initial, editor, saveGuard, onRefresh])
 
   const save = async () => {
     if (busy.current) throw new Error($('画布正在保存，请稍后再试'))
