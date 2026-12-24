@@ -6,6 +6,7 @@ import { loadConfig, ensureConfig, getAgentsHomeDir, writeGlobalConfig, resolveW
 import { Message } from "../types/index.js";
 import { listSessionSummaries } from "../core/memory/session.js";
 import { startAgentsHttpServer } from "../server/http-server.js";
+import { hasPrivateBackgroundData } from "../server/background-runs.js";
 import { ensureDefaultBootstrapFiles } from "../core/workspace-context/bootstrap.js";
 import { SkillLoader } from "../core/skills/loader.js";
 import type { LlmTurnTrace, ToolCallTrace } from "../core/hooks/types.js";
@@ -266,10 +267,8 @@ function createRuntime(options: { stream?: boolean }, serving = false): Runtime 
   if (options.stream === false) {
     config.stream = false;
   }
-  // 回执与聊天运行于同一进程，文件权限不足以隔离同用户 Shell。持久模式直接不注册本地能力。
-  const privateData = serving && ((!!process.env.AGENTS_BACKGROUND_TOKEN && !!(process.env.AGENTS_REDIS_URL || process.env.REDIS_URL))
-    || process.env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined
-    || process.env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined);
+  // 仅显式配置专用回执或检查点时限制聊天，普通聊天 Redis 不触发隔离。
+  const privateData = serving && hasPrivateBackgroundData(process.env);
   if (privateData) {
     config.skillsEnabled = false;
     console.log("[agents] 后台持久化隔离已开启：聊天禁用本地文件、命令、子代理和本地技能");

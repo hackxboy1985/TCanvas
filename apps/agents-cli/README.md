@@ -230,18 +230,25 @@ agent 完成后会在私有工作区写出 `artifacts.json` 与 `handoff.json`�
 
 ## HTTP 服务（进程通信）
 
-### 独立后台模型尝试（内部 HTTP，默认关闭）
+### Lens 后台模型尝试（内部 HTTP）
 
-在 HTTP 服务启动前独立设置 `AGENTS_BACKGROUND_TOKEN`（仅服务间使用）、`AGENTS_BACKGROUND_MODEL_URL`（完整 HTTPS 模型地址，仅本机 127.0.0.1 / [::1] 模拟允许 HTTP，禁止用户信息、查询和片段）、`AGENTS_BACKGROUND_API_KEY`、`AGENTS_BACKGROUND_MODELS`（逗号分隔的精确白名单）。缺失或地址非法返回 503；后台服务、模型和工具凭证必须互不相同，且不得与 HTTP 聊天令牌重复，否则后台关闭。与聊天共用 Agent Loop，但每次尝试新建内存上下文，不读取聊天会话、工作区、技能目录、记忆或通用本地工具注册表。首轮仅发送冻结的 Skill 规则作为 system、序列化 input 作为 user；后续仅加入本次模型调用与工具结果。每轮请求 `stream:true` 和 `stream_options.include_usage`，复用普通会话 SSE 解析器；网关直接返回 JSON 时仅解析该响应，禁止存储、重定向、自动重试或模型回退。流式调用按索引拼接参数，必须有终止原因，读取至 `[DONE]` 或正常 EOF 以保留尾帧用量；断流不派发，截断仅保留用量。
+同一 agents-cli 实例同时处理画布对话与后台任务。启动只需 `--token`（chatToken，对应 `lens.canvas-agent.internal-token`）、`AGENTS_API_KEY`（Lens 代理鉴权）和 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`，不含 `/chat/completions`）。真实模型由 Lens「提示词设置 → 画布配置」选中的主数据源决定。
+
+双方按用途派生 `HMAC-SHA256(key=UTF8(chatToken), message=UTF8("lens-background-v1:" + purpose))`，取小写十六进制字符串。`service` 用于提交、查询和取消的 Bearer，`callback` 用于工具及会话事件回调的 Bearer，`grant` 用作模板工具授权签名密钥。三者不可互换，不直接使用聊天令牌或 `scope-secret`。
+
+旧的 `lens.background-agent.*` 和 `AGENTS_BACKGROUND_*` 服务、模型、工具配置不再作为回退；回执存储、有效期及检查点配置仍有效。
+
+模型请求发往代理基址下的 `/chat/completions`，工具与事件回调使用同一 Lens 根地址下的 `/api/lens/background-agent/tools/execute` 和 `/api/lens/background-agent/session/events`。
+
+与聊天共用 Agent Loop，但每次尝试新建内存上下文，不读取聊天会话、工作区、技能目录、记忆或通用本地工具注册表。首轮仅发送冻结的 Skill 规则作为 system、序列化 input 作为 user；后续仅加入本次模型调用与工具结果。每轮请求 `stream:true` 和 `stream_options.include_usage`，复用普通会话 SSE 解析器；网关直接返回 JSON 时仅解析该响应，禁止存储、重定向、自动重试或模型回退。流式调用按索引拼接参数，必须有终止原因，读取至 `[DONE]` 或正常 EOF 以保留尾帧用量；断流不派发，截断仅保留用量。
 
 - 所有请求使用 `Authorization: Bearer <服务令牌>`。`POST /internal/background/runs` 参数为 JSON 对象，必填字段为 attemptId、claimVersion（正安全整数）、scope（不含空格的可见 ASCII，1–256 字符）、skill（带 @v正整数）、rules（最多 16000 字符）、packageDigest（技能全名、换行、规则拼接的 UTF-8 SHA-256 小写十六进制）、input（对象）、model、maxTokens（1–32768）、deadlineAt（UTC ISO 时间，Z 结尾，未来 2400 秒内）。尝试号为 1–160 位英数字或 . _ : -，不能是单点或双点。受理返回 202 RUNNING，同标识同内容返回 200 既有回执，内容变化返回 409。
-- 可选 remoteTools 为工具名数组（默认空，最多 32 个远程工具，另可追加 1 个已签名的本地待办，不可重复），maxTurns 为 1–64 的整数（有工具默认 8，无工具默认 1）。maxTokens 是每轮上限，deadlineAt 覆盖整个尝试。至多执行 128 次工具，最后一轮不再派发。整批调用先核对名称、调用号和对象参数，再串行执行。任务不得传入回调地址、令牌、未签名的工具定义或历史。
-- 仅显式传入 `sessionId`（UUID）才启用后台会话事件；即使没有工具也必须配置工具策略且地址以 `/tools/execute` 结尾。使用同一 Bearer 凭证，将此后缀替换成 `/session/events` 并依次 POST `{attemptId,claimVersion,scope,skill,packageDigest,sessionId,events:[{id,at,role,content,callId?,tool?}]}`。接收方需验证尝试与会话归属，按尝试和事件 id 去重，成功返回 HTTP 2xx。失败停止执行并返回 UNKNOWN 及 SESSION_HTTP_状态码 或 SESSION_TRANSPORT，不重试。
+- remoteTools 为工具名数组（无工具传空数组，最多 32 个远程工具，另可追加 1 个已签名的本地待办，不可重复），maxTurns 为 1–64 的整数（有工具默认 8，无工具默认 1）。maxTokens 是每轮上限，deadlineAt 覆盖整个尝试。至多执行 128 次工具，最后一轮不再派发。整批调用先核对名称、调用号和对象参数，再串行执行。任务不得传入回调地址、令牌、未签名的工具定义或历史。
+- 仅显式传入 `sessionId`（UUID）才启用后台会话事件；使用与工具回调相同的 `callback` Bearer 凭证，向会话事件端点 并依次 POST `{attemptId,claimVersion,scope,skill,packageDigest,sessionId,events:[{id,at,role,content,callId?,tool?}]}`。接收方需验证尝试与会话归属，按尝试和事件 id 去重，成功返回 HTTP 2xx。失败停止执行并返回 UNKNOWN 及 SESSION_HTTP_状态码 或 SESSION_TRANSPORT，不重试。
 - id 按角色与序号生成（如 model:1），at 是毫秒时间戳。model 记录请求开始，progress 按实际 SSE 增量每轮最多每 2 秒一次（id 为 `progress:轮号:序号`），只显示“已接收 N 个字符”或“正在接收工具参数”，不包含推理、正文片段或参数片段；assistant 仅记录公开正文，call 记录 JSON 参数，tool 记录开始，result 记录历史投影，error 仅记录安全错误码。工具相关事件带 callId 和工具原名。内容上限 16000 字符，超长参数改记截断标识与长度，不改变实际调用。规则和用户输入由 Java 单独记录。maxTokens 可传 16384。
-- 静态表模式启用回调须同时设置 AGENTS_BACKGROUND_TOOL_URL（地址限制同模型）、AGENTS_BACKGROUND_TOOL_TOKEN（独立 Bearer 凭证）、AGENTS_BACKGROUND_TOOLS（JSON 数组，例如 `[{"name":"lookup","description":"查询授权数据","parameters":{"type":"object"},"skills":["demo.run@v2"]}]`）。只有部署端对该版本技能授权且任务明确选择的工具才会发送给模型。配置不完整时入口关闭。
-- 模板授权模式同样需要回调地址和独立工具令牌。设置 `AGENTS_BACKGROUND_TEMPLATE_GRANTS=true` 时必须移除静态表 `AGENTS_BACKGROUND_TOOLS`（设为空字符串也会关闭后台入口）。每次提交都要提供 `remoteTools`、`toolGrant` 和 `toolSignature`，无工具时也须签名，工具名与定义数组均为空数组。
-- `toolGrant` 是工具定义 JSON 数组的 UTF-8 字节经无填充 Base64URL 编码后的字符串。每个远程项必含 name、description、parameters，可像静态定义一样附加 historyPolicy（full 或 placeholder）和 historyPlaceholder（占位正文），这两个字段不下发给模型；名称与 remoteTools 逐项同序一致。按 `attemptId、claimVersion、scope、skill、packageDigest、deadlineAt、toolGrant` 的顺序取值（版本号用十进制，时间和授权串保留原文），用单个 LF（`\n`）连接，末尾不加换行。使用 `AGENTS_BACKGROUND_TOOL_TOKEN` 原值对上述 UTF-8 文本计算 HMAC-SHA256，将 64 位小写十六进制结果写入 `toolSignature`。
-- 仅模板模式允许在已签名的 `toolGrant` 末尾追加严格的 `{"name":"TodoWrite","sourceType":"LOCAL"}`，同时 `remoteTools` 末项必须为 `TodoWrite`。静态表和远程定义不得使用该保留名称。定义和执行均来自内置 `createTodoTool`，每次尝试独享 `TodoManager`，不调用远程执行端点、不开放其他本地工具。启用会话时沿用 `call`、`tool`、`result` 事件；启用加密检查点后，清单和已完成结果随安全检查点恢复，不重放已完成调用。
+- 每次提交都要提供 `remoteTools`、`toolGrant` 和 `toolSignature`，无工具时也须签名，工具名与定义数组均为空数组。
+- `toolGrant` 是工具定义 JSON 数组的 UTF-8 字节经无填充 Base64URL 编码后的字符串。每个远程项必含 name、description、parameters，可附加 historyPolicy（full 或 placeholder）和 historyPlaceholder（占位正文），这两个字段不下发给模型；名称与 remoteTools 逐项同序一致。按 `attemptId、claimVersion、scope、skill、packageDigest、deadlineAt、toolGrant` 的顺序取值（版本号用十进制，时间和授权串保留原文），用单个 LF（`\n`）连接，末尾不加换行。使用 派生的 `grant` 小写十六进制字符串的 UTF-8 字节（不解码为二进制）对上述 UTF-8 文本计算 HMAC-SHA256，将 64 位小写十六进制结果写入 `toolSignature`。
+- 仅模板模式允许在已签名的 `toolGrant` 末尾追加严格的 `{"name":"TodoWrite","sourceType":"LOCAL"}`，同时 `remoteTools` 末项必须为 `TodoWrite`。远程定义不得使用该保留名称。定义和执行均来自内置 `createTodoTool`，每次尝试独享 `TodoManager`，不调用远程执行端点、不开放其他本地工具。启用会话时沿用 `call`、`tool`、`result` 事件；启用加密检查点后，清单和已完成结果随安全检查点恢复，不重放已完成调用。
 - 远程工具接收 POST JSON：toolName、providerKind=remote、args、toolCallId 和独立的 attemptId、scope、claimVersion、skill、packageDigest。服务端必须验证凭证、查询原任务并校验租约、资源权限及参数，不能信任模型参数中的身份；写入操作须独立幂等。返回 HTTP 2xx 和 JSON 对象（content 为非空字符串）。不跟随重定向。回调后失联或失败按 UNKNOWN 核实，取消不代表业务回滚。
 - 工具模式回执 turnUsage 按轮保存供应商用量（缺失为 null，每轮最多 8 KiB）；envelope.usage 仅为最后一轮，不要重复计费。模型和工具响应累计按重新编码的 JSON 限制为 4 MiB。
 - `GET /internal/background/runs/{attemptId}` 轮询或 `POST /internal/background/runs/{attemptId}/cancel` 中止，均另需 `X-Run-Scope`。未授权 401，句柄不存在或作用域不符 404。取消只中断本地调用，不能证明供应商零消耗，终态不可改写。
