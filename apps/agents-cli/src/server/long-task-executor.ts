@@ -179,7 +179,14 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
     const turn = { runId: scope.runId, scopeRef, attemptId, claimVersion, sessionId, deadlineAt, toolSetRef };
     signal.throwIfAborted();
     const open = model.free ? turn : { ...turn, modelMode: metered };
-    const catalog = await hostRequest(peer, scope, 'POST', '/agent/v1/tools/catalog', open, signal);
+    let catalog: Json;
+    try {
+      catalog = await hostRequest(peer, scope, 'POST', '/agent/v1/tools/catalog', open, signal);
+    } catch (error) {
+      // catalog 在模型/工具之前，连接失败可确定本轮尚未派发任何业务动作，交运行层延迟重试。
+      if (!signal.aborted && error instanceof Error && error.message === 'UNAVAILABLE') throw new Error('CATALOG_UNAVAILABLE');
+      throw error;
+    }
     const auth = { catalogDigest: catalog.catalogDigest };
     const report = longTaskEvents(peer, scope, { ...turn, ...auth }, signal, token);
     let modelNumber = 0;
@@ -195,8 +202,11 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
         ? { ...input.continuation, flow: grantContexts.flow } : input.continuation;
       const contextRefs: Json = { ...grantContexts };
       delete contextRefs.flow;
+      const deliveryEvidence = grantContexts.deliveryEvidence;
+      const evidenceRule = deliveryEvidence === undefined ? ''
+        : '\n宿主本轮 COMPLETE 证据契约（COMPLETE.evidence 必须满足；缺失返回的具体字段照做，不得伪造）：' + JSON.stringify(deliveryEvidence);
       const messages: Json[] = [
-        { role: 'system', content: [catalog.rules, protocol].join('\n') },
+        { role: 'system', content: [catalog.rules, protocol, evidenceRule].join('\n') },
         { role: 'user', content: JSON.stringify({ goal, inputRefs, locale, limits, expectedDelivery, deadlineAt,
           contextRefs, continuation: skillContinuation }) },
       ];

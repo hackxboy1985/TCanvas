@@ -466,3 +466,62 @@ test('reconcile 只允许未过期 UNKNOWN：READY 拒绝，过期拒绝', async
   store.advance(60_000);
   await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: unknown.revision, attemptId: unknown.attemptId }), /CONFLICT/);
 });
+
+test('verify 缺 EVIDENCE 时把宿主的 missingEvidence 具体契约回灌下一轮 continuation', async () => {
+  const { a, start, host, turns } = fixture({ action: 'COMPLETE', evidence });
+  const gap = { requiredOneOf: ['taskIds', 'nodeIds', 'summary'], example: { taskIds: ['task-a'] } };
+  let calls = 0;
+  host.verify = async () => (++calls === 1
+    ? { accepted: false, missingCriteria: ['EVIDENCE'], missingEvidence: gap }
+    : { accepted: true, result: evidence });
+  await start();
+  await a.tick();
+  assert.equal((await a.get(scope)).status, 'READY');
+  await a.tick();
+  assert.equal((await a.get(scope)).status, 'SUCCESS');
+  assert.equal(turns.length, 2);
+  assert.deepEqual(turns[1].continuation.missingEvidence, gap);
+  assert.deepEqual(turns[1].continuation.missingCriteria, ['EVIDENCE']);
+});
+
+test('catalog 连接 UNAVAILABLE 走受控延迟 READY 重试（不进入 UNKNOWN），重试后成功', async () => {
+  const store = new MemoryRunStore(1000);
+  let executes = 0;
+  const host = {
+    async execute() { executes++; if (executes === 1) throw new Error('CATALOG_UNAVAILABLE');
+      return { decision: { action: 'COMPLETE', evidence: { ref: 'asset' }, processedEventIds: [] }, taskIds: [] }; },
+    async register() {}, async revoke() {},
+    async verify() { return { accepted: true, result: { ok: true } }; },
+  } as unknown as HostPort;
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  await runtime.start(scope, { requestId: 'cat-retry', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
+    deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
+  await runtime.tick();
+  let view = await runtime.get(scope);
+  assert.equal(view.status, 'READY');
+  assert.equal(view.errorCode, undefined);
+  await runtime.tick();
+  assert.equal(executes, 1);
+  store.advance(100);
+  await runtime.tick();
+  assert.equal(executes, 2);
+  assert.equal((await runtime.get(scope)).status, 'SUCCESS');
+});
+
+test('catalog 连接 UNAVAILABLE 重试3次仍失败才以 CATALOG_UNAVAILABLE 终止', async () => {
+  const store = new MemoryRunStore(1000);
+  let executes = 0;
+  const host = {
+    async execute() { executes++; throw new Error('CATALOG_UNAVAILABLE'); },
+    async register() {}, async revoke() {},
+    async verify() { return { accepted: true, result: {} }; },
+  } as unknown as HostPort;
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  await runtime.start(scope, { requestId: 'cat-exhaust', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
+    deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
+  for (let i = 0; i < 4; i++) { await runtime.tick(); if (i < 3) store.advance(100); }
+  assert.equal(executes, 4);
+  const view = await runtime.get(scope);
+  assert.equal(view.status, 'FAILED');
+  assert.equal(view.errorCode, 'CATALOG_UNAVAILABLE');
+});

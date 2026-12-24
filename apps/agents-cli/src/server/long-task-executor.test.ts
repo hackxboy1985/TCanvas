@@ -422,3 +422,21 @@ test('WAIT 合法 taskIds 与 TIMER 独立契约直接通过', async t => {
   assert.deepEqual(await tim.execute(inv), { decision: timer, taskIds: [] });
   assert.equal(tim.requests.length, 1);
 });
+
+test('宿主 deliveryEvidence 契约进入每轮 system 消息', async t => {
+  const contract = { requiredOneOf: ['taskIds', 'nodeIds'], example: { taskIds: ['task-a'] } };
+  const open = { ...grant, contextRefs: { ...grant.contextRefs, deliveryEvidence: contract } };
+  const sim = simulate(t, [stop(done)], () => assert.fail(), open);
+  await sim.execute(invocation);
+  const system = String((sim.requests[0].messages as Json[])[0].content);
+  assert.ok(system.includes('宿主本轮 COMPLETE 证据契约'));
+  assert.ok(system.includes(JSON.stringify(contract)));
+});
+
+test('catalog 连接失败映射 CATALOG_UNAVAILABLE 且不调用模型', async t => {
+  t.mock.method(hostTransport, 'fetch', async () => { throw new Error('connect ECONNREFUSED'); });
+  let modelCalls = 0;
+  const run = createTurnExecutor(peer, model, async () => { modelCalls++; throw new Error('model should not be called'); });
+  await assert.rejects(run(invocation), /CATALOG_UNAVAILABLE/);
+  assert.equal(modelCalls, 0);
+});

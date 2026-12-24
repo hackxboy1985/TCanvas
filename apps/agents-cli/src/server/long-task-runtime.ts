@@ -267,7 +267,8 @@ export class LongTaskRuntime implements RunCommands {
     } else if (receipt.accepted !== false || d.committed) {
       await this.move(scope,row,"VERIFYING",now+this.config.retryMs);
     } else if (now >= row.deadline) await this.stop(scope,row,"DEADLINE");
-    else await this.move(scope,row,"READY",now,{wakeReason:"MISSING_EVIDENCE",missingCriteria:receipt.missingCriteria});
+    else await this.move(scope,row,"READY",now,{wakeReason:"MISSING_EVIDENCE",missingCriteria:receipt.missingCriteria,
+      missingEvidence: receipt.missingEvidence});
   }
 
   /** 领取后执行；续租不改业务 revision，失联或失权立即停止继续出站。 */
@@ -295,10 +296,10 @@ export class LongTaskRuntime implements RunCommands {
         claimVersion:row.claim,deadlineAt:new Date(row.deadline).toISOString(),signal:control.signal,
         continuation:{progress:d.progress,events,deliveredEventIds,taskIds:d.tasks,
           remainingTaskIds:d.remainingTaskIds,unknownTaskIds:d.unknownTaskIds, wakeReason:d.wakeReason,
-          userReply:d.userReply,missingCriteria:d.missingCriteria,output:d.output} });
+          userReply:d.userReply,missingCriteria:d.missingCriteria,missingEvidence:d.missingEvidence,output:d.output} });
       if (!control.signal.aborted) await this.accept(scope,row,result,deliveredEventIds);
     } catch (err) {
-      const code = err instanceof Error && ["INVALID_DECISION","INVALID_CONFIRMATION","INVALID_WAIT","INVALID_TIMER"].includes(err.message)
+      const code = err instanceof Error && ["INVALID_DECISION","INVALID_CONFIRMATION","INVALID_WAIT","INVALID_TIMER","CATALOG_UNAVAILABLE"].includes(err.message)
         ? err.message : "TURN_OUTCOME_UNKNOWN";
       await this.settleFailure(scope,row,code);
     } finally { clearInterval(lease); }
@@ -314,6 +315,14 @@ export class LongTaskRuntime implements RunCommands {
       if (code === 'TURN_OUTCOME_UNKNOWN') {
         if (await this.move(scope,fresh,'UNKNOWN',0,{errorCode:code})) return;
         continue;
+      }
+      if (code === 'CATALOG_UNAVAILABLE') {
+        const retried = Number(fresh.data.catalogRetry ?? 0);
+        if (retried < 3) {
+          const retryAt = (await this.store.now(scope)) + this.config.retryMs;
+          if (await this.move(scope,fresh,'READY',retryAt,{catalogRetry:retried+1})) return;
+          continue;
+        }
       }
       try { await this.stop(scope,fresh,code); return; }
       catch (error) {
