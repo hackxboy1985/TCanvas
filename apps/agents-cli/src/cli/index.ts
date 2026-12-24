@@ -190,35 +190,40 @@ program
   .option("--body-limit <bytes>", "请求体大小限制（字节）", "8000000")
   .option("--no-stream", "关闭流式输出")
   .action(async (options) => {
-    const runtime = createRuntime(options, true);
+    // 长任务在通用配置、模型密钥检查、技能与本地资源初始化前分流。
+    const runtime = process.env.AGENTS_LONG_TASK_CONFIG === undefined ? createRuntime(options, true) : null;
     const port = Number(options.port);
     const bodyLimitBytes = Number(options.bodyLimit);
 
     const server = await startAgentsHttpServer(
-      {
+      runtime ? {
         runner: runtime.runner,
         cwd: runtime.cwd,
         systemOverride: runtime.systemOverride,
         memoryDir: runtime.config.memoryDir,
         toolContextMeta: runtime.createToolContextMeta(),
-      },
+      } : null,
       {
         host: String(options.host || "127.0.0.1"),
-        port: Number.isFinite(port) ? port : 8799,
+        port: runtime && !Number.isFinite(port) ? 8799 : port,
         token: typeof options.token === "string" ? options.token : undefined,
         bodyLimitBytes: Number.isFinite(bodyLimitBytes) ? bodyLimitBytes : undefined,
       }
     );
 
     console.log(`[agents] HTTP server listening: ${server.url}`);
-    console.log(`[agents] POST ${server.url}/chat`);
-    console.log(`[agents] GET  ${server.url}/collab/status`);
+    if (process.env.AGENTS_LONG_TASK_CONFIG !== undefined) {
+      console.log(`[agents] PUT  ${server.url}/agent/v1/runs/{runId}`);
+    } else {
+      console.log(`[agents] POST ${server.url}/chat`);
+      console.log(`[agents] GET  ${server.url}/collab/status`);
+    }
 
     const stop = async (signal: string) => {
       try {
         console.log(`\n[agents] received ${signal}, shutting down...`);
         await server.close();
-        await runtime.shutdown("stopped");
+        await runtime?.shutdown("stopped");
       } finally {
         process.exit(0);
       }

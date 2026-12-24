@@ -343,3 +343,39 @@ Checklist/todo 对齐能力（与 codex-main thread item 语义保持一致方�
 如果设置了 `AGENTS_REPO_PATH`，会优先把会话写到该 repo 根目录下（而不是当前工作目录），避免 worktree/临时目录变化导致“同一任务看起来没记忆”。
 
 HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/<userId>/...`；`memory_*` tools 与自动 summary/rollup 都会使用该 user-scoped root，避免跨用户串记忆。运行时为了 completion 自修复而注入的内部 `ephemeral` 提示不会进入这套持久化历史。
+
+## 原生长任务专用 HTTP 进程（默认关闭）
+
+仅在专用进程启动前注入环境变量 `AGENTS_LONG_TASK_CONFIG`（一个 JSON 对象），然后执行 `node dist/cli/index.js serve --host 127.0.0.1 --port 8799`。不要写入工作区或全局 `.env`。未设置时保持原 CLI；设为空、非法、缺字段或无法连接指定集群则拒启。专用模式不要求 `AGENTS_API_KEY`，不加载聊天运行时，不提供 `/chat`、本地文件、技能、会话或旧后台接口。`--token` 不能代替长任务凭据。对外部署须由可信入口提供 TLS 并限制来源。
+
+配置结构示例（端口、容量和计时值仅演示字段，不是部署建议；占位密钥须由密钥管理服务替换，不要连接付费模型或真实渠道）：
+
+```json
+{
+  "peer": {
+    "providerId": "mock", "tenantId": "demo", "token": "<inbound>",
+    "hostToken": "<outbound>", "baseUrl": "http://127.0.0.1:8100"
+  },
+  "cluster": {
+    "seeds": [{"host": "127.0.0.1", "port": 6379}],
+    "tls": false, "username": "", "password": ""
+  },
+  "prefix": "agents:long:demo", "buckets": 2, "checkpointKey": "<64位十六进制独立随机密钥>",
+  "model": {
+    "free": true, "url": "http://127.0.0.1:8101/v1/chat/completions",
+    "token": "<model>", "name": "mock", "maxSteps": 2
+  },
+  "tickMs": 1000, "leaseMs": 3000, "retryMs": 1000, "batch": 2, "maxTurns": 4, "timeoutMs": 3000
+}
+```
+
+- 一个进程只绑定一个 `(providerId, tenantId)`，宿主根地址 `baseUrl` 不含 `/agent/v1`，远程须 HTTPS。`token` 鉴权入站，`hostToken` 仅用于固定宿主；模型凭据、检查点密钥、集群密码和服务凭据须相互独立。`model.free:true` 只接受受控回环模拟模型（部署者确认端点无费用）；`model.free:false` 必须显式 `allowPaid:true` 并配置 `maxInputBytes`、`maxCallCostMicros`、`maxRunCostMicros`，走计量代理并校验实际模型与完整 usage，不能由任务请求覆盖。
+- 使用 Redis Cluster 主节点，不复用聊天缓存。非回环种子要求 TLS 和密码；回环无认证测试仍需显式填写空用户名和密码。前缀按宿主和租户自动分区；同一组副本必须共享配置、桶数和稳定密钥。变更前缀、桶数或密钥前须先处理存量数据。
+- `tickMs` 是扫描间隔，单进程上批未结束则跳过本次扫描；`batch` 是单批领取上限；`leaseMs` 是执行租约，`retryMs` 是技术重试间隔，`timeoutMs` 限制单轮执行或一次订阅、验收、封权调用。`maxTurns` 限制整单轮数，`model.maxSteps` 限制单轮模型请求数。数值均为正整数。
+- `GET /health` 返回专用能力。`PUT /agent/v1/runs/{runId}` 启动，正文包括 `requestId`、`goal`、`scopeRef`、`toolSetRef`、`deadlineAt`（UTC ISO 时间），可传 `locale` 及 `recoveryOf`（见恢复说明）。同路径 `GET` 查询；追加 `/wake`、`/cancel` 或 `/replies` 后用 `POST` 提交命令。请求须携带 `Authorization: Bearer <inbound>`、`X-Provider-Id`、`X-Tenant-Id`、`X-Run-Id`、`X-Request-Id`；有正文时使用 `Content-Type: application/json`。完成须经过宿主证据验收。
+- 每轮组装模型请求前，CLI 调用宿主 `POST /agent/v1/tools/catalog` 取 `allowedTools`、`rules`、`contextRefs` 与 `catalogDigest`。system prompt 与 `tools` 由 agents-cli 自行装配；`catalogDigest` 只是当前模板目录摘要，不是执行权。Lens 侧保存业务幂等台账（reports/submitted/seen、sealed/delivery）与画布工作区快照（claim、closed、flow、deadlineMs 等业务字段）；CLI 的 attempt、租约、执行权与检查点在 agents-cli 的 Redis run 记录。`turns/open` 已删除，`POST /agent/v1/turns/close` 仍用于每轮关轮（只结束当前回合，不是业务终态）。
+- 恢复：`PUT /agent/v1/runs/{newRunId}` 的 start 可显式带 `recoveryOf`=旧 CLI runId。CLI 校验旧 run 存在且 status=FAILED、scopeRef/goal/inputRefs/entryRef/toolSetRef/locale/limits/expectedDelivery 相同、新 deadline 不晚于旧 deadline；新 runId 必须=sha256(JSON.stringify(["canvas-recovery",providerId,tenantId,oldRunId])).slice(0,32)，requestId 必须="recover-"+newRunId；并继承旧 claim（累计预算不重置）。新 run 的 sessionId 沿用旧逻辑会话（正常首次执行时 sessionId=runId）。旧 run 终态不改，新 state 的 tasks/facts/processed/receipts 为空，不复制旧授权/已处理事件/output。同 newRunId+同 body 重投按 digest 幂等；不同 body 为 CONFLICT。
+- `operationId = SHA-256(JSON.stringify([providerId, tenantId, sessionId, scopeRef, toolName, args]))`（对象键递归排序、数组保序）；使用稳定 sessionId 而不是 runId，恢复后换 runId、同 sessionId+同工具+同参数仍得到同一个 operationId，宿主可依此重放原已受理回执而不重复派发。
+- `continuation` 包含 `progress`、`events`、`deliveredEventIds`、`taskIds`、`remainingTaskIds`、`unknownTaskIds`、`wakeReason`、`userReply`、`missingCriteria`、`output`；WAIT 决策的公开 `output` 会保存并带入下一轮（同时清 userReply/wakeReason，未确认事件仍用 pending，不提前写 processed）。非法决策回灌纠正独立计数最多 100 次（首次错误后额外 100 次，不受 maxSteps/末步截断；普通工具步数仍为 maxSteps），遵守截止/取消/signal 与权限，纠错轮不下发 tools 且即使输出 tool_calls 也拒绝派发；诊断日志只记类型/length/action、不记原文。计费最坏上界按 `turns × (maxSteps + 100) × maxCallCostMicros ≤ maxRunCostMicros` 校验（不满足即 INVALID_MODEL_BUDGET）；循环每次请求前显式 signal.throwIfAborted，maxInputBytes 仍按累积 body 检查。
+
+- WAIT 决策强约束：必须顶层 `wait` 对象（只在 `progress` 里写 wait/waiting 文本不能替代）；业务等待 `mode` 仅 ALL（等所列 taskIds 全部终态）或 ANY（任一终态），`taskIds` 必须是非空、无重复、已受理的真实 taskId（只能来自工具回执 `data.tasks` 或 `continuation.taskIds`，不能是节点/事件编号），`timeoutSeconds` 必须是正整数且实际到期取整单 deadline 的较小值；纯定时用独立契约 `wait:{mode:"TIMER",timeoutSeconds:60}` 且不得带 taskIds；不新造字段。合法业务示例：`{"action":"WAIT","wait":{"mode":"ANY","taskIds":["<真实已受理taskId>"],"timeoutSeconds":120},"processedEventIds":[],"progress":{}}`。提交前按模式自检（业务等待 mode=ALL/ANY 要 mode/taskIds/timeoutSeconds 齐全合法；TIMER 只 mode/timeoutSeconds 且不得带 taskIds）；不合法只回灌文字纠错（不再调用/派发工具），反馈含可执行示例与范围。

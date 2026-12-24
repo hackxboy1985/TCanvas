@@ -1,0 +1,213 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { Json, RunCommands, Scope } from "./long-task-types.js";
+
+/** 双向凭据和目标地址只从受信部署配置取得。 */
+export type Peer = { providerId: string; tenantId: string; token: string; hostToken: string; baseUrl: string };
+
+const MAX_BYTES = 1024 * 1024;
+const RUN_ROOT = "/agent/v1/runs/";
+const ID = /^[A-Za-z0-9_~:-][A-Za-z0-9._~:-]*$/;
+
+/** 允许本地模拟使用明文回环地址，远程必须使用安全连接。 */
+function hostBase(peer: Peer): string {
+  let url: URL;
+  try { url = new URL(peer.baseUrl); } catch { throw new Error("INVALID_PEER"); }
+  const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((!local && url.protocol !== "https:") || url.username || url.password || /[?#]/.test(url.href) ||
+      ![peer.providerId, peer.tenantId].every(id => typeof id === "string" && ID.test(id)) ||
+      ![peer.token, peer.hostToken].every(key => typeof key === "string" && /^[!-~]+$/.test(key)) ||
+      peer.token === peer.hostToken) throw new Error("INVALID_PEER");
+  return url.href.endsWith("/") ? url.href.slice(0, -1) : url.href;
+}
+
+/** 双向凭据不能跨租户复用，同一租户也不能存在两条路由。 */
+function bindings(peers: Peer[]) {
+  const credentials = new Set<string>();
+  const routes = new Map<string, Peer>();
+  for (const peer of peers) {
+    hostBase(peer);
+    const key = JSON.stringify([peer.providerId, peer.tenantId]);
+    if (routes.has(key) || credentials.has(peer.token) || credentials.has(peer.hostToken)) {
+      throw new Error("INVALID_PEER");
+    }
+    credentials.add(peer.token);
+    credentials.add(peer.hostToken);
+    routes.set(key, { ...peer });
+  }
+  return routes;
+}
+
+/** 按读取的字节数限制分块请求和解压后的响应，拒绝非对象及损坏的 UTF-8。 */
+async function readObject(stream: AsyncIterable<Uint8Array>): Promise<Json> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
+    if (size > MAX_BYTES) throw new Error("INVALID_SIZE");
+    chunks.push(chunk);
+  }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Json;
+  } catch { throw new Error("INVALID_BODY"); }
+  throw new Error("INVALID_BODY");
+}
+
+/** 全局 fetch 的 300 秒响应头超时会截断分钟级工具调用；原生 HTTP 客户端只受显式 signal 约束。 */
+function transmit(target: URL, method: string, headers: Record<string, string>, payload: string | undefined,
+                 signal: AbortSignal): Promise<{ status: number; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const client = target.protocol === "https:" ? httpsRequest : httpRequest;
+    const request = client(target, { method, headers, signal }, response => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_BYTES) { request.destroy(new Error("INVALID_SIZE")); return; }
+        chunks.push(chunk);
+      });
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks) }));
+      response.on("error", reject);
+    });
+    request.on("error", reject);
+    if (payload !== undefined) request.write(payload);
+    request.end();
+  });
+}
+
+/** 宿主传输可注入测试替身；默认不经过全局 fetch，避免 300 秒响应头超时。 */
+export const hostTransport = {
+  fetch: async (target: URL, init: { method?: string; headers?: Record<string, string>; body?: string;
+                                   signal?: AbortSignal }): Promise<Response> => {
+    const reply = await transmit(target, init.method ?? "GET", init.headers ?? {},
+        init.body === undefined ? undefined : String(init.body), init.signal ?? new AbortController().signal);
+    if (reply.status === 204 || reply.status === 205 || reply.status === 304) {
+      return new Response(null, { status: reply.status });
+    }
+    return new Response(new Uint8Array(reply.body), { status: reply.status });
+  },
+};
+
+/** 正文不能覆盖认证绑定；业务 requestId 与每次传输标识相互独立。 */
+function checkScope(scope: Scope, body: Json): void {
+  for (const field of ["providerId", "tenantId", "runId"] as const) {
+    if (field in body && body[field] !== scope[field]) throw new Error("FORBIDDEN");
+  }
+}
+
+/** 重复头不能经 Node 合并或丢弃后变为可接受的凭据。 */
+function header(req: IncomingMessage, name: string): string {
+  const list = req.headersDistinct[name];
+  return list?.length === 1 ? list[0] : "";
+}
+
+function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: string): Scope {
+  const providerId = header(req, "x-provider-id");
+  const tenantId = header(req, "x-tenant-id");
+  const peer = routes.get(JSON.stringify([providerId, tenantId]));
+  const auth = Buffer.from(header(req, "authorization"));
+  if (!auth.length) throw new Error("UNAUTHORIZED");
+  if (!peer) throw new Error("FORBIDDEN");
+  const expected = Buffer.from(`Bearer ${peer.token}`);
+  if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) throw new Error("UNAUTHORIZED");
+  if (header(req, "x-run-id") !== runId) throw new Error("FORBIDDEN");
+  if (!ID.test(header(req, "x-request-id"))) throw new Error("INVALID_REQUEST_ID");
+  return { providerId, tenantId, runId };
+}
+
+const STATUS = new Map([
+  ["UNAUTHORIZED", 401], ["FORBIDDEN", 403], ["NOT_FOUND", 404], ["METHOD_NOT_ALLOWED", 405],
+  ["CONFLICT", 409], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
+]);
+
+/** 仅对固定路由开放命令；查询不读正文、不触发任何写入。 */
+export function createRunHandler(commands: RunCommands, peers: Peer[]) {
+  const routes = bindings(peers);
+  return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    const url = req.url ?? "";
+    if (!url.startsWith(RUN_ROOT)) return false;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (/[?#]/.test(url)) throw new Error("INVALID_PATH");
+      const [rawId, action, extra] = url.slice(RUN_ROOT.length).split("/");
+      let runId: string;
+      try { runId = decodeURIComponent(rawId); } catch { throw new Error("INVALID_PATH"); }
+      if (!ID.test(runId)) throw new Error("INVALID_PATH");
+      const scope = authenticate(req, routes, runId);
+      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies"].includes(action))) {
+        throw new Error("NOT_FOUND");
+      }
+      if (action === undefined && req.method === "GET") {
+        if (req.headers["transfer-encoding"] || Number(req.headers["content-length"] ?? 0)) throw new Error("INVALID_BODY");
+        res.end(JSON.stringify(await commands.get(scope)));
+        return true;
+      }
+      if (req.method !== (action === undefined ? "PUT" : "POST")) throw new Error("METHOD_NOT_ALLOWED");
+      if (Number(req.headers["content-length"]) > MAX_BYTES) throw new Error("INVALID_SIZE");
+      if (header(req, "content-type").split(";")[0].trim().toLowerCase() !== "application/json") {
+        throw new Error("INVALID_CONTENT_TYPE");
+      }
+      const body = await readObject(req.iterator({ destroyOnReturn: false }));
+      checkScope(scope, body);
+      const command = action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel" : "reply";
+      res.end(JSON.stringify(await commands[command](scope, body)));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const code = STATUS.has(message) || /^INVALID_[A-Z0-9_]+$/.test(message) ? message : "UNAVAILABLE";
+      res.statusCode = STATUS.get(code) ?? 400;
+      if (!req.complete) res.setHeader("Connection", "close");
+      res.end(JSON.stringify({ code, retryable: res.statusCode === 503, traceId: randomUUID(), details: {} }));
+    }
+    return true;
+  };
+}
+
+/** 目标必须在受信前缀下；请求不跟随跳转，不重试副作用操作。 */
+export async function hostRequest(peer: Peer, scope: Scope, method: string, path: string, body: Json, signal: AbortSignal): Promise<Json> {
+  const base = hostBase(peer);
+  if (peer.providerId !== scope.providerId || peer.tenantId !== scope.tenantId || !ID.test(scope.runId)) {
+    throw new Error("FORBIDDEN");
+  }
+  checkScope(scope, body);
+  const target = new URL(base + path);
+  const [pathname] = path.split("?");
+  if (!path.startsWith("/agent/v1/") || /#|%(?:2f|5c|25)/i.test(path) || target.href !== base + path ||
+      !["GET", "POST", "PUT", "DELETE"].includes(method)) throw new Error("INVALID_PATH");
+  if (pathname.startsWith(RUN_ROOT) && decodeURIComponent(pathname.slice(RUN_ROOT.length).split("/")[0]) !== scope.runId) {
+    throw new Error("FORBIDDEN");
+  }
+  for (const [key, value] of target.searchParams) checkScope(scope, { [key]: value });
+  const payload = method === "GET" || method === "DELETE" ? undefined : JSON.stringify(body);
+  if (payload && Buffer.byteLength(payload) > MAX_BYTES) throw new Error("INVALID_SIZE");
+  try {
+    const response = await hostTransport.fetch(target, {
+      method, signal, body: payload,
+      headers: {
+        Authorization: `Bearer ${peer.hostToken}`, "Content-Type": "application/json",
+        "X-Provider-Id": scope.providerId, "X-Tenant-Id": scope.tenantId,
+        "X-Run-Id": scope.runId, "X-Request-Id": randomUUID(),
+      },
+    });
+    if (!response.ok) {
+      if (response.status === 422 && method === "PUT" && pathname.startsWith("/agent/v1/subscriptions/") && response.body) {
+        const rejection = await readObject(response.body);
+        if (rejection.code === "NO_WAITABLE_TASK") throw new Error("NO_WAITABLE_TASK");
+        throw new Error("INVALID_WAIT");
+      }
+      await response.body?.cancel();
+      throw new Error("UNAVAILABLE");
+    }
+    if (response.status === 204 && method === "DELETE") return {};
+    if (!response.body) throw new Error("UNAVAILABLE");
+    const reply = await readObject(response.body);
+    checkScope(scope, reply);
+    return reply;
+  } catch (error) {
+    if (error instanceof Error && ["NO_WAITABLE_TASK", "INVALID_WAIT"].includes(error.message)) throw error;
+    throw new Error("UNAVAILABLE");
+  }
+}

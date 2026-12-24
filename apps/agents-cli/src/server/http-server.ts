@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { startLongTaskService } from "./long-task-service.js";
 import { createBackgroundHandler } from "./background-runs.js";
 import { longFetch } from "./background-fetch.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -1615,7 +1616,7 @@ export function startAgentsHttpServer(
     systemOverride?: string;
     toolContextMeta?: Record<string, unknown>;
     memoryDir?: string;
-  },
+  } | null,
   options: AgentsHttpServerOptions
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const host = String(options.host || "127.0.0.1").trim() || "127.0.0.1";
@@ -1625,6 +1626,10 @@ export function startAgentsHttpServer(
   }
 
   const token = typeof options.token === "string" ? options.token.trim() : "";
+  // 长任务使用专属监听入口，不能将本地聊天工具或文件访问能力带进受信进程。
+  const longTaskConfig = process.env.AGENTS_LONG_TASK_CONFIG;
+  if (longTaskConfig !== undefined) return startLongTaskService(longTaskConfig, host, port, token);
+  if (!input) throw new Error("INVALID_CHAT_RUNTIME");
   const bodyLimitBytes =
     typeof options.bodyLimitBytes === "number" && Number.isFinite(options.bodyLimitBytes)
       ? Math.max(1024, Math.min(32_000_000, Math.trunc(options.bodyLimitBytes)))

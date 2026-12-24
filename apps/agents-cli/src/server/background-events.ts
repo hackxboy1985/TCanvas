@@ -25,7 +25,7 @@ export function publicText(text: string): string {
 }
 
 /** 事件不携带原始响应、头部、错误正文或私有字段。 */
-function eventContent(text: string, secrets: string[], role: EventRole): string {
+export function eventContent(text: string, secrets: string[], role: EventRole): string {
   const clean = (value: string) => {
     let result = publicText(value).replace(/\bBearer\s+[^\s"',;]+/giu, "[已隐藏]");
     for (const secret of secrets) result = result.replaceAll(secret, "[已隐藏]");
