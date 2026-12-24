@@ -32,7 +32,8 @@ export class LongTaskRuntime implements RunCommands {
 
   private view(scope: Scope, row: Row): Json {
     const d = state(row);
-    return { runId: scope.runId, sessionId: d.sessionId, status: row.status, revision: row.revision,
+    return { runId: scope.runId, sessionId: d.sessionId, status: row.status, revision: row.revision, claim: row.claim,
+      attemptId: row.attemptId,
       challengeId: d.challengeId, question: d.question, errorCode: d.errorCode,
       result: row.status === "SUCCESS" ? d.result : undefined };
   }
@@ -132,6 +133,39 @@ export class LongTaskRuntime implements RunCommands {
     if (final.has(current.status) || current.status === "STOPPING") throw new Error("CONFLICT");
     await this.stop(scope,current,"CANCELLED",{cancelDigest});
     return this.get(scope);
+  }
+
+  /**
+   * 受控 UNKNOWN 核对恢复：仅宿主已核实原执行关轮、无在途/未知操作、回执齐全、未过期且本轮未派发时，
+   * 才可对异常轮原 claim/revision 原子转回 READY；旧核对不能重启后续异常轮，同一命令并发/重试幂等。
+   */
+  async reconcile(scope: Scope, body: Json) {
+    const keys = Object.keys(body).sort();
+    if (keys.length !== 3 || keys[0] !== "attemptId" || keys[1] !== "commandId" || keys[2] !== "expectedRevision")
+      throw new Error("INVALID_RECONCILE");
+    const commandId = body.commandId;
+    const expectedRevision = body.expectedRevision;
+    const attemptId = body.attemptId;
+    if (!nonempty(commandId) || !Number.isSafeInteger(expectedRevision) || Number(expectedRevision) <= 0 ||
+        !nonempty(attemptId)) throw new Error("INVALID_RECONCILE");
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const row = await this.read(scope);
+      const used = Array.isArray(row.data.reconciles) ? row.data.reconciles : [];
+      const prior = used.find(item => obj(item) && item.commandId === commandId);
+      if (prior) {
+        if (prior.expectedRevision !== expectedRevision || prior.attemptId !== attemptId ||
+            row.status === "UNKNOWN") throw new Error("CONFLICT");
+        return this.view(scope, row);
+      }
+      if (row.status !== "UNKNOWN" || row.data.errorCode !== "TURN_OUTCOME_UNKNOWN" ||
+          row.revision !== expectedRevision || row.attemptId !== attemptId) throw new Error("CONFLICT");
+      const now = await this.store.now(scope);
+      if (now >= row.deadline || row.claim >= this.config.maxTurns) throw new Error("CONFLICT");
+      const next = await this.move(scope, row, "READY", now, { reconciles: [...used,
+        { commandId, expectedRevision, attemptId }], errorCode: undefined });
+      if (next) return this.view(scope, next);
+    }
+    throw new Error("UNAVAILABLE");
   }
 
   /** 先持久化停止意图，再撤销宿主授权，断网可由其它副本继续。 */

@@ -138,7 +138,7 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       try { runId = decodeURIComponent(rawId); } catch { throw new Error("INVALID_PATH"); }
       if (!ID.test(runId)) throw new Error("INVALID_PATH");
       const scope = authenticate(req, routes, runId);
-      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies"].includes(action))) {
+      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies", "reconcile"].includes(action))) {
         throw new Error("NOT_FOUND");
       }
       if (action === undefined && req.method === "GET") {
@@ -153,7 +153,8 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       }
       const body = await readObject(req.iterator({ destroyOnReturn: false }));
       checkScope(scope, body);
-      const command = action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel" : "reply";
+      const command = action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel"
+        : action === "reconcile" ? "reconcile" : "reply";
       res.end(JSON.stringify(await commands[command](scope, body)));
     } catch (error) {
       const message = error instanceof Error ? error.message : "";

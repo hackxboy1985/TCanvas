@@ -13,4 +13,4 @@ export interface HostPort {
   verify(scope: Scope, deliveryId: string, evidence: Json): Promise<Json>;
   seal?(scope: Scope, reasonCode: string): Promise<void>;
 }
-export interface RunCommands{start(scope:Scope,body:Json):Promise<Json>;get(scope:Scope):Promise<Json>;wake(scope:Scope,body:Json):Promise<Json>;cancel(scope:Scope,body:Json):Promise<Json>;reply(scope:Scope,body:Json):Promise<Json>;}
+export interface RunCommands{start(scope:Scope,body:Json):Promise<Json>;get(scope:Scope):Promise<Json>;wake(scope:Scope,body:Json):Promise<Json>;cancel(scope:Scope,body:Json):Promise<Json>;reply(scope:Scope,body:Json):Promise<Json>;reconcile(scope:Scope,body:Json):Promise<Json>;}

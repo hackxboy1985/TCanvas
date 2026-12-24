@@ -18,6 +18,7 @@ test("路由只接受绑定凭据，查询不写入，异常不泄露", async t 
     async start(s, body) { writes.push("start"); return { ...s, requestId: body.requestId }; },
     async wake() { writes.push("wake"); return {}; },
     async reply() { writes.push("reply"); return {}; },
+    async reconcile() { writes.push("reconcile"); return {}; },
     async cancel(_s, body) {
       if (body.error) throw new Error(String(body.error));
       writes.push("cancel"); return {};
@@ -49,8 +50,8 @@ test("路由只接受绑定凭据，查询不写入，异常不泄露", async t 
   assert.deepEqual(writes, []);
   const start = await call("", "PUT", JSON.stringify({ requestId: "business" }));
   assert.deepEqual(await start.json(), { ...scope, requestId: "business" });
-  for (const path of ["/wake", "/cancel", "/replies"]) assert.equal((await call(path, "POST", "{}")).status, 200);
-  assert.deepEqual(writes, ["start", "wake", "cancel", "reply"]);
+  for (const path of ["/wake", "/cancel", "/replies", "/reconcile"]) assert.equal((await call(path, "POST", "{}")).status, 200);
+  assert.deepEqual(writes, ["start", "wake", "cancel", "reply", "reconcile"]);
   for (const [error, status] of [["CONFLICT", 409], ["INVALID_GOAL", 400], ["NOT_FOUND", 404], ["private", 503]] as const) {
     const res = await call("/cancel", "POST", JSON.stringify({ error }));
     assert.equal(res.status, status);

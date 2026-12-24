@@ -402,3 +402,67 @@ test('显式 recoveryOf 只校验并关联旧 FAILED 执行，不复制旧状态
   assert.deepEqual(await a.start(nextScope, body), view);
   await assert.rejects(a.start(nextScope, { ...body, goal: 'other' }), /CONFLICT/);
 });
+
+test('UNKNOWN 受控核对恢复绑定 claim/revision，原子转 READY 且并发幂等，旧核对不能重启后续 UNKNOWN', async () => {
+  const store = new MemoryRunStore(1000);
+  const host = {
+    async execute() { throw new Error('HOST_FAILED'); },
+    async register() {}, async revoke() {},
+    async verify() { return { accepted: true, result: {} }; },
+  } as unknown as HostPort;
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  await runtime.start(scope, { requestId: 'reconcile-1', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
+    deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
+  await runtime.tick();
+  const unknown = await runtime.get(scope);
+  assert.equal(unknown.status, 'UNKNOWN');
+  assert.equal(unknown.errorCode, 'TURN_OUTCOME_UNKNOWN');
+  assert.ok(typeof unknown.attemptId === 'string' && unknown.attemptId.length > 0);
+  const body = { commandId: 'reconcile-cmd-1', expectedRevision: unknown.revision, attemptId: unknown.attemptId };
+  await assert.rejects(runtime.reconcile(scope, { ...body, attemptId: 'another-attempt' }), /CONFLICT/);
+  await assert.rejects(runtime.reconcile(scope, { ...body, expectedRevision: Number(unknown.revision) + 1 }), /CONFLICT/);
+  await assert.rejects(runtime.reconcile(scope, { commandId: '' }), /INVALID_RECONCILE/);
+  await assert.rejects(runtime.reconcile(scope, { ...body, extra: 1 }), /INVALID_RECONCILE/);
+  const [one, two] = await Promise.all([runtime.reconcile(scope, body), runtime.reconcile(scope, body)]);
+  assert.equal(one.status, 'READY');
+  assert.equal(two.status, 'READY');
+  assert.equal(one.revision, 4);
+  assert.equal(two.revision, 4);
+  assert.equal((await runtime.get(scope)).errorCode, undefined);
+  assert.equal((await runtime.reconcile(scope, body)).status, 'READY');
+  await assert.rejects(runtime.reconcile(scope, { ...body, attemptId: 'other-attempt' }), /CONFLICT/);
+  await runtime.tick();
+  const unknown2 = await runtime.get(scope);
+  assert.equal(unknown2.status, 'UNKNOWN');
+  assert.equal(unknown2.errorCode, 'TURN_OUTCOME_UNKNOWN');
+  await assert.rejects(runtime.reconcile(scope, body), /CONFLICT/);
+  await assert.rejects(runtime.reconcile(scope, { commandId: body.commandId,
+    expectedRevision: unknown2.revision, attemptId: unknown2.attemptId }), /CONFLICT/);
+  const ready2 = await runtime.reconcile(scope, { commandId: 'reconcile-cmd-2', expectedRevision: unknown2.revision, attemptId: unknown2.attemptId });
+  assert.equal(ready2.status, 'READY');
+  await runtime.tick();
+  const unknown3 = await runtime.get(scope);
+  assert.equal(unknown3.status, 'UNKNOWN');
+  await assert.rejects(runtime.reconcile(scope, { commandId: 'reconcile-cmd-1',
+    expectedRevision: unknown3.revision, attemptId: unknown3.attemptId }), /CONFLICT/);
+  assert.equal((await runtime.reconcile(scope, { commandId: 'reconcile-cmd-3',
+    expectedRevision: unknown3.revision, attemptId: unknown3.attemptId })).status, 'READY');
+});
+
+test('reconcile 只允许未过期 UNKNOWN：READY 拒绝，过期拒绝', async () => {
+  const store = new MemoryRunStore(1000);
+  const host = {
+    async execute() { throw new Error('HOST_FAILED'); },
+    async register() {}, async revoke() {},
+    async verify() { return { accepted: true, result: {} }; },
+  } as unknown as HostPort;
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  await runtime.start(scope, { requestId: 'reconcile-2', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
+    deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
+  await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: 0, attemptId: 'a' }), /INVALID_RECONCILE/);
+  await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: 1, attemptId: 'a' }), /CONFLICT/);
+  await runtime.tick();
+  const unknown = await runtime.get(scope);
+  store.advance(60_000);
+  await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: unknown.revision, attemptId: unknown.attemptId }), /CONFLICT/);
+});
