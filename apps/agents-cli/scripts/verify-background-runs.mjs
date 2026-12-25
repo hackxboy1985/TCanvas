@@ -1,7 +1,7 @@
 // 在 agents-cli 下运行：node --loader ts-node/esm scripts/verify-background-runs.mjs
 // 只验证运行时 HTTP 边界与聊天模型出口，不连接真实模型、会话库或账本。
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,9 +9,12 @@ import { LLMClient } from "../src/llm/client.ts";
 import { createBackgroundHandler } from "../src/server/background-runs.ts";
 
 const route = "/internal/background/runs";
-const token = randomUUID();
+const chatToken = randomUUID();
 const modelKey = randomUUID();
-const chatKey = randomUUID();
+const chatPath = "/api/canvas/agent/llm/v1";
+const derive = (purpose) => createHmac("sha256", chatToken).update("lens-background-v1:" + purpose).digest("hex");
+const serviceToken = derive("service");
+const grantKey = derive("grant");
 const model = "local-fixture";
 const usage = { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 };
 const servers = [];
@@ -37,12 +40,20 @@ async function listen(handler) {
 function attempt(label, references = {}, claimVersion = 1) {
   const skill = "asset.extract@v1";
   const rules = "合成规则/" + label + "/" + randomUUID();
-  return {
+  return granted({
     attemptId: randomUUID(), claimVersion, scope: randomUUID(), skill, rules,
     packageDigest: createHash("sha256").update(skill + "\n" + rules).digest("hex"),
     input: { ...references, marker: label + "/" + randomUUID() }, model,
     maxTokens: 256, deadlineAt: new Date(Date.now() + 60_000).toISOString(),
-  };
+  }, []);
+}
+
+/** 每次提交必须按当前请求的固定字段签名，不能沿用改变内容后的旧签名。 */
+function granted(run, definitions) {
+  const toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url");
+  const payload = [run.attemptId, run.claimVersion, run.scope, run.skill, run.packageDigest, run.deadlineAt, toolGrant].join("\n");
+  return { ...run, remoteTools: definitions.map(item => item.name), toolGrant,
+    toolSignature: createHmac("sha256", grantKey).update(payload).digest("hex") };
 }
 
 function completion(marker) {
@@ -70,12 +81,12 @@ async function modelEndpoint(req, res) {
   const body = JSON.parse(Buffer.concat(chunks).toString());
   calls++;
   assert.equal(req.method, "POST");
-  assert.equal(req.url, "/v1/chat/completions");
+  assert.equal(req.url, chatPath + "/chat/completions");
   const entry = expected.get(body.messages[0].content);
   assert.ok(entry, "模型请求未授权、重复或含非预期系统消息");
   const { run, arrive } = entry;
   expected.delete(run.rules);
-  assert.equal(req.headers.authorization, "Bearer " + (run.chat ? chatKey : modelKey));
+  assert.equal(req.headers.authorization, "Bearer " + modelKey);
   assert.equal(req.headers["x-run-scope"], undefined);
   // 全量比对出口，而不是只在结果或单个消息内搜索私有标记。
   assert.deepEqual(body, run.chat ? run.body : {
@@ -95,7 +106,7 @@ async function modelEndpoint(req, res) {
 }
 
 function client(server) {
-  return async (run, operation = "submit", status = 202, auth = token, scope = run.scope) => {
+  return async (run, operation = "submit", status = 202, auth = serviceToken, scope = run.scope) => {
     const submit = operation === "submit";
     const path = submit ? "" : "/" + run.attemptId + (operation === "cancel" ? "/cancel" : "");
     const headers = { "content-type": "application/json" };
@@ -166,7 +177,7 @@ async function chatAlongside(url, request) {
     { role: "assistant", content: "", tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: "{}" } }] },
     { role: "tool", tool_call_id: call.id, content: history[2].content }, history[3],
   ] };
-  const chat = new LLMClient({ apiStyle: "chat", apiBaseUrl: url + "/v1", apiKey: chatKey, model, stream: false });
+  const chat = new LLMClient({ apiStyle: "chat", apiBaseUrl: url + chatPath, apiKey: modelKey, model, stream: false });
   const received = expectCall({ chat: true, rules, input, body });
   const pending = chat.call({ system: rules, messages: history, tools: [tool] });
   const run = attempt("聊天并行");
@@ -179,7 +190,7 @@ async function chatAlongside(url, request) {
 
 // 丢弃已受理的 HTTP 回执；只允许凭原句柄核对，不能再发模型请求。
 async function lostAcknowledgement(env) {
-  const handler = createBackgroundHandler(env);
+  const handler = createBackgroundHandler(env, undefined, chatToken);
   const request = client(await listen((req, res) => {
     if (req.url === route) res.end = () => res.destroy();
     return handler(req, res);
@@ -195,27 +206,26 @@ async function lostAcknowledgement(env) {
 
 async function verify() {
   const url = await listen(modelEndpoint);
-  const env = { AGENTS_BACKGROUND_TOKEN: token, AGENTS_BACKGROUND_API_KEY: modelKey,
-    AGENTS_BACKGROUND_MODEL_URL: url + "/v1/chat/completions", AGENTS_BACKGROUND_MODELS: model };
-  const request = client(await listen(createBackgroundHandler(env)));
+  const env = { AGENTS_API_KEY: modelKey, AGENTS_API_BASE_URL: url + chatPath };
+  const request = client(await listen(createBackgroundHandler(env, undefined, chatToken)));
   const disabled = client(await listen(createBackgroundHandler({})));
   const probe = attempt("门禁");
   await disabled(probe, "submit", 503);
   await request(probe, "submit", 401, null);
   await request({ ...probe, claimVersion: 0 }, "submit", 400);
   await request({ ...probe, rules: "变更" }, "submit", 400);
-  await request({ ...probe, model: "not-listed" }, "submit", 400);
+  await request(granted({ ...probe, model: "" }, []), "submit", 400);
   assert.equal(calls, 0);
 
   const held = await begin(request, probe);
-  await request({ ...probe, scope: randomUUID() }, "submit", 409);
+  await request(granted({ ...probe, scope: randomUUID() }, []), "submit", 409);
   assert.equal((await request(probe, "submit", 200)).status, "RUNNING");
-  await request({ ...probe, input: {} }, "submit", 409);
-  await request({ ...probe, claimVersion: 2 }, "submit", 409);
+  await request(granted({ ...probe, input: {} }, []), "submit", 409);
+  await request(granted({ ...probe, claimVersion: 2 }, []), "submit", 409);
   for (const operation of ["get", "cancel"]) {
     await request(probe, operation, 401, null);
-    await request(probe, operation, 404, token, randomUUID());
-    await request(probe, operation, 404, token, null);
+    await request(probe, operation, 404, serviceToken, randomUUID());
+    await request(probe, operation, 404, serviceToken, null);
   }
   held.reply();
   await terminal(request, probe, "SUCCESS");
@@ -246,8 +256,7 @@ async function verify() {
   assert.equal((await terminal(request, tool, "FAILED")).errorCode, "INVALID_COMPLETION");
 
   await lostAcknowledgement(env);
-  const overdue = attempt("在途超时");
-  overdue.deadlineAt = new Date(Date.now() + 500).toISOString();
+  const overdue = granted({ ...attempt("在途超时"), deadlineAt: new Date(Date.now() + 500).toISOString() }, []);
   const stalled = await begin(request, overdue);
   assert.equal((await terminal(request, overdue, "UNKNOWN")).errorCode, "DEADLINE");
   await stalled.closed;
@@ -255,7 +264,7 @@ async function verify() {
   (await begin(request, lost)).disconnect();
   await terminal(request, lost, "UNKNOWN");
   assert.equal((await request(lost, "submit", 200)).status, "UNKNOWN");
-  const peer = client(await listen(createBackgroundHandler(env)));
+  const peer = client(await listen(createBackgroundHandler(env, undefined, chatToken)));
   await peer(lost, "get", 404);
   await peer(lost, "cancel", 404);
   const resident = attempt("接管节点原有任务", { temporary: randomUUID() });

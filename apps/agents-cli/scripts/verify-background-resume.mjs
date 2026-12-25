@@ -1,7 +1,7 @@
 // 在 agents-cli 编译后运行：node scripts/verify-background-resume.mjs
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { on, once } from "node:events";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -12,6 +12,20 @@ import { setTimeout as delay } from "node:timers/promises";
 const timeout = 10_000;
 const tool = { name: "lookup", description: "查询测试数据", parameters: { type: "object", properties: {} } };
 const model = "resume-fixture";
+const chatPath = "/api/canvas/agent/llm/v1";
+const callbackPath = "/api/lens/background-agent";
+
+function sharedKeys(chatToken) {
+  const derive = purpose => createHmac("sha256", chatToken).update("lens-background-v1:" + purpose).digest("hex");
+  return { service: derive("service"), callback: derive("callback"), grant: derive("grant") };
+}
+
+function signed(run, definitions, grantKey) {
+  const toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url");
+  const payload = [run.attemptId, run.claimVersion, run.scope, run.skill, run.packageDigest, run.deadlineAt, toolGrant].join("\n");
+  return { ...run, remoteTools: definitions.map(item => item.name), toolGrant,
+    toolSignature: createHmac("sha256", grantKey).update(payload).digest("hex") };
+}
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -60,7 +74,7 @@ async function withWorker(directory, env, check) {
       once(child, "message", { signal: AbortSignal.timeout(timeout) }),
       exited.then(([code, signal]) => { throw new Error("子进程启动失败：" + (signal ?? code)); }),
     ]);
-    return await check(client(url, env.AGENTS_BACKGROUND_TOKEN));
+    return await check(client(url, sharedKeys(env.VERIFY_BACKGROUND_CHAT_TOKEN).service));
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     const [, signal] = await exited;
@@ -95,7 +109,10 @@ function reply(res, data) {
 
 // 每个场景独占数据库、密钥、回环端口和进程，只在该场景的两次启动间复用配置。
 async function verify(interruptTool) {
-  const run = attempt();
+  const chatToken = randomUUID();
+  const keys = sharedKeys(chatToken);
+  const modelKey = randomUUID();
+  const run = signed(attempt(), [tool], keys.grant);
   const { attemptId, claimVersion, scope, skill, packageDigest } = run;
   const call = { id: randomUUID(), type: "function", function: { name: tool.name, arguments: "{}" } };
   const result = randomUUID();
@@ -109,12 +126,9 @@ async function verify(interruptTool) {
       HOME: directory, TMPDIR: directory,
       AGENTS_BACKGROUND_RECEIPT_DB: resolve(directory, "receipts.sqlite"),
       AGENTS_BACKGROUND_CHECKPOINT_KEY: randomBytes(32).toString("hex"),
-      AGENTS_BACKGROUND_TOKEN: randomUUID(), AGENTS_BACKGROUND_API_KEY: randomUUID(),
-      AGENTS_BACKGROUND_MODELS: model, AGENTS_BACKGROUND_MODEL_URL: url + "/model",
-      AGENTS_BACKGROUND_TOOL_URL: url + "/tool", AGENTS_BACKGROUND_TOOL_TOKEN: randomUUID(),
-      AGENTS_BACKGROUND_TOOLS: JSON.stringify([{ ...tool, skills: [skill] }]),
+      AGENTS_API_KEY: modelKey, AGENTS_API_BASE_URL: url + chatPath, VERIFY_BACKGROUND_CHAT_TOKEN: chatToken,
     };
-    const nextModel = () => receive(requests, "/model", env.AGENTS_BACKGROUND_API_KEY);
+    const nextModel = () => receive(requests, chatPath + "/chat/completions", modelKey);
     let secondTurn;
     await withWorker(directory, env, async request => {
       await request(run, "POST", 202);
@@ -123,7 +137,7 @@ async function verify(interruptTool) {
       assert.deepEqual(first.body.messages, initial);
       assert.deepEqual(first.body.tools, [{ type: "function", function: tool }]);
       reply(first.res, completion({ content: null, tool_calls: [call] }, "tool_calls"));
-      const callback = await receive(requests, "/tool", env.AGENTS_BACKGROUND_TOOL_TOKEN);
+      const callback = await receive(requests, callbackPath + "/tools/execute", keys.callback);
       assert.deepEqual(callback.body, {
         attemptId, claimVersion, scope, skill, packageDigest,
         toolName: tool.name, toolCallId: call.id, providerKind: "remote", args: {},
@@ -144,7 +158,8 @@ async function verify(interruptTool) {
       assert.equal(pending.writableEnded, false);
     });
     assert.ok((await stat(env.AGENTS_BACKGROUND_RECEIPT_DB)).isFile());
-    const before = interruptTool ? ["/model", "/tool"] : ["/model", "/tool", "/model"];
+    const before = interruptTool ? [chatPath + "/chat/completions", callbackPath + "/tools/execute"]
+      : [chatPath + "/chat/completions", callbackPath + "/tools/execute", chatPath + "/chat/completions"];
     assert.deepEqual(paths, before);
 
     await withWorker(directory, env, async request => {
@@ -169,7 +184,7 @@ if (process.argv[2] === "--worker") {
   assert.ok(process.connected, "子进程需要父进程 IPC");
   process.once("disconnect", () => process.exit(1));
   const { createBackgroundHandler } = await import("../dist/server/background-runs.js");
-  process.send(await listen(createServer(createBackgroundHandler(process.env))));
+  process.send(await listen(createServer(createBackgroundHandler(process.env, undefined, process.env.VERIFY_BACKGROUND_CHAT_TOKEN))));
 } else {
   await verify(false);
   await verify(true);

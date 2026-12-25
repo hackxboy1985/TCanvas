@@ -192,7 +192,7 @@ program
   .option("--no-stream", "关闭流式输出")
   .action(async (options) => {
     // 长任务在通用配置、模型密钥检查、技能与本地资源初始化前分流。
-    const runtime = process.env.AGENTS_LONG_TASK_CONFIG === undefined ? createRuntime(options, true) : null;
+    const runtime = process.env.AGENTS_LONG_TASK_CONFIG === undefined ? createRuntime(options, true, options.token) : null;
     const port = Number(options.port);
     const bodyLimitBytes = Number(options.bodyLimit);
 
@@ -266,14 +266,14 @@ if (process.argv.length <= 2) {
   process.argv.push("repl");
 }
 
-function createRuntime(options: { stream?: boolean }, serving = false): Runtime {
+function createRuntime(options: { stream?: boolean, token?: string }, serving = false, chatToken?: string): Runtime {
   const cwd = process.cwd();
   const config = ensureConfig(cwd);
   if (options.stream === false) {
     config.stream = false;
   }
-  // 仅显式配置专用回执或检查点时限制聊天，普通聊天 Redis 不触发隔离。
-  const privateData = serving && hasPrivateBackgroundData(process.env);
+  // 只有有效共享后台（使用 Redis 回执）或显式配置专用回执/检查点时限制聊天，普通聊天不触发隔离。
+  const privateData = serving && hasPrivateBackgroundData(process.env, chatToken);
   if (privateData) {
     config.skillsEnabled = false;
     console.log("[agents] 后台持久化隔离已开启：聊天禁用本地文件、命令、子代理和本地技能");

@@ -261,7 +261,7 @@ agent 完成后会在私有工作区写出 `artifacts.json` 与 `handoff.json`�
 - 终态 TTL 由 AGENTS_BACKGROUND_RECEIPT_TTL_SECONDS 配置（默认 900，范围 1–86400），运行中保留到截止时间加 TTL。Redis 自动过期，Lua 原子占位与终态裁决。租约 15 秒，每 4 秒续租，5 秒扫描；跨节点可查、可取消。已发出操作不能保证撤销。需要自动续推时所有实例配置相同的检查点密钥。Redis 应有足够容量、避免提前淘汰，故障数据丢失不能据此重投。编译后用 node scripts/verify-background-redis.mjs 验收，脚本只启动独立测试 Redis。
 - 没有 Redis 配置才使用 SQLite。镜像默认给出下列路径；非容器启动若两种地址均未配置且无检查点密钥，使用临时内存。
 
-使用 agents-cli 镜像（Dockerfile.agents-cli，Node 22），复用已有 /data 挂载。启用回执或检查点时，serve 强制使用 general 并禁用本地技能，不注册 Shell、文件、终端、子代理等代码工具，聊天请求不得开启本地特权或传入本地资源路径。此前依赖本地代码工具的用户应分开部署实例。此限制不替代宿主机权限和挂载隔离。运行 node scripts/verify-background-private.mjs 可检查实际 serve 工具列表。
+使用 agents-cli 镜像（Dockerfile.agents-cli，Node 22），复用已有 /data 挂载。启用回执或检查点时，serve 强制使用 general 并禁用本地技能，不注册 Shell、文件、终端、子代理等代码工具，聊天请求不得开启本地特权或传入本地资源路径。共享聊天配置有效且使用 `AGENTS_REDIS_URL` 保存后台回执时同样触发隔离；仅配置聊天模型或普通聊天会话缓存不会触发。此前依赖本地代码工具的用户应分开部署实例。此限制不替代宿主机权限和挂载隔离。运行 node scripts/verify-background-private.mjs 可检查实际 serve 工具列表。
 
 - 启动前设置 `AGENTS_BACKGROUND_RECEIPT_DB=/data/agents-private/receipts.sqlite`，需支持 node:sqlite 的 Node（本机验证 22.22.3）。仅使用专用、受信、可写的本机持久目录，文件权限 0600；容器需挂载同一持久卷。配置非法或数据库不可用时拒绝受理，不降级。不要把文件放入可被聊天工具读取的工作区。最终模型输出可能含敏感业务数据，应使用加密卷、限制备份，过期记录按访问清理，不等于安全擦除。
 - 返回 202 前原子占位；记录作用域哈希、请求指纹、状态、已知用量和结果，不单独记录请求正文、规则和工具调用参数。重启后在有效期内按原 attemptId 与 X-Run-Scope 查询。同标识同请求取原回执，内容变化返回 409。仅开启回执、不启用检查点时，进程退出或越过截止时间的未决记录转 UNKNOWN，不重复请求模型或工具。

@@ -11,7 +11,7 @@ import { longFetch } from "./background-fetch.js";
 import { createTodoTool } from "../core/tools/todo.js";
 import { TodoManager } from "../core/planner/todo.js";
 import { definition, parseCalls, resolveTools, type ToolPolicy } from "./background-tools.js";
-import { createBackgroundHandler, createConfiguredBackgroundHandler } from "./background-runs.js";
+import { createBackgroundHandler, createConfiguredBackgroundHandler, hasPrivateBackgroundData } from "./background-runs.js";
 
 const config = {
   AGENTS_BACKGROUND_TOKEN: "test-service",
@@ -508,6 +508,20 @@ test("聊天配置缺失或路径错误时不回退到旧后台配置", async t 
     const api = await serve(t, createBackgroundHandler(env, async () => assert.fail(), chatToken));
     assert.equal((await api.submit(withTools())).status, 503);
   }
+});
+
+test("共享后台使用 Redis 回执时启用本地能力隔离，普通聊天不启用", () => {
+  const chatToken = randomUUID();
+  const shared = { AGENTS_API_KEY: randomUUID(), AGENTS_API_BASE_URL: "https://lens.invalid" + chatPath };
+  const redisUrl = "redis://127.0.0.1:6379";
+  assert.equal(hasPrivateBackgroundData(shared, chatToken), false);
+  assert.equal(hasPrivateBackgroundData({ ...shared, AGENTS_REDIS_URL: redisUrl }, chatToken), true);
+  assert.equal(hasPrivateBackgroundData({ ...shared, REDIS_URL: redisUrl }, chatToken), true);
+  assert.equal(hasPrivateBackgroundData({ ...shared, AGENTS_REDIS_URL: "   " }, chatToken), false);
+  assert.equal(hasPrivateBackgroundData({ ...shared, AGENTS_REDIS_URL: redisUrl }), false);
+  assert.equal(hasPrivateBackgroundData({ ...shared, AGENTS_API_BASE_URL: "https://lens.invalid/v1", AGENTS_REDIS_URL: redisUrl }, chatToken), false);
+  assert.equal(hasPrivateBackgroundData({ AGENTS_BACKGROUND_RECEIPT_DB: "receipts.sqlite" }, chatToken), true);
+  assert.equal(hasPrivateBackgroundData({ AGENTS_BACKGROUND_CHECKPOINT_KEY: "secret" }, chatToken), true);
 });
 
 test("共享模式拒绝错误服务身份与错误授权签名，不派发模型或工具", async t => {

@@ -435,9 +435,11 @@ async function execute(run: Run, data: Submission, settings: Config, resolved: R
   }
 }
 
-/** 普通聊天的共享 Redis 不改变本地能力；显式配置专用回执或检查点时隔离本地资源。 */
-export function hasPrivateBackgroundData(env: NodeJS.ProcessEnv): boolean {
-  return env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined || env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined;
+/** 共享后台配置有效且使用 Redis 回执，或显式配置专用回执/检查点时，隔离本地资源。 */
+export function hasPrivateBackgroundData(env: NodeJS.ProcessEnv, chatToken?: string): boolean {
+  if (env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined || env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined) return true;
+  const redisUrl = env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim();
+  return !!redisUrl && sharedConfig(env, chatToken) !== undefined;
 }
 
 /** 每个 HTTP 服务仅创建一次。未匹配时交给原路由，后台请求绝不进入聊天鉴权及会话链路。 */

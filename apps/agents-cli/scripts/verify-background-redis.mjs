@@ -1,7 +1,7 @@
 // 编译 agents-cli 后运行：node scripts/verify-background-redis.mjs，可用 REDIS_SERVER_BIN 指定本机二进制。
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { on, once } from "node:events";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -13,6 +13,20 @@ import { createClient } from "redis";
 const timeout = 10_000;
 const tool = { name: "lookup", description: "查询测试数据", parameters: { type: "object", properties: {} } };
 const model = "redis-fixture";
+const chatPath = "/api/canvas/agent/llm/v1";
+const callbackPath = "/api/lens/background-agent";
+
+function sharedKeys(chatToken) {
+  const derive = purpose => createHmac("sha256", chatToken).update("lens-background-v1:" + purpose).digest("hex");
+  return { service: derive("service"), callback: derive("callback"), grant: derive("grant") };
+}
+
+function signed(run, definitions, grantKey) {
+  const toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url");
+  const payload = [run.attemptId, run.claimVersion, run.scope, run.skill, run.packageDigest, run.deadlineAt, toolGrant].join("\n");
+  return { ...run, remoteTools: definitions.map(item => item.name), toolGrant,
+    toolSignature: createHmac("sha256", grantKey).update(payload).digest("hex") };
+}
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -93,7 +107,7 @@ async function worker(directory, env, children) {
   async function request(run, action = "get", expected = 200) {
     const submit = action === "submit";
     const path = submit ? "" : "/" + run.attemptId + (action === "cancel" ? "/cancel" : "");
-    const headers = { authorization: "Bearer " + env.AGENTS_BACKGROUND_TOKEN, "content-type": "application/json" };
+    const headers = { authorization: "Bearer " + sharedKeys(env.VERIFY_BACKGROUND_CHAT_TOKEN).service, "content-type": "application/json" };
     if (!submit) headers["X-Run-Scope"] = run.scope;
     const response = await fetch(url + "/internal/background/runs" + path, {
       method: action === "get" ? "GET" : "POST", headers, redirect: "error", signal: AbortSignal.timeout(timeout),
@@ -166,18 +180,18 @@ async function verify(directory, redisUrl, db) {
   try {
     const url = await listen(server);
     const prefix = "verify-" + randomUUID();
-    const run = attempt();
+    const chatToken = randomUUID();
+    const keys = sharedKeys(chatToken);
+    const modelKey = randomUUID();
+    const run = signed(attempt(), [tool], keys.grant);
     const env = {
       HOME: directory, TMPDIR: directory, AGENTS_REDIS_URL: redisUrl,
       AGENTS_BACKGROUND_RECEIPT_DB: "invalid-relative-sqlite-path",
       AGENTS_BACKGROUND_RECEIPT_PREFIX: prefix, AGENTS_BACKGROUND_RECEIPT_TTL_SECONDS: String(ttl),
       AGENTS_BACKGROUND_CHECKPOINT_KEY: randomBytes(32).toString("hex"),
-      AGENTS_BACKGROUND_TOKEN: randomUUID(), AGENTS_BACKGROUND_API_KEY: randomUUID(),
-      AGENTS_BACKGROUND_MODELS: model, AGENTS_BACKGROUND_MODEL_URL: url + "/model",
-      AGENTS_BACKGROUND_TOOL_URL: url + "/tool", AGENTS_BACKGROUND_TOOL_TOKEN: randomUUID(),
-      AGENTS_BACKGROUND_TOOLS: JSON.stringify([{ ...tool, skills: [run.skill] }]),
+      AGENTS_API_KEY: modelKey, AGENTS_API_BASE_URL: url + chatPath, VERIFY_BACKGROUND_CHAT_TOKEN: chatToken,
     };
-    const nextModel = () => receive(requests, "/model", env.AGENTS_BACKGROUND_API_KEY);
+    const nextModel = () => receive(requests, chatPath + "/chat/completions", modelKey);
     const workers = await Promise.all([worker(directory, env, children), worker(directory, env, children)]);
     const submitted = await Promise.all(workers.map(w => w.request(run, "submit", [200, 202])));
     assert.deepEqual(submitted.map(r => r.code).sort(), [200, 202]);
@@ -190,7 +204,7 @@ async function verify(directory, redisUrl, db) {
     assert.equal(submitted[0].receipt.status, "RUNNING");
     const pending = await nextModel();
     assert.equal(pending.body.messages[0].content, run.rules);
-    const wrong = { ...run, scope: randomUUID() };
+    const wrong = signed({ ...run, scope: randomUUID() }, [tool], keys.grant);
     for (const { request } of workers) {
       await request(wrong, "get", 404);
       await request(wrong, "cancel", 404);
@@ -206,10 +220,10 @@ async function verify(directory, redisUrl, db) {
     await delay(100);
     for (const { request } of workers) assert.deepEqual((await request(run)).receipt, cancelled);
     await expires(db, prefix, workers, run);
-    assert.deepEqual(paths, ["/model"]);
+    assert.deepEqual(paths, [chatPath + "/chat/completions"]);
 
     const [owner, survivor] = workers;
-    const recovery = attempt();
+    const recovery = signed(attempt(), [tool], keys.grant);
     const { attemptId, claimVersion, scope, skill, packageDigest } = recovery;
     const call = { id: randomUUID(), type: "function", function: { name: tool.name, arguments: "{}" } };
     const result = randomUUID();
@@ -219,7 +233,7 @@ async function verify(directory, redisUrl, db) {
     assert.deepEqual(first.body.messages, initial);
     assert.deepEqual(first.body.tools, [{ type: "function", function: tool }]);
     reply(first.res, completion({ content: null, tool_calls: [call] }, "tool_calls"));
-    const callback = await receive(requests, "/tool", env.AGENTS_BACKGROUND_TOOL_TOKEN);
+    const callback = await receive(requests, callbackPath + "/tools/execute", keys.callback);
     assert.deepEqual(callback.body, {
       attemptId, claimVersion, scope, skill, packageDigest,
       toolName: tool.name, toolCallId: call.id, providerKind: "remote", args: {},
@@ -246,7 +260,7 @@ async function verify(directory, redisUrl, db) {
     assert.equal(receipt.status, "UNKNOWN");
     assert.equal(receipt.errorCode, "MODEL_OUTCOME_UNKNOWN");
     await expires(db, prefix, [survivor], recovery);
-    assert.deepEqual(paths, ["/model", "/model", "/tool", "/model"]);
+    assert.deepEqual(paths, [chatPath + "/chat/completions", chatPath + "/chat/completions", callbackPath + "/tools/execute", chatPath + "/chat/completions"]);
   } finally {
     await Promise.all([...children].map(kill));
     await requests.return();
@@ -259,7 +273,7 @@ if (process.argv[2] === "--worker") {
   assert.ok(process.connected, "子进程需要父进程 IPC");
   process.once("disconnect", () => process.exit(1));
   const { createBackgroundHandler } = await import("../dist/server/background-runs.js");
-  process.send(await listen(createServer(await createBackgroundHandler(process.env))));
+  process.send(await listen(createServer(await createBackgroundHandler(process.env, undefined, process.env.VERIFY_BACKGROUND_CHAT_TOKEN))));
 } else {
   // 使用短路径，避免 macOS 的 Unix 套接字路径长度限制。
   const directory = await mkdtemp("/tmp/agents-redis-");

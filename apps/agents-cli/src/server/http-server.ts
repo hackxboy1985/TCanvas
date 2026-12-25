@@ -1893,7 +1893,7 @@ export function startAgentsHttpServer(
     return provided === token;
   };
 
-  const privateData = hasPrivateBackgroundData(process.env);
+  const privateData = hasPrivateBackgroundData(process.env, token);
   // 后台拆镜等远程工具可能同步执行数分钟，不能受内置 fetch 的 300 秒响应头超时限制。
   const handleBackground = createBackgroundHandler(process.env, longFetch, token);
   const server = createServer(async (req, res) => {

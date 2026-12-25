@@ -17,6 +17,7 @@ const privateDir = join(data, "agents-private");
 const db = join(privateDir, "receipts.sqlite");
 const marker = randomUUID();
 const token = randomUUID();
+const modelKey = randomUUID();
 const seen = [];
 const model = createServer(async (req, res) => {
   let text = "";
@@ -41,10 +42,8 @@ const child = spawn(process.execPath, [fileURLToPath(new URL("../dist/cli/index.
   "serve", "--host", "127.0.0.1", "--port", String(port), "--token", token, "--no-stream"], {
   cwd: dir, stdio: ["ignore", "pipe", "inherit"], env: {
     HOME: dir, AGENTS_HOME: join(dir, ".agents"), AGENTS_WORKSPACE_ROOT: workspace,
-    AGENTS_PROFILE: "code", AGENTS_API_STYLE: "chat", AGENTS_API_BASE_URL: endpoint + "/v1",
-    AGENTS_API_KEY: randomUUID(), AGENTS_MODEL: "fixture", AGENTS_BACKGROUND_API_KEY: randomUUID(),
-    AGENTS_BACKGROUND_MODEL_URL: endpoint + "/v1/chat/completions", AGENTS_BACKGROUND_MODELS: "fixture",
-    AGENTS_BACKGROUND_TOKEN: randomUUID(), AGENTS_BACKGROUND_RECEIPT_DB: db,
+    AGENTS_PROFILE: "code", AGENTS_API_STYLE: "chat", AGENTS_API_BASE_URL: endpoint + "/api/canvas/agent/llm/v1",
+    AGENTS_API_KEY: modelKey, AGENTS_MODEL: "fixture", AGENTS_BACKGROUND_RECEIPT_DB: db,
     AGENTS_BACKGROUND_CHECKPOINT_KEY: randomBytes(32).toString("hex"),
   },
 });

@@ -1,7 +1,7 @@
 // 先编译 agents-cli，再执行 node scripts/verify-background-isolation.mjs。
 // 启动真实 HTTP 服务和 AgentRunner。模型使用本机协议替身，工具只读本次测试的内存记录。
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -19,7 +19,21 @@ const host = "127.0.0.1";
 const cwd = mkdtempSync(join(tmpdir(), "agents-isolation-"));
 const chatMarker = randomUUID();
 writeFileSync(join(cwd, "AGENTS.md"), chatMarker);
-const [chatToken, token, chatKey, modelKey, toolKey] = Array.from({ length: 5 }, () => randomUUID());
+const chatToken = randomUUID();
+const modelKey = randomUUID();
+const chatPath = "/api/canvas/agent/llm/v1";
+const callbackPath = "/api/lens/background-agent";
+function sharedKeys() {
+  const derive = purpose => createHmac("sha256", chatToken).update("lens-background-v1:" + purpose).digest("hex");
+  return { service: derive("service"), callback: derive("callback"), grant: derive("grant") };
+}
+const keys = sharedKeys();
+function signed(run, definitions, grantKey) {
+  const toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url");
+  const payload = [run.attemptId, run.claimVersion, run.scope, run.skill, run.packageDigest, run.deadlineAt, toolGrant].join("\n");
+  return { ...run, remoteTools: definitions.map(item => item.name), toolGrant,
+    toolSignature: createHmac("sha256", grantKey).update(payload).digest("hex") };
+}
 const rules = "只使用任务内的工具返回 JSON";
 const skill = "check@v1";
 const packageDigest = createHash("sha256").update(skill + "\n" + rules).digest("hex");
@@ -35,17 +49,8 @@ const upstream = createServer(async (req, res) => {
     const data = JSON.parse(body);
     const send = value => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
     const answer = content => send({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] });
-    if (req.url === "/v1/chat/completions") {
-      assert.ok(req.headers.authorization === "Bearer " + chatKey);
-      for (const record of records) assert.ok(!body.includes(record.secret) && !body.includes(record.input.key));
-      if (data.messages.some(m => m.role === "user" && m.content === chatMarker)) {
-        chatSeen = true;
-        if (data.messages.some(m => m.role === "user" && m.content === "继续")) historySeen = true;
-      }
-      return answer("聊天回执");
-    }
-    if (req.url === "/tool") {
-      assert.ok(req.headers.authorization === "Bearer " + toolKey);
+    if (req.url === callbackPath + "/tools/execute") {
+      assert.ok(req.headers.authorization === "Bearer " + keys.callback);
       const record = records.find(item => item.attemptId === data.attemptId);
       assert.ok(record);
       assert.deepEqual(data, { attemptId: record.attemptId, scope: record.scope, claimVersion: 1, skill, packageDigest,
@@ -54,8 +59,14 @@ const upstream = createServer(async (req, res) => {
       await delay(25);
       return send({ content: record.secret });
     }
-    assert.equal(req.url, "/model");
+    assert.equal(req.url, chatPath + "/chat/completions");
     assert.ok(req.headers.authorization === "Bearer " + modelKey);
+    if (data.messages.some(m => m.role === "user" && m.content === chatMarker)) {
+      for (const item of records) assert.ok(!body.includes(item.secret) && !body.includes(item.input.key));
+      chatSeen = true;
+      if (data.messages.some(m => m.role === "user" && m.content === "继续")) historySeen = true;
+      return answer("聊天回执");
+    }
     const record = records.find(item => JSON.stringify(item.input) === data.messages[1].content);
     assert.ok(record);
     assert.ok(!body.includes(chatMarker) && !body.includes("聊天回执"));
@@ -80,12 +91,9 @@ const probe = createServer();
 const port = await listen(probe);
 await new Promise(resolve => probe.close(resolve));
 Object.assign(process.env, {
-  REDIS_URL: "", AGENTS_REDIS_URL: "", AGENTS_REPO_PATH: cwd, AGENTS_BACKGROUND_TOKEN: token,
-  AGENTS_BACKGROUND_API_KEY: modelKey, AGENTS_BACKGROUND_MODELS: "fixture", AGENTS_BACKGROUND_MODEL_URL: url + "/model",
-  AGENTS_BACKGROUND_TOOL_URL: url + "/tool", AGENTS_BACKGROUND_TOOL_TOKEN: toolKey,
-  AGENTS_BACKGROUND_TOOLS: JSON.stringify([{ ...definition, skills: [skill] }]),
+  REDIS_URL: "", AGENTS_REDIS_URL: "", AGENTS_REPO_PATH: cwd, AGENTS_API_KEY: modelKey, AGENTS_API_BASE_URL: url + chatPath,
 });
-const config = { apiBaseUrl: url + "/v1", apiKey: chatKey, model: "fixture", apiStyle: "chat", stream: false,
+const config = { apiBaseUrl: url + chatPath, apiKey: modelKey, model: "fixture", apiStyle: "chat", stream: false,
   workspaceRoot: cwd, skillsDir: join(cwd, "skills"), memoryDir: ".agents/memory", skillsEnabled: false,
   worldApiUrl: "", maxTurns: 4, maxSubagentDepth: 0, agentIntro: "聊天专用" };
 const runner = new AgentRunner(config, new ToolRegistry(), new LLMClient(config), new SkillLoader(config.skillsDir), new HookRunner([]));
@@ -107,13 +115,14 @@ try {
   await chat(chatMarker);
   await request(root, chatToken, {}, undefined, 401);
   await Promise.all([chat("继续"), ...records.map(async ({ attemptId, scope, input, secret }) => {
-    await request(root, token, { attemptId, scope, input, skill, rules, packageDigest, model: "fixture", claimVersion: 1,
-      maxTokens: 100, remoteTools: [definition.name], deadlineAt: new Date(Date.now() + 15000).toISOString() }, scope, 202);
+    const run = signed({ attemptId, scope, input, skill, rules, packageDigest, model: "fixture", claimVersion: 1,
+      maxTokens: 100, deadlineAt: new Date(Date.now() + 15000).toISOString() }, [definition], keys.grant);
+    await request(root, keys.service, run, scope, 202);
     const path = root + "/" + attemptId;
-    await request(path + "/cancel", token, {}, "wrong", 404);
+    await request(path + "/cancel", keys.service, {}, "wrong", 404);
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-      const receipt = await request(path, token, undefined, scope);
+      const receipt = await request(path, keys.service, undefined, scope);
       if (receipt.status !== "RUNNING") {
         assert.equal(receipt.status, "SUCCESS");
         assert.deepEqual(JSON.parse(receipt.envelope.choices[0].message.content), { value: secret });
