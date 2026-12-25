@@ -1,31 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLongTaskCluster } from "./long-task-cluster.js";
+import { createLongTaskRedis, type LongTaskRedis } from "./long-task-redis.js";
 import { createLongTaskHost, scheduleLongTasks, startLongTaskService } from "./long-task-service.js";
 import { hostTransport } from "./long-task-http.js";
 
 const peer = { providerId: "p", tenantId: "t", token: "in", hostToken: "out", baseUrl: "https://example.invalid/root" };
 const limits = { maxSteps: 60, maxInputBytes: 8192, maxCallCostMicros: 1, maxRunCostMicros: 96000 } as const;
 const route = { url: "https://lens.example/api/canvas/agent/llm/v1/chat/completions", token: "model-key" };
-const env = { AGENTS_API_KEY: route.token, AGENTS_API_BASE_URL: "https://lens.example/api/canvas/agent/llm/v1" };
+const redisUrl = "redis://redis.test:6379/2";
+const env = { AGENTS_API_KEY: route.token, AGENTS_API_BASE_URL: "https://lens.example/api/canvas/agent/llm/v1",
+  AGENTS_REDIS_URL: `  ${redisUrl}  ` };
 const scope = { providerId: "p", tenantId: "t", runId: "r" };
-const cluster = { seeds: [{ host: "127.0.0.1", port: 6379 }], username: "", password: "", tls: false };
-const config = { peer, ...limits, cluster, checkpointKey: "a".repeat(64), prefix: "test", buckets: 2,
+const config = { peer, ...limits, checkpointKey: "a".repeat(64), prefix: "test", buckets: 2,
   leaseMs: 3000, tickMs: 60000, batch: 2, retryMs: 1000, maxTurns: 60, timeoutMs: 3000 };
 
-type ClusterFactory = NonNullable<Parameters<typeof startLongTaskService>[4]>;
-const launch = (raw: string, connection: NodeJS.ProcessEnv = env, createCluster: ClusterFactory = assert.fail) =>
-  startLongTaskService(raw, "127.0.0.1", 0, "chat", createCluster, connection);
+type RedisFactory = NonNullable<Parameters<typeof startLongTaskService>[4]>;
+const launch = (raw: string, connection: NodeJS.ProcessEnv = env, createRedis: RedisFactory = assert.fail) =>
+  startLongTaskService(raw, "127.0.0.1", 0, "chat", createRedis, connection);
 
-test("配置缺失、凭据复用、旧 model 字段或不安全集群在连接前拒启", async () => {
+test("配置缺失、凭据复用、旧 model/cluster 字段或 Redis 地址缺失在连接前拒启", async () => {
   for (const invalid of [null, {}, { ...config, tickMs: 0 }, { ...config, timeoutMs: 2 ** 31 },
     { ...config, checkpointKey: "" }, { ...config, peer: { ...peer, token: "chat" } },
     { ...config, model: { url: "https://model.invalid", token: "old", name: "mock", maxSteps: 60 } },
     { ...config, maxInputBytes: -1 }, { ...config, maxCallCostMicros: 0 },
-    { ...config, cluster: { ...cluster, seeds: [{ host: "redis.invalid", port: 6379 }] } },
-    { ...config, cluster: { ...cluster, password: undefined } }]) {
+    { ...config, cluster: { seeds: [{ host: "127.0.0.1", port: 6379 }], tls: false, username: "", password: "" } }]) {
     await assert.rejects(launch(JSON.stringify(invalid)), /INVALID_/);
   }
+  await assert.rejects(launch(JSON.stringify(config), { ...env, AGENTS_REDIS_URL: "   " }), /INVALID_REDIS_CONFIG/);
+  await assert.rejects(launch(JSON.stringify(config), { ...env, AGENTS_REDIS_URL: undefined }), /INVALID_REDIS_CONFIG/);
   await assert.rejects(launch(JSON.stringify(config), {}), /INVALID_MODEL_CONFIG/);
   for (const connection of [{ ...env, AGENTS_API_KEY: "" }, { ...env, AGENTS_API_BASE_URL: "" },
     { ...env, AGENTS_API_BASE_URL: "http://lens.example/api/canvas/agent/llm/v1" },
@@ -37,6 +39,23 @@ test("配置缺失、凭据复用、旧 model 字段或不安全集群在连接�
     { ...env, AGENTS_API_KEY: "chat" }]) {
     await assert.rejects(launch(JSON.stringify(config), connection, () => { throw new Error("OFFLINE_STOP"); }), /OFFLINE_STOP/);
   }
+});
+
+test("Redis 地址优先 AGENTS_REDIS_URL，缺失回退 REDIS_URL 并 trim", async () => {
+  const seen: string[] = [];
+  const offline = (url: string): never => { seen.push(url); throw new Error("OFFLINE_STOP"); };
+  await assert.rejects(launch(JSON.stringify(config), { ...env, AGENTS_REDIS_URL: "  redis://primary:6379/1  ",
+    REDIS_URL: "redis://fallback:6379" }, offline), /OFFLINE_STOP/);
+  await assert.rejects(launch(JSON.stringify(config), { ...env, AGENTS_REDIS_URL: "   ",
+    REDIS_URL: " redis://fallback:6379/2 " }, offline), /OFFLINE_STOP/);
+  assert.deepEqual(seen, ["redis://primary:6379/1", "redis://fallback:6379/2"]);
+});
+
+test("Redis 不可达时启动失败（connect reject，不进入监听）", async () => {
+  const started = Date.now();
+  await assert.rejects(launch(JSON.stringify(config), { ...env, AGENTS_REDIS_URL: "redis://127.0.0.1:1" },
+    createLongTaskRedis), /LONG_TASK_START_FAILED/);
+  assert.ok(Date.now() - started < 2000, "启动应快速失败");
 });
 
 test("普通配置不可沿用旧小值或截断；部署省略两项时默认各 60", async () => {
@@ -63,12 +82,19 @@ test("旧独立模型配置移除，只允许共享聊天代理，且预算上�
 
 test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租户，重复关闭只释放一次", async t => {
   // 只创建离线客户端；连接、扫描和释放均由测试截获。
-  const redis = createLongTaskCluster({ seeds: cluster.seeds, tls: false }, assert.fail);
-  t.mock.method(redis, "connect", async () => undefined);
-  t.mock.method(redis, "eval", assert.fail);
-  Object.defineProperty(redis, "isOpen", { value: true });
-  const release = t.mock.method(redis, "disconnect", async () => undefined);
-  const server = await launch(JSON.stringify(config), env, () => redis);
+  let open = false;
+  const redis = {
+    connect: t.mock.fn(async () => { open = true; }),
+    eval: t.mock.fn(assert.fail),
+    hGetAll: t.mock.fn(async () => ({})),
+    disconnect: t.mock.fn(async () => { open = false; }),
+  };
+  Object.defineProperty(redis, "isOpen", { get: () => open });
+  const urls: string[] = [];
+  const server = await launch(JSON.stringify(config), env, url => {
+    urls.push(url);
+    return redis as unknown as LongTaskRedis;
+  });
   try {
     const health = await fetch(server.url + "/health");
     assert.deepEqual(await health.json(), { ok: true, capabilities: { longTasks: true, skillsEnabled: false } });
@@ -96,7 +122,8 @@ test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租�
   } finally {
     await Promise.all([server.close(), server.close()]);
   }
-  assert.equal(release.mock.callCount(), 1);
+  assert.equal(redis.disconnect.mock.callCount(), 1);
+  assert.deepEqual(urls, [redisUrl]);
 });
 
 test("宿主仅使用固定凭据，校验订阅回执、验收正文与封权重试标识", async t => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { claimReady } from './long-task-claim.js';
-import { runKeys } from './long-task-cluster.js';
+import { runKeys } from './long-task-redis.js';
 
 const keys = { run: 'long:{b}:run:k', due: 'long:{b}:due', member: 'k' };
 const request = { revision: 7, owner: 'node-a', attemptId: 'turn-a', leaseMs: 5000 };

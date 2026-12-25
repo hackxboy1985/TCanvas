@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CheckpointCipher } from './background-checkpoint.js';
 import { claimReady } from './long-task-claim.js';
-import { runKeys, type createLongTaskCluster } from './long-task-cluster.js';
+import { runKeys, type LongTaskRedis } from './long-task-redis.js';
 import type { Json, Row, RunStore, Scope } from './long-task-types.js';
 import type { Outcome, PendingOutcome } from './long-task-stop.js';
 import type { Tracking } from './long-task-operations.js';
@@ -133,18 +133,18 @@ function changed(result: unknown): boolean {
   return result === 1;
 }
 
-/** 同槽维护单个运行与桶级到期索引，连接的生命周期由宿主管理。 */
+/** 维护单个运行与桶级到期索引，连接的生命周期由宿主管理。 */
 export class RedisRunStore implements RunStore {
   private cursor = 0;
   private outcomeCursor = 0;
 
   constructor(
-    private readonly redis: ReturnType<typeof createLongTaskCluster>,
+    private readonly redis: LongTaskRedis,
     private readonly prefix: string,
     private readonly buckets: number,
     private readonly cipher: CheckpointCipher,
   ) {
-    // 扫描前也必须验证部署配置，不能直接把未经检查的前缀作为集群键。
+    // 扫描前也必须验证部署配置，不能直接把未经检查的前缀作为 Redis 键。
     this.keys({ providerId: 'check', tenantId: 'check', runId: 'check' });
   }
 
@@ -152,19 +152,9 @@ export class RedisRunStore implements RunStore {
     return runKeys(this.prefix, this.buckets, scope);
   }
 
-  /** 当前 node-redis 集群版无法从 eval(script, options) 正确提取首键；始终显式指定主槽。 */
-  private readonly scripts = {
-    eval: (script: string, options: {keys: string[]; arguments?: string[]}) => {
-      const [route] = options.keys;
-      if (!route) throw new Error("MISSING_SCRIPT_ROUTE");
-      return this.redis.sendCommand(route, false, ["EVAL", script, String(options.keys.length),
-        ...options.keys, ...(options.arguments ?? [])]);
-    },
-  };
-
-  /** 用运行键路由到正确的主节点。 */
+  /** 按运行键读取 Redis 时钟。 */
   async now(scope: Scope): Promise<number> {
-    const result = await this.scripts.eval(`${clock}return decimal(now)`, { keys: [this.keys(scope).run] });
+    const result = await this.redis.eval(`${clock}return decimal(now)`, { keys: [this.keys(scope).run] });
     if (typeof result !== 'string') throw new Error('INVALID_RUN_CLOCK');
     return integer(result);
   }
@@ -222,7 +212,7 @@ export class RedisRunStore implements RunStore {
       keys.push(`${due}:outcomes`);
       notices.push(`${member}:${this.cipher.seal(notice, `${run}:outcome`)}`);
     }
-    return changed(await this.scripts.eval(writeScript, { keys, arguments: [
+    return changed(await this.redis.eval(writeScript, { keys, arguments: [
       member, String(previous?.revision ?? 0), previous?.status ?? '', String(row.claim),
       previous?.owner ?? '', previous?.attemptId ?? '', String(previous?.leaseUntil ?? 0), row.status,
       String(row.revision), String(row.dueAt), String(row.deadline), data, row.owner, row.attemptId,
@@ -238,7 +228,7 @@ export class RedisRunStore implements RunStore {
     for (let visited = 0; visited < this.buckets && result.length < limit; visited++) {
       const queue = `${this.prefix}:{${this.outcomeCursor}}:due:outcomes`;
       this.outcomeCursor = (this.outcomeCursor + 1) % this.buckets;
-      const entries = await this.scripts.eval(reserveOutcomes, { keys: [queue],
+      const entries = await this.redis.eval(reserveOutcomes, { keys: [queue],
         arguments: [String(limit - result.length), String(retryMs)] });
       if (!Array.isArray(entries)) throw new Error('INVALID_OUTBOX_RESPONSE');
       for (const key of entries) {
@@ -260,7 +250,7 @@ export class RedisRunStore implements RunStore {
     const { run, due } = this.keys(scope);
     const queue = `${due}:outcomes`;
     if (!event.sealPending) {
-      await this.scripts.eval("return redis.call('ZREM', KEYS[1], ARGV[1])", { keys: [queue], arguments: [key] });
+      await this.redis.eval("return redis.call('ZREM', KEYS[1], ARGV[1])", { keys: [queue], arguments: [key] });
       return;
     }
     const current = await this.load(scope);
@@ -282,13 +272,13 @@ if old ~= ARGV[2] or status ~= ARGV[3] or sealed ~= '1' then return 0 end
 redis.call('HSET', KEYS[1], 'data', ARGV[4], 'inputRef', ARGV[5], 'revision', ARGV[5], 'status', ARGV[6])
 if ARGV[7] ~= '' then redis.call('ZADD', KEYS[2], due, ARGV[7]) end
 return redis.call('ZREM', KEYS[2], ARGV[1])`;
-    await this.scripts.eval(ack, { keys: [run, queue], arguments: [key, String(current.revision), event.status,
+    await this.redis.eval(ack, { keys: [run, queue], arguments: [key, String(current.revision), event.status,
       payload, String(revision), nextStatus, newKey] });
   }
 
   /** 领取后复查执行权，防止读取到其他节点已取消或推进的记录。 */
   async claim(scope: Scope, revision: number, owner: string, attemptId: string, leaseMs: number): Promise<Row | null> {
-    const result = await claimReady(this.scripts, this.keys(scope), { revision, owner, attemptId, leaseMs });
+    const result = await claimReady(this.redis, this.keys(scope), { revision, owner, attemptId, leaseMs });
     if (!result) return null;
     const row = await this.load(scope);
     if (!row || row.status !== 'RUNNING' || row.revision !== result.revision || row.claim !== result.claim ||
@@ -305,7 +295,7 @@ return redis.call('ZREM', KEYS[2], ARGV[1])`;
 if redis.call('HGET', run, 'phase') ~= 'IN_FLIGHT' or redis.call('HGET', run, 'revision') ~= ARGV[5] then return 0 end
 redis.call('HSET', run, 'tracking', ARGV[6])
 return 1`;
-    return changed(await this.scripts.eval(script, { keys: [run, due], arguments: [
+    return changed(await this.redis.eval(script, { keys: [run, due], arguments: [
       `${member}:LEASE:${row.attemptId}`, row.owner, row.attemptId, String(row.claim), String(row.revision), encrypted,
     ] }));
   }
@@ -314,7 +304,7 @@ return 1`;
   async fence(scope: Scope, row: Row): Promise<boolean> {
     if (row.status !== 'RUNNING') return false;
     const { run, due, member } = this.keys(scope);
-    return changed(await this.scripts.eval(fenceScript, { keys: [run, due], arguments: [
+    return changed(await this.redis.eval(fenceScript, { keys: [run, due], arguments: [
       `${member}:LEASE:${row.attemptId}`, row.owner, row.attemptId, String(row.claim), String(row.revision),
     ] }));
   }
@@ -323,7 +313,7 @@ return 1`;
   async renew(scope: Scope, row: Row, leaseMs: number): Promise<boolean> {
     if (row.status !== 'RUNNING' || !Number.isSafeInteger(leaseMs) || leaseMs <= 0) return false;
     const { run, due, member } = this.keys(scope);
-    return changed(await this.scripts.eval(renewScript, { keys: [run, due], arguments: [
+    return changed(await this.redis.eval(renewScript, { keys: [run, due], arguments: [
       `${member}:LEASE:${row.attemptId}`, row.owner, row.attemptId, String(row.claim), String(leaseMs),
     ] }));
   }
@@ -337,7 +327,7 @@ return 1`;
       const due = `${this.prefix}:{${bucket}}:due`;
       bucket = (bucket + 1) % this.buckets;
       this.cursor = bucket;
-      const entries = await this.scripts.eval(dueScript, { keys: [due], arguments: [String(limit - result.length)] });
+      const entries = await this.redis.eval(dueScript, { keys: [due], arguments: [String(limit - result.length)] });
       if (!Array.isArray(entries)) throw new Error('INVALID_DUE_RESPONSE');
       for (const entry of entries) {
         if (typeof entry !== 'string') throw new Error('INVALID_DUE_ENTRY');

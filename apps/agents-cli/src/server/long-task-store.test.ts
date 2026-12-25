@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CheckpointCipher } from './background-checkpoint.js';
-import { runKeys } from './long-task-cluster.js';
+import { runKeys } from './long-task-redis.js';
 import { RedisRunStore } from './long-task-store.js';
 import { MemoryRunStore } from './long-task-test-store.js';
 import type { Row } from './long-task-types.js';
@@ -14,13 +14,7 @@ type Options = { keys: string[]; arguments?: string[] };
 
 /** 不创建连接，只替代客户端边界，检查发送的参数和应答处理。 */
 function offline(evaluate: (script: string, options: Options) => unknown, fields: Record<string, string> = {}, buckets = 1) {
-  const client = { sendCommand: async (route: string, readOnly: boolean, args: string[]) => {
-    assert.equal(route, args[3]);
-    assert.equal(readOnly, false);
-    assert.equal(args[0], "EVAL");
-    const end = 3 + Number(args[2]);
-    return evaluate(args[1], { keys: args.slice(3, end), arguments: args.slice(end) });
-  }, hGetAll: async () => fields };
+  const client = { eval: async (script: string, options: Options) => evaluate(script, options), hGetAll: async () => fields };
   return new RedisRunStore(client as unknown as ConstructorParameters<typeof RedisRunStore>[0], 'dev', buckets, cipher);
 }
 

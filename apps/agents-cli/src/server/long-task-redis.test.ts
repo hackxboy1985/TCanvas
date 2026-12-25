@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLongTaskCluster, longTaskClusterOptions, runKeys } from "./long-task-cluster.js";
+import { createLongTaskRedis, runKeys } from "./long-task-redis.js";
 
 const prefix = "agent:long:v1";
 const scope = { providerId: "p", tenantId: "t", runId: "r" };
@@ -47,30 +47,18 @@ test("拒绝伪造前缀、无效分桶数及空白作用域", () => {
   }
 });
 
-const config = {
-  seeds: [{ host: "redis.example", port: 6379 }, { host: "::1", port: 6380 }],
-  tls: true, username: "acl", password: "fixture",
-};
-
-test("种子只指定地址，主读、认证、TLS 和禁离线排队由集群统一配置", () => {
-  const options = longTaskClusterOptions(config);
-  assert.deepEqual(options.rootNodes, config.seeds.map(socket => ({ socket })));
-  assert.equal(options.useReplicas, false);
-  assert.deepEqual(options.defaults, {
-    username: config.username, password: config.password, socket: { tls: true, reconnectStrategy: false }, disableOfflineQueue: true,
-  });
-  const cluster = createLongTaskCluster(config, assert.fail);
-  assert.equal(cluster.isOpen, false);
-  assert.equal(cluster.listenerCount("error"), 1);
+test("普通 node-redis 客户端接受 redis/rediss 单个 URL，并注册错误监听", () => {
+  for (const url of ["redis://127.0.0.1:6379", "rediss://redis.example:6380/2"]) {
+    const client = createLongTaskRedis(url);
+    assert.equal(client.isOpen, false);
+    assert.equal(client.listenerCount("error"), 1);
+  }
 });
 
-test("没有显式种子、地址无效或认证信息不全时不创建集群", () => {
-  assert.throws(() => longTaskClusterOptions({ ...config, seeds: [] }), TypeError);
-  assert.throws(() => longTaskClusterOptions({ ...config, password: undefined }), TypeError);
-  for (const host of ["", " ", "redis://host", "user:pass@host", "host:6379"]) {
-    assert.throws(() => longTaskClusterOptions({ ...config, seeds: [{ host, port: 6379 }] }), TypeError);
-  }
-  for (const port of [0, -1, 65536, 1.5]) {
-    assert.throws(() => longTaskClusterOptions({ ...config, seeds: [{ host: "redis", port }] }), TypeError);
-  }
+test("Redis 不可达时 connect 快速 reject 且不重连", async () => {
+  const client = createLongTaskRedis("redis://127.0.0.1:1");
+  const started = Date.now();
+  await assert.rejects(client.connect());
+  assert.ok(Date.now() - started < 2000, "Redis 不可达应立即 reject");
+  assert.equal(client.isOpen, false);
 });

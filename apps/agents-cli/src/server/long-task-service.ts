@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { CheckpointCipher } from "./background-checkpoint.js";
-import { createLongTaskCluster } from "./long-task-cluster.js";
+import { createLongTaskRedis, type LongTaskRedis } from "./long-task-redis.js";
 import { createTurnExecutor, longTaskModelLimits, withinModelBudget, type LongTaskModelLimits, type LongTaskModelRoute } from "./long-task-executor.js";
 import { sharedModelConnection } from "./background-runs.js";
 import { createRunHandler, hostRequest, HOST_ROOT, type Peer } from "./long-task-http.js";
@@ -14,17 +14,12 @@ import { RedisRunStore } from "./long-task-store.js";
 import { defaultLimit, longTaskLimit } from "./long-task-limits.js";
 import type { HostPort, Json, Scope } from "./long-task-types.js";
 
-const local = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const text = z.string().min(1).refine(value => value.trim() === value);
 const token = z.string().regex(/^[!-~]+$/);
 // Node 计时器超出有符号整型会缩短到 1 毫秒，不能允许配置溢出。
 const positive = z.number().int().positive().max(0x7fffffff);
 const configSchema = z.object({
   peer: z.object({ providerId: text, tenantId: text, token, hostToken: token, baseUrl: text }).strict(),
-  cluster: z.object({
-    seeds: z.array(z.object({ host: text, port: positive.max(65535) }).strict()).nonempty(),
-    tls: z.boolean(), username: z.string(), password: z.string(),
-  }).strict(),
   prefix: text, buckets: positive, checkpointKey: z.string().regex(/^[a-fA-F0-9]{64}$/),
   ...longTaskModelLimits.shape,
   tickMs: positive, leaseMs: positive, retryMs: positive, batch: positive, maxTurns: longTaskLimit.default(defaultLimit), timeoutMs: positive,
@@ -44,16 +39,17 @@ function parseConfig(raw: string, chatToken: string, env: NodeJS.ProcessEnv = pr
   }
   const connection = sharedModelConnection(env, chatToken);
   if (!connection) throw new Error("INVALID_MODEL_CONFIG");
-  const { cluster, peer, checkpointKey } = cfg;
+  const { peer, checkpointKey } = cfg;
   if (!withinModelBudget(cfg, cfg.maxTurns)) throw new Error("INVALID_MODEL_BUDGET");
-  const secrets = [peer.token, peer.hostToken, connection.apiKey, checkpointKey, cluster.password].filter(Boolean);
+  const secrets = [peer.token, peer.hostToken, connection.apiKey, checkpointKey].filter(Boolean);
   if (new Set(secrets).size !== secrets.length ||
-      (chatToken && secrets.some(secret => secret !== connection.apiKey && secret === chatToken)) ||
-      (cluster.username && !cluster.password) ||
-      (cluster.seeds.some(seed => !local.has(seed.host)) && (!cluster.tls || !cluster.password.trim()))) {
+      (chatToken && secrets.some(secret => secret !== connection.apiKey && secret === chatToken))) {
     throw new Error("INVALID_CREDENTIALS");
   }
-  return { ...cfg, connection };
+  // 与 chat 一样只取一个 Redis 地址，优先 AGENTS_REDIS_URL，否则 REDIS_URL。
+  const redisUrl = env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim();
+  if (!redisUrl) throw new Error("INVALID_REDIS_CONFIG");
+  return { ...cfg, connection, redisUrl };
 }
 
 type SealingHost = HostPort & Required<Pick<HostPort, "seal" | "outcome">>;
@@ -139,15 +135,14 @@ export function scheduleLongTasks(tick: () => Promise<void>, tickMs: number) {
 
 /** 单实例绑定一个宿主租户。命名空间隔离扫描索引，避免先领取再发现属于其他租户。 */
 export async function startLongTaskService(raw: string, host: string, port: number, chatToken: string,
-  createCluster = createLongTaskCluster, env: NodeJS.ProcessEnv = process.env) {
+  createRedis: (url: string) => LongTaskRedis = createLongTaskRedis, env: NodeJS.ProcessEnv = process.env) {
   const config = parseConfig(raw, chatToken, env);
-  const { peer, cluster, leaseMs, retryMs, batch, maxTurns } = config;
+  const { peer, leaseMs, retryMs, batch, maxTurns, redisUrl } = config;
   const shutdown = new AbortController();
   const budget = { maxSteps: config.maxSteps, maxInputBytes: config.maxInputBytes,
     maxCallCostMicros: config.maxCallCostMicros, maxRunCostMicros: config.maxRunCostMicros };
   const adapter = createLongTaskHost(peer, budget, { url: config.connection.url, token: config.connection.apiKey }, config.timeoutMs, shutdown.signal);
-  const redis = createCluster({ ...cluster, username: cluster.username || undefined,
-    password: cluster.password || undefined }, () => console.error("[agents] LONG_TASK_CLUSTER_ERROR"));
+  const redis = createRedis(redisUrl);
   const namespace = Buffer.from(JSON.stringify([peer.providerId, peer.tenantId])).toString("base64url");
   const store = new RedisRunStore(redis, `${config.prefix}:${namespace}`, config.buckets, new CheckpointCipher(config.checkpointKey));
   const runtime = new LongTaskRuntime(store, adapter, { owner: randomUUID(), leaseMs, retryMs, batch, maxTurns,

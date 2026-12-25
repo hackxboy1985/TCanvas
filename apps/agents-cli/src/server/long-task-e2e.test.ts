@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { CheckpointCipher } from './background-checkpoint.js';
-import { createLongTaskCluster, runKeys } from './long-task-cluster.js';
+import { createLongTaskRedis, runKeys } from './long-task-redis.js';
 import { createLongTaskHost } from './long-task-service.js';
 import { createRunHandler, type Peer } from './long-task-http.js';
 import { LongTaskRuntime } from './long-task-runtime.js';
@@ -66,16 +66,16 @@ test('跨副本 HTTP：逐条推送脱敏执行日志，通知唤醒另一副本
   await runScenario(t, store, store);
 });
 
-// 仅接受显式指定的本机测试集群端口，不读取服务配置。
-const clusterPort = process.env.AGENTS_LONG_TASK_TEST_REDIS_CLUSTER_PORT;
-test('本机 Redis Cluster：独立客户端跨副本 HTTP 唤醒、去重与验收', { skip: !clusterPort }, async t => {
-  assert.match(clusterPort!, /^[1-9]\d{0,4}$/u);
-  const seeds = [{ host: '127.0.0.1', port: Number(clusterPort) }];
+// 仅显式指定独立测试 Redis URL 时运行，不读取服务配置。
+const redisUrl = process.env.AGENTS_LONG_TASK_TEST_REDIS_URL;
+test('本机 Redis：独立客户端跨副本 HTTP 唤醒、去重与验收', { skip: !redisUrl }, async t => {
+  assert.ok(redisUrl);
   const prefix = `test:${randomUUID()}`, buckets = 8;
   const key = randomBytes(32).toString('hex');
   const errors: Error[] = [];
   const connect = async () => {
-    const client = createLongTaskCluster({ seeds, tls: false }, error => errors.push(error));
+    const client = createLongTaskRedis(redisUrl);
+    client.on('error', error => errors.push(error));
     t.after(async () => { if (client.isOpen) await client.disconnect(); });
     await client.connect();
     return client;
@@ -87,7 +87,7 @@ test('本机 Redis Cluster：独立客户端跨副本 HTTP 唤醒、去重与验
       new RedisRunStore(b, prefix, buckets, new CheckpointCipher(key)));
     assert.deepEqual(errors, []);
   } finally {
-    // 本次随机命名空间只写入这一对同槽键，不清库或扫描其他前缀。
+    // 本次随机命名空间只写入这一对同桶键，不清库或扫描其他前缀。
     await a.del([run, due]);
   }
 });

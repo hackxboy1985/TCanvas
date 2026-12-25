@@ -353,7 +353,7 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
 
 ## 原生长任务专用 HTTP 进程（默认关闭）
 
-仅在专用进程启动前注入环境变量 `AGENTS_LONG_TASK_CONFIG`（一个 JSON 对象），然后执行 `node dist/cli/index.js serve --host 127.0.0.1 --port 8799`。不要写入工作区或全局 `.env`。未设置时保持原 CLI；设为空、非法、缺字段或无法连接指定集群则拒启。专用模式不加载聊天运行时，不提供 `/chat`、本地文件、技能、会话或旧后台接口；模型连接与聊天共用 `AGENTS_API_KEY`、`AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`），缺失或非法即拒启。`--token` 不能代替长任务凭据。对外部署须由可信入口提供 TLS 并限制来源。
+仅在专用进程启动前注入环境变量 `AGENTS_LONG_TASK_CONFIG`（一个 JSON 对象），然后执行 `node dist/cli/index.js serve --host 127.0.0.1 --port 8799`。不要写入工作区或全局 `.env`。未设置时保持原 CLI；设为空、非法、缺字段、未配置 Redis 或无法连接 Redis 则拒启。专用模式不加载聊天运行时，不提供 `/chat`、本地文件、技能、会话或旧后台接口；模型连接与聊天共用 `AGENTS_API_KEY`、`AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`），缺失或非法即拒启。`--token` 不能代替长任务凭据。对外部署须由可信入口提供 TLS 并限制来源。
 
 配置结构示例（端口、容量和计时值仅演示字段，不是部署建议；占位密钥须由密钥管理服务替换，不要连接付费模型或真实渠道）：
 
@@ -363,24 +363,20 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
     "providerId": "mock", "tenantId": "demo", "token": "<inbound>",
     "hostToken": "<outbound>", "baseUrl": "http://127.0.0.1:8100"
   },
-  "cluster": {
-    "seeds": [{"host": "127.0.0.1", "port": 6379}],
-    "tls": false, "username": "", "password": ""
-  },
   "prefix": "agents:long:demo", "buckets": 2, "checkpointKey": "<64位十六进制独立随机密钥>",
   "maxSteps": 60, "maxInputBytes": 500000, "maxCallCostMicros": 1, "maxRunCostMicros": 9600,
   "tickMs": 1000, "leaseMs": 3000, "retryMs": 1000, "batch": 2, "maxTurns": 60, "timeoutMs": 3000
 }
 ```
 
-- 一个进程只绑定一个 `(providerId, tenantId)`，宿主根地址 `baseUrl` 不含 `/api/lens/background-long`，远程须 HTTPS。Lens → CLI 入站运行接口根为 `/internal/background-long`；CLI → Lens 宿主回调根为 `/api/lens/background-long`。`token` 鉴权入站，`hostToken` 仅用于固定宿主；检查点密钥、集群密码和服务凭据须相互独立。**`AGENTS_LONG_TASK_CONFIG` 已移除 `model` 配置，不包含模型 URL、密钥、模型名、free 或 allowPaid；旧字段会按未知字段拒绝启动。** 模型只经 Lens 当前画布 LLM 计量代理的主数据源，连接用环境 `AGENTS_API_BASE_URL` + `AGENTS_API_KEY`。`AGENTS_API_BASE_URL` 必须是 Lens 根加 `/api/canvas/agent/llm/v1`；缺失或非法拒启。每轮目录 `catalog.model` 是可信主数据源模型名，实际响应模型必须与之相等，完整 usage 仍必填，不能由任务请求覆盖。
-- 使用 Redis Cluster 主节点，不复用聊天缓存。非回环种子要求 TLS 和密码；回环无认证测试仍需显式填写空用户名和密码。前缀按宿主和租户自动分区；同一组副本必须共享配置、桶数和稳定密钥。变更前缀、桶数或密钥前须先处理存量数据。
+- 一个进程只绑定一个 `(providerId, tenantId)`，宿主根地址 `baseUrl` 不含 `/api/lens/background-long`，远程须 HTTPS。Lens → CLI 入站运行接口根为 `/internal/background-long`；CLI → Lens 宿主回调根为 `/api/lens/background-long`。`token` 鉴权入站，`hostToken` 仅用于固定宿主；检查点密钥和服务凭据须相互独立。**`AGENTS_LONG_TASK_CONFIG` 已移除 `model` 配置，不包含模型 URL、密钥、模型名、free 或 allowPaid；旧字段会按未知字段拒绝启动。** 模型只经 Lens 当前画布 LLM 计量代理的主数据源，连接用环境 `AGENTS_API_BASE_URL` + `AGENTS_API_KEY`。`AGENTS_API_BASE_URL` 必须是 Lens 根加 `/api/canvas/agent/llm/v1`；缺失或非法拒启。每轮目录 `catalog.model` 是可信主数据源模型名，实际响应模型必须与之相等，完整 usage 仍必填，不能由任务请求覆盖。
+- 长任务 Redis 与 chat 同约定：优先环境变量 `AGENTS_REDIS_URL`，没有则 `REDIS_URL`（均 trim），把地址原样交给 node-redis `createClient({ url, disableOfflineQueue: true, socket: { reconnectStrategy: false } })`；使用独立客户端和 `prefix`，不复用聊天连接或缓存。兼容 `redis://` / `rediss://` 地址，不读取、不解析也不校验 `seeds` / `tls` / `username` / `password` 等拓扑字段；`AGENTS_LONG_TASK_CONFIG` 的旧 `cluster` 字段按未知字段拒启。两个环境变量都缺失时启动失败，不降级到内存。前缀按宿主和租户自动分区；同一组副本必须共享配置、桶数和稳定密钥。变更前缀、桶数或密钥前须先处理存量数据。
 - `tickMs` 是扫描间隔，单进程上批未结束则跳过本次扫描；`batch` 是单批领取上限；`leaseMs` 是执行租约，`retryMs` 是技术重试间隔，`timeoutMs` 限制单轮执行或一次订阅、验收、封权调用。
 - `PUT /internal/background-long/{runId}` 可带 `"limits":{"maxSteps":80,"maxTurns":65}`。`maxSteps` 是每轮普通模型决策步数（一批工具算一步，末步留给决策），`maxTurns` 是整单累计领取次数。两项分别优先使用启动值，否则使用部署 `maxSteps` / `maxTurns`，部署项未配时各为 60。仅接受 60 到 2147483647 的 JSON 整数，不做类型转换或静默截断；其他 `limits` 业务字段保留但不控制额度。
 - `POST /internal/background-long/{runId}/check-limits` 使用相同鉴权，正文只接受 `{"limits":{"maxSteps":80,"maxTurns":65}}`，返回 `{"accepted":true,"limits":{"maxSteps":80,"maxTurns":65}}`。不查写运行记录、不调用模型；宿主可在首次创建业务资源前预检。实际启动仍须在入队前核验；限额格式错或计费最坏上界超过部署授权分别返回 HTTP 400 `INVALID_LIMITS` / `INVALID_MODEL_BUDGET`。
 - 有效双限额随 `start` 冻结入 Redis 快照，重投、跨副本唤醒、核对和恢复不会随模板或部署默认值改变；旧快照缺少的项按 60 读取。恢复时继承父执行累计 `claim`，没有剩余轮次即拒绝。部署预算按 `maxTurns × (maxSteps + 100) × maxCallCostMicros ≤ maxRunCostMicros` 核验，执行前按冻结值复核；申请提高任一项时需同步确认整单授权。`maxCallCostMicros` / `maxRunCostMicros` 只是部署预检上界，不是实际账单硬顶，实际计费由 Lens 主数据源与模型渠道决定。
 - 唯一日志入口是 `POST /api/lens/background-long/session/events`，过程 `role:error` 带独立 `errorCode`。确定停止只投递一次语义的 `events:[{type:"FRAMEWORK_STOP",role:"status",id,at,status,errorCode,...}]`，外层 `{runId,sessionId,attemptId,claimVersion}`；无轮次 `attemptId:null`，取消 `CANCELLED` 的码为 null。错误码包括 `STEP_LIMIT`、`TURN_LIMIT`、`DEADLINE` 等；真实远程调用用 `providerKind:remote`、`tool`、`callId`、`operationId`、`phase`、`taskIds` 或独立 `userTaskId` 定位，非工具错误用 `module/method` 定位。不带原始参数或密钥。GET 可查 `errorCode` 与 `trace`。
-- 终态与加密待发日志在 Redis 同槽原子写入，独立有界批次补投，收到 `accepted:true` 才确认。`PUT /api/lens/background-long/runs/{runId}/seal` 仅封权（`runId,sealId,reasonCode`），不是日志接口。持续不可达时同步尝试最多三次或至截止，标 `sealPending` 异步补偿；已交付仅核实原 `deliveryId` 及 `accepted:true` 的真实 `receipt.result`，凭证缺失最多查三次，仍不可核实报 `DELIVERY_UNCONFIRMED`，不重新提交。
+- 终态与加密待发日志在同一哈希标签键内原子写入，独立有界批次补投，收到 `accepted:true` 才确认。`PUT /api/lens/background-long/runs/{runId}/seal` 仅封权（`runId,sealId,reasonCode`），不是日志接口。持续不可达时同步尝试最多三次或至截止，标 `sealPending` 异步补偿；已交付仅核实原 `deliveryId` 及 `accepted:true` 的真实 `receipt.result`，凭证缺失最多查三次，仍不可核实报 `DELIVERY_UNCONFIRMED`，不重新提交。
 - 请求工具前与收到回执后在租约内持久化操作关联；异常、在途失租有待查操作时转 `CHECKING`。只读 `POST /api/lens/background-long/tools/receipts` 按本轮操作号每批最多 128 项核对；有在途任务则等至终态或截止，实际成功、失败、取消结果回灌 `continuation.checkedOperations`，不重派同号操作。无可信回执时有限只读复查，仍不明记 `FAILED/OPERATION_UNCONFIRMED`，只表示长任务停止，不能据此推断外部业务未执行。正常同步结果无需任务编号，`userTaskId` 不当作队列号。
 - `GET /health` 返回专用能力。`PUT /internal/background-long/{runId}` 启动，正文包括 `requestId`、`goal`、`scopeRef`、`toolSetRef`、`deadlineAt`（UTC ISO 时间），可传 `locale` 及 `recoveryOf`（见恢复说明）。同路径 `GET` 查询；追加 `/wake`、`/cancel` 或 `/replies` 后用 `POST` 提交命令。请求须携带 `Authorization: Bearer <inbound>`、`X-Provider-Id`、`X-Tenant-Id`、`X-Run-Id`、`X-Request-Id`；有正文时使用 `Content-Type: application/json`。完成须经过宿主证据验收。
 - 每轮组装模型请求前，CLI 调用宿主 `POST /api/lens/background-long/tools/catalog` 取 `allowedTools`、`rules`、`contextRefs`、`catalogDigest`、`model` 与 `modelMode`（固定 `METERED`）。`model` 只取 Lens 严格主数据源模型名并纳入目录摘要；CLI 不带本地模型名或密钥，缺失/模式不符拒调用。system prompt 与 `tools` 由 agents-cli 自行装配；`catalogDigest` 只是当前模板目录摘要，不是执行权。Lens 侧保存业务幂等台账（reports/submitted/seen、sealed/delivery）与画布工作区快照（claim、closed、flow、deadlineMs 等业务字段）；CLI 的 attempt、租约、执行权与检查点在 agents-cli 的 Redis run 记录。`turns/open` 已删除，`POST /api/lens/background-long/turns/close` 仍用于每轮关轮（只结束当前回合，不是业务终态）。
