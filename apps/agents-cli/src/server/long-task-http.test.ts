@@ -14,6 +14,7 @@ const headers = { "Content-Type": "application/json", Authorization: "Bearer in"
 test("路由只接受绑定凭据，查询不写入，异常不泄露", async t => {
   const writes: string[] = [];
   const commands: RunCommands = {
+    async checkLimits(_s, body) { return { limits: body.limits, accepted: true }; },
     async get(s) { return { ...s }; },
     async start(s, body) { writes.push("start"); return { ...s, requestId: body.requestId }; },
     async wake() { writes.push("wake"); return {}; },
@@ -35,7 +36,7 @@ test("路由只接受绑定凭据，查询不写入，异常不泄露", async t 
   await once(server, "listening");
   const addr = server.address();
   assert.ok(addr && typeof addr === "object");
-  const url = `http://127.0.0.1:${addr.port}/agent/v1/runs/r`;
+  const url = `http://127.0.0.1:${addr.port}/internal/background-long/r`;
   const call = (path: string, method: string, body?: string, overrides = {}) =>
     fetch(url + path, { method, headers: { ...headers, ...overrides }, body });
   assert.deepEqual(await (await call("", "GET")).json(), scope);
@@ -79,12 +80,15 @@ test("宿主请求使用独立凭据和受信前缀，禁止跳转及范围冲�
   assert.ok(address && typeof address === "object");
   const local = { ...peer, baseUrl: `http://127.0.0.1:${address.port}/prefix/` };
   const signal = new AbortController().signal;
-  const path = "/agent/v1/tools/catalog";
+  const path = "/api/lens/background-long/tools/catalog";
   const invoke = (target = path) => hostRequest(local, scope, "POST", target, scope, signal);
   await assert.rejects(invoke("https://other.invalid"), /INVALID_PATH/);
-  await assert.rejects(invoke("/agent/v1/../other"), /INVALID_PATH/);
+  await assert.rejects(invoke("/api/lens/background-long/../other"), /INVALID_PATH/);
+  await assert.rejects(invoke("/internal/background-long/tools/catalog"), /INVALID_PATH/);
   await assert.rejects(invoke(path + "?runId=other"), /FORBIDDEN/);
   await assert.rejects(hostRequest(local, { ...scope, tenantId: "t2" }, "POST", path, {}, signal), /FORBIDDEN/);
+  await assert.rejects(invoke("/api/lens/background-long/runs/other/seal"), /FORBIDDEN/);
+  await assert.rejects(invoke("/api/lens/background-long/runs/r%2fseal"), /INVALID_PATH/);
   assert.equal(seen.length, 0);
   assert.deepEqual(await invoke(), scope);
   const request = seen[0];
@@ -95,9 +99,11 @@ test("宿主请求使用独立凭据和受信前缀，禁止跳转及范围冲�
   assert.equal(request.headers["x-provider-id"], "p");
   assert.equal(request.headers["x-tenant-id"], "t");
   assert.equal(request.headers["x-run-id"], "r");
+  assert.deepEqual(await invoke("/api/lens/background-long/runs/r/seal"), scope);
+  assert.equal(seen[1].url, "/prefix/api/lens/background-long/runs/r/seal");
   redirect = true;
   await assert.rejects(invoke(), /UNAVAILABLE/);
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
 });
 
 test("默认宿主传输不依赖全局 fetch，仍受显式 signal 约束", async t => {
@@ -112,8 +118,8 @@ test("默认宿主传输不依赖全局 fetch，仍受显式 signal 约束", asy
   assert.ok(address && typeof address === "object");
   const local = { ...peer, baseUrl: `http://127.0.0.1:${address.port}/prefix/` };
   const stub = t.mock.method(globalThis, "fetch", () => { throw new Error("GLOBAL_FETCH_USED"); });
-  assert.deepEqual(await hostRequest(local, scope, "POST", "/agent/v1/tools/catalog", {}, new AbortController().signal), scope);
+  assert.deepEqual(await hostRequest(local, scope, "POST", "/api/lens/background-long/tools/catalog", {}, new AbortController().signal), scope);
   assert.equal(stub.mock.callCount(), 0);
-  await assert.rejects(hostRequest(local, scope, "POST", "/agent/v1/tools/catalog", {},
+  await assert.rejects(hostRequest(local, scope, "POST", "/api/lens/background-long/tools/catalog", {},
     AbortSignal.abort()), /UNAVAILABLE/);
 });

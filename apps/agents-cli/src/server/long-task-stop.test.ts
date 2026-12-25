@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { LongTaskRuntime } from './long-task-runtime.js';
+import { MemoryRunStore } from './long-task-test-store.js';
+import { createLongTaskHost } from './long-task-service.js';
+import { hostTransport } from './long-task-http.js';
+import { CommittedDelivery, stopId, type Outcome } from './long-task-stop.js';
+import type { HostPort } from './long-task-types.js';
+
+const scope = { providerId: 'p', tenantId: 't', runId: 'r' };
+const args = { goal: '用户机密', scopeRef: 's', toolSetRef: 'tools', requestId: 'id', deadlineAt: '2031-01-01T00:00:00Z' };
+
+function fixture(message: string) {
+  const store = new MemoryRunStore();
+  const stops: string[] = [];
+  const unknowns: Outcome[] = [];
+  const host: HostPort = {
+    async execute() { throw new Error(message); },
+    async register() { assert.fail(); }, async revoke() { assert.fail(); }, async verify() { assert.fail(); },
+    async seal(_scope, reason) { stops.push(reason); },
+    async outcome(_scope, event) { unknowns.push(event); },
+  };
+  const worker = (owner: string) => new LongTaskRuntime(store, host, { owner, retryMs: 10, leaseMs: 5000, batch: 2 });
+  return { store, stops, unknowns, host, a: worker('A'), b: worker('B') };
+}
+
+test('所有明确框架停止码归入 FAILED，取消和未决结果不混入', async () => {
+  for (const reason of [
+    'STEP_LIMIT', 'TURN_LIMIT', 'DEADLINE', 'MODEL_INPUT_LIMIT',
+    'INVALID_MODEL_BUDGET', 'INVALID_LIMITS', 'TOOL_LIMIT', 'TOOL_DENIED',
+    'INVALID_TOOL_ARGS', 'INVALID_TOOL_CALL', 'INVALID_TURN', 'INVALID_GRANT',
+    'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION',
+    'INVALID_WAIT', 'INVALID_TIMER', 'INVALID_ENVELOPE', 'INVALID_COMPLETION',
+    'RESPONSE_LIMIT', 'TRUNCATED', 'CONTENT_FILTER', 'MODEL_UNAVAILABLE',
+  ]) {
+    const { a, stops, unknowns } = fixture(reason);
+    await a.start(scope, args);
+    await a.tick();
+    const view = await a.get(scope);
+    assert.equal(view.status, 'FAILED', reason);
+    assert.equal(view.errorCode, reason);
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0], reason);
+    await a.flushOutcomes();
+    assert.equal(unknowns.length, 1);
+    assert.equal(unknowns[0].attemptId, view.attemptId);
+    assert.equal(unknowns[0].claimVersion, 1);
+    assert.equal(unknowns[0].status, 'FAILED');
+    assert.equal(unknowns[0].errorCode, reason);
+  }
+});
+
+test('STEP_LIMIT 封权断连后跨实例重投，时间、身份、原因固定且不再执行工具', async () => {
+  const { a, b, stops, host, store, unknowns } = fixture('STEP_LIMIT');
+  const original = host.seal!;
+  host.seal = async (...params) => {
+    await original(...params);
+    if (stops.length === 1) throw new Error('UNAVAILABLE');
+  };
+  await a.start(scope, args);
+  await a.tick();
+  assert.equal((await a.get(scope)).status, 'STOPPING');
+  await b.flushOutcomes();
+  assert.equal(unknowns.length, 0);
+  assert.equal((await a.get(scope)).errorCode, 'STEP_LIMIT');
+  const at = await store.now(scope);
+  store.advance(10);
+  await b.tick();
+  assert.equal(stops.length, 2);
+  assert.deepEqual(stops[1], stops[0]);
+  await b.flushOutcomes();
+  assert.equal(unknowns[0].at, at);
+  assert.equal((await a.get(scope)).status, 'FAILED');
+  assert.equal((await a.get(scope)).errorCode, 'STEP_LIMIT');
+  assert.equal((await a.get(scope)).claim, 1);
+});
+
+test('从未领取的任务也有准确截止或取消日志，允许空轮次且取消不标失败', async () => {
+  for (const cancelled of [true, false]) {
+    const { a, stops, store, unknowns } = fixture('unused');
+    const deadline = await store.now(scope) + 100;
+    await a.start(scope, { ...args, deadlineAt: new Date(deadline).toISOString() });
+    if (cancelled) await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+    else store.advance(100);
+    await a.tick();
+    assert.equal((await a.get(scope)).status, cancelled ? 'CANCELLED' : 'FAILED');
+    await a.flushOutcomes();
+    const reason = cancelled ? 'CANCELLED' : 'DEADLINE';
+    assert.deepEqual(stops, [reason]);
+    assert.deepEqual(unknowns, [{
+      status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
+      sessionId: 'r', runId: 'r', attemptId: null, claimVersion: 0, at: await store.now(scope),
+      eventId: stopId(scope, reason),
+      trace: { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] },
+    }]);
+  }
+});
+
+test('失败日志跨实例补发不污染状态版本，不重派操作', async () => {
+  const { a, b, stops, store, host, unknowns } = fixture('PRIVATE_TOKEN');
+  const report = host.outcome!;
+  host.outcome = async (...params) => {
+    await report(...params);
+    if (unknowns.length === 1) throw new Error('SECRET');
+  };
+  await a.start(scope, args);
+  await a.tick();
+  const view = await a.get(scope);
+  assert.equal(view.status, 'FAILED');
+  await a.flushOutcomes();
+  assert.equal(view.errorCode, 'TURN_FAILED');
+  assert.equal(unknowns.length, 1);
+  assert.doesNotMatch(JSON.stringify(unknowns), /PRIVATE_TOKEN|SECRET|用户机密/);
+  assert.equal(unknowns[0].eventId, stopId(scope, 'TURN_FAILED'));
+  const after = await a.get(scope);
+  store.advance(10);
+  await Promise.all([a.flushOutcomes(), b.flushOutcomes()]);
+  assert.deepEqual(unknowns, [unknowns[0], unknowns[0]]);
+  assert.deepEqual(await a.get(scope), after);
+  store.advance(10);
+  await a.flushOutcomes();
+  assert.equal(unknowns.length, 2);
+  assert.deepEqual(stops, ['TURN_FAILED']);
+});
+
+test('失租后不再执行：独立上报 LEASE_EXPIRED', async () => {
+  const { a, store, unknowns, stops } = fixture('unused');
+  await a.start(scope, args);
+  const claimed = await store.claim(scope, 1, 'worker', 'attempt', 10);
+  assert.ok(claimed && await store.fence(scope, claimed));
+  store.advance(10);
+  await a.tick();
+  await a.flushOutcomes();
+  assert.equal((await a.get(scope)).status, 'FAILED');
+  assert.equal(unknowns[0].errorCode, 'LEASE_EXPIRED');
+  assert.deepEqual(stops, ['LEASE_EXPIRED']);
+});
+
+test('混合回执乱序：先等已受理任务完成，随后精准报告未确认项，保留已核事实', async () => {
+  const { a, store, host, unknowns } = fixture('unused');
+  const first = { operationId: 'a'.repeat(64), tool: 'submit', callId: 'first', taskIds: ['101'] };
+  const second = { operationId: 'b'.repeat(64), tool: 'upload', callId: 'second', taskIds: [] };
+  let checks = 0;
+  host.execute = async input => {
+    await input.track!({ trace: { ...second, providerKind: 'remote', phase: 'TOOL_DISPATCH' }, operations: [first, second] });
+    throw new Error('UNAVAILABLE');
+  };
+  host.inspect = async () => ({ operations: [
+    { operationId: second.operationId, status: 'UNCONFIRMED', code: 'OPERATION_UNCONFIRMED', tasks: [] },
+    { operationId: first.operationId, status: 'CONFIRMED', tasks: [{ taskId: '101', status: ++checks === 1 ? 'RUNNING' : 'SUCCESS' }] },
+  ] });
+  await a.start(scope, args);
+  await a.tick(); await a.tick();
+  assert.equal((await a.get(scope)).status, 'CHECKING');
+  for (let n = 0; n < 3; n++) { store.advance(10); await a.tick(); }
+  await a.flushOutcomes();
+  assert.equal((await a.get(scope)).status, 'FAILED');
+  assert.equal(checks, 4);
+  assert.equal(unknowns[0].errorCode, 'OPERATION_UNCONFIRMED');
+  assert.deepEqual(unknowns[0].trace, { ...second, providerKind: 'remote', phase: 'TOOL_RECEIPT' });
+  const saved = await store.load(scope);
+  assert.deepEqual(saved?.data.tasks, ['101']);
+  assert.match(JSON.stringify(saved?.data.checkedFacts), /SUCCESS/);
+});
+
+test('多次封权无响应时原失败先终止，后续同号补投确认后清除待核标志', async () => {
+  const { a, host, store, unknowns } = fixture('STEP_LIMIT');
+  let tries = 0;
+  host.seal = async () => { if (++tries <= 3) throw new Error('UNAVAILABLE'); };
+  await a.start(scope, args);
+  for (let i = 0; i < 3; i++) { await a.tick(); store.advance(10); }
+  const waiting = await a.get(scope);
+  assert.equal(waiting.status, 'FAILED');
+  assert.equal(waiting.sealPending, true);
+  await a.flushOutcomes();
+  assert.equal(unknowns.length, 1);
+  assert.equal(unknowns[0].sealPending, true);
+  assert.equal((await a.get(scope)).sealPending, undefined);
+  assert.equal((await a.get(scope)).errorCode, 'STEP_LIMIT');
+});
+
+test('封权补投发现已交付，只用原交付号恢复成功，禁止假失败事件', async () => {
+  const { a, host, store, unknowns } = fixture('unused');
+  let seal = 0;
+  const ids: string[] = [];
+  host.execute = async () => ({ decision: { action: 'COMPLETE', evidence: { ok: true } }, taskIds: [] });
+  host.verify = async (_, id) => {
+    ids.push(id);
+    if (seal < 4) throw new Error('UNAVAILABLE');
+    return { accepted: true, result: { file: 'ok' } };
+  };
+  host.seal = async () => {
+    if (++seal <= 3) throw new Error('UNAVAILABLE');
+    throw new CommittedDelivery(ids[0], { accepted: true, result: { file: 'ok' } });
+  };
+  await a.start(scope, args); await a.tick();
+  await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+  for (let i = 0; i < 2; i++) { store.advance(10); await a.tick(); }
+  assert.equal((await a.get(scope)).sealPending, true);
+  await a.flushOutcomes();
+  const delivered = await a.get(scope);
+  assert.equal(delivered.status, 'SUCCESS');
+  assert.equal(delivered.sealPending, undefined);
+  assert.deepEqual(delivered.result, { file: 'ok' });
+  assert.equal(unknowns.length, 0);
+  assert.equal(new Set(ids).size, 1);
+});
+
+test('过期扫描持旧快照不能封掉已续租并登记新操作的活跃领取', async () => {
+  const { a, store } = fixture('unused');
+  await a.start(scope,args);
+  const active = await store.claim(scope,1,'worker','a',10);
+  assert.ok(active && await store.fence(scope,active));
+  const old = (await store.load(scope))!;
+  store.advance(5);
+  assert.ok(await store.renew(scope,active,100));
+  assert.ok(await store.track(scope,active,{ trace:{phase:'MODEL',taskIds:[]},operations:[] }));
+  store.advance(5);
+  assert.equal(await store.save(scope,old,{ ...old, status:'STOPPING',revision:old.revision+1,
+    data:{...old.data,stopReason:'LEASE_EXPIRED'} }),false);
+  assert.equal((await a.get(scope)).status,'RUNNING');
+});
+
+test('无可用同号已验收回执时封权最多三次，不重调交付、不伪造成片', async () => {
+  const { a, host, store, unknowns } = fixture('unused');
+  let verifies = 0, seals = 0;
+  host.execute = async () => ({ decision: { action: 'COMPLETE', evidence: { ok: true } }, taskIds: [] });
+  host.verify = async () => { verifies++; throw new Error('UNAVAILABLE'); };
+  host.seal = async () => { seals++; throw new CommittedDelivery('wrong', { accepted: true, result: { unsafe: true } }); };
+  await a.start(scope,args); await a.tick();
+  await a.cancel(scope,{ commandId:'cancel',cancelEpoch:1 });
+  for (let i=0;i<4;i++) { store.advance(10); await a.tick(); }
+  await a.flushOutcomes();
+  assert.equal((await a.get(scope)).errorCode,'DELIVERY_UNCONFIRMED');
+  assert.equal(seals,3); assert.equal(verifies,1);
+  assert.equal(unknowns.length,1);
+  assert.ok(unknowns[0].trace?.deliveryId);
+});
+
+test('核账按128项分批，已失败任务事实由模型续轮处理', async () => {
+  const { a, host } = fixture('unused');
+  const batches: number[] = [];
+  const operations = Array.from({length:129},(_,i)=>({
+    operationId:String(i).padStart(64,'0'),tool:'tool',callId:`id-${i}`,taskIds:[String(i+1)] }));
+  host.execute = async input => {
+    if (input.claimVersion === 1) {
+      await input.track!({trace:{...operations[128],phase:'TOOL_DISPATCH',providerKind:'remote'},operations});
+      throw new Error('UNAVAILABLE');
+    }
+    const checked = input.continuation.checkedOperations;
+    assert.ok(Array.isArray(checked) && checked.length===129 && checked[0].tasks[0].status==='FAILED');
+    return {decision:{action:'WAIT_USER',question:'q'},taskIds:[]};
+  };
+  host.inspect = async (_,body) => {
+    const batch = body.operations as typeof operations;
+    batches.push(batch.length);
+    return { operations:batch.map(op=>({operationId:op.operationId,status:'CONFIRMED',tasks:[{taskId:op.taskIds[0],status:'FAILED'}]})) };
+  };
+  await a.start(scope,args); await a.tick(); await a.tick(); await a.tick();
+  assert.deepEqual(batches,[128,1]);
+  assert.equal((await a.get(scope)).status,'WAITING_USER');
+});
+
+test('审计请求尚未返回时，同一副本可领取正常任务且不会重复预留同条通知', async () => {
+  const { a, host, unknowns } = fixture('OPERATION_UNKNOWN');
+  await a.start(scope, args);
+  await a.tick();
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  host.outcome = async (_, event) => { unknowns.push(event); started(); await gate; };
+  const sending = a.flushOutcomes();
+  await entered;
+  try {
+    const other = { ...scope, runId: 'next' };
+    host.execute = async () => ({ decision: { action: 'WAIT_USER', question: 'q' }, taskIds: [] });
+    await a.start(other, { ...args, requestId: 'next' });
+    await a.tick();
+    assert.equal((await a.get(other)).status, 'WAITING_USER');
+    await a.flushOutcomes();
+    assert.equal(unknowns.length, 1);
+  } finally { release(); await sending; }
+});
+
+test('统一事件只携带稳定身份与安全错误码，失败必须被明确接受', async t => {
+  const host = createLongTaskHost({ ...scope, baseUrl: 'https://host.invalid', token: 'peer', hostToken: 'secret' },
+    { maxSteps: 60, maxInputBytes: 8192, maxCallCostMicros: 1, maxRunCostMicros: 9600 },
+    { url: 'http://localhost/api/canvas/agent/llm/v1/chat/completions', token: 'model' }, 5000);
+  const identity = { sessionId: 'r', attemptId: 'a', claimVersion: 1, at: 123 };
+  const event: Outcome = { ...identity, runId: 'r', eventId: stopId(scope, 'LEASE_EXPIRED'),
+    status: 'FAILED', errorCode: 'LEASE_EXPIRED' };
+  const replies = [{ accepted: false }, { accepted: true }, { sealed: true, delivered: false }];
+  const requests = t.mock.method(hostTransport, 'fetch', async () => Response.json(replies.shift()));
+  await assert.rejects(host.outcome(scope, event), /SESSION_EVENT_UNCONFIRMED/);
+  await host.outcome(scope, event);
+  await host.seal(scope, 'STEP_LIMIT');
+  const calls = requests.mock.calls.map(call => call.arguments);
+  assert.equal(calls[0][1]?.method, 'POST');
+  assert.equal(new URL(String(calls[0][0])).pathname, '/api/lens/background-long/session/events');
+  assert.equal(calls[0][1]?.body, calls[1][1]?.body);
+  assert.deepEqual(JSON.parse(String(calls[0][1]?.body)), { runId: 'r', sessionId: 'r', attemptId: 'a', claimVersion: 1,
+    events: [{ type: 'FRAMEWORK_STOP', id: event.eventId, role: 'status', at: 123, status: 'FAILED', errorCode: 'LEASE_EXPIRED' }] });
+  assert.equal(calls[2][1]?.method, 'PUT');
+  assert.equal(new URL(String(calls[2][0])).pathname, '/api/lens/background-long/runs/r/seal');
+  assert.deepEqual(JSON.parse(String(calls[2][1]?.body)), { runId: 'r',
+    sealId: stopId(scope, 'STEP_LIMIT'), reasonCode: 'STEP_LIMIT' });
+});

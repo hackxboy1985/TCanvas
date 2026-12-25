@@ -1,7 +1,19 @@
 import type { ToolCall } from '../types/index.js';
 import { eventContent, publicText, SessionCallbackError } from './background-events.js';
-import { hostRequest, type Peer } from './long-task-http.js';
+import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Json, Scope } from './long-task-types.js';
+import type { Outcome } from './long-task-stop.js';
+
+/** 框架状态与工具过程共用唯一日志入口，但不要求仍然有效的工具目录。 */
+export async function reportFrameworkStop(peer: Peer, scope: Scope, event: Outcome, signal: AbortSignal) {
+  const { runId, sessionId, attemptId, claimVersion, eventId, at, status, errorCode } = event;
+  const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/session/events', {
+    runId, sessionId, attemptId, claimVersion,
+    events: [{ type: 'FRAMEWORK_STOP', id: eventId, role: 'status', at, status, errorCode,
+      ...event.trace, ...(event.sealPending ? { sealPending: true } : {}) }],
+  }, signal);
+  if (reply.accepted !== true) throw new SessionCallbackError('SESSION_EVENT_UNCONFIRMED');
+}
 
 type Role = Exclude<Parameters<typeof eventContent>[2], 'progress'>;
 
@@ -21,8 +33,9 @@ export function longTaskEvents(peer: Peer, scope: Scope, identity: Json, signal:
         throw new SessionCallbackError('SESSION_EVENT_SECRET');
       }
       const event = { id: role + ':' + seq, role, at: Date.now(), content,
+        ...(role === 'error' ? { errorCode: content } : {}),
         ...(call ? { callId: call.id, tool: call.name } : {}) };
-      const reply = await hostRequest(peer, scope, 'POST', '/agent/v1/session/events', { ...identity, events: [event] }, signal);
+      const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/session/events', { ...identity, events: [event] }, signal);
       if (reply.accepted !== true) throw new SessionCallbackError('SESSION_EVENT_UNCONFIRMED');
     } catch (error) {
       signal.throwIfAborted();

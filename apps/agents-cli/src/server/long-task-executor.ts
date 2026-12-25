@@ -6,42 +6,35 @@ import { publicText, SessionCallbackError } from './background-events.js';
 import { eventErrorCode, longTaskEvents, publicDecision } from './long-task-events.js';
 import { readEnvelope } from './background-response.js';
 import { modelMessage, parseCalls } from './background-tools.js';
-import { hostRequest, type Peer } from './long-task-http.js';
+import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Invocation, Json, TurnResult } from './long-task-types.js';
 import { waitDraftError } from './long-task-wait.js';
+import { defaultLimit, longTaskLimit, runLimits } from './long-task-limits.js';
+import { failureCode } from './long-task-stop.js';
+import { trackOperation, type Operation, type Tracking } from './long-task-operations.js';
 
 const limit = z.number().int().positive().max(0x7fffffff);
 const micros = z.number().int().positive().safe();
-const modelBase = z.object({
-  url: z.string().refine(id), token: z.string().regex(/^[!-~]+$/u), name: z.string().refine(id), maxSteps: limit,
-});
-
-/** 模式必须由部署者显式选择；免费模拟不能携带收费开关或远程地址。 */
-export const longTaskModel = z.discriminatedUnion('free', [
-  modelBase.extend({ free: z.literal(true) }).strict(),
-  modelBase.extend({ free: z.literal(false), allowPaid: z.literal(true), maxInputBytes: limit,
-    maxCallCostMicros: micros, maxRunCostMicros: micros }).strict(),
-]).refine(model => {
-  if (!URL.canParse(model.url)) return false;
-  const url = new URL(model.url);
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  return (!model.free || local) && (url.protocol === 'https:' || (local && url.protocol === 'http:')) &&
-    !url.username && !url.password && !/[?#]/u.test(url.href);
-});
-type Model = z.infer<typeof longTaskModel>;
+/** 部署运行上限；模型地址、密钥和模型名不在这里选择，仅取 Lens 的可信目录。 */
+export const longTaskModelLimits = z.object({
+  maxSteps: longTaskLimit.default(defaultLimit), maxInputBytes: limit,
+  maxCallCostMicros: micros, maxRunCostMicros: micros,
+}).strict();
+export type LongTaskModelLimits = z.infer<typeof longTaskModelLimits>;
+/** 与聊天相同的 Lens LLM 代理地址和鉴权；模型名逐轮来自受信目录。 */
+export type LongTaskModelRoute = { url: string; token: string };
 const metered = 'METERED';
 
 /** 最坏上界含每轮至多 maxSteps 次普通调用 + 每次非法决策后 100 次付费纠错，不能只按旧公式漏算。 */
-export function withinModelBudget(model: Model, turns: number): boolean {
-  return model.free || (Number.isSafeInteger(turns) && turns > 0 &&
-    BigInt(turns) * BigInt(model.maxSteps + maxDecisionCorrections) * BigInt(model.maxCallCostMicros)
-      <= BigInt(model.maxRunCostMicros));
+export function withinModelBudget(limits: LongTaskModelLimits, turns: number, steps = limits.maxSteps): boolean {
+  return (Number.isSafeInteger(turns) && turns > 0 &&
+    BigInt(turns) * BigInt(steps + maxDecisionCorrections) * BigInt(limits.maxCallCostMicros)
+      <= BigInt(limits.maxRunCostMicros));
 }
 
-/** 计费代理必须返回实际模型及完整用量；缺失或不一致时冻结，不继续派发工具。 */
-function checkUsage(model: Model, { model: actual, usage }: Json): void {
-  if (model.free) return;
-  if (actual !== model.name || !object(usage)) throw new Error('INVALID_ENVELOPE');
+/** 计量代理必须返回本轮目录指定的模型及完整用量；缺失或不一致时冻结，不继续派发工具。 */
+function checkUsage(expectedModel: string, { model: actual, usage }: Json): void {
+  if (actual !== expectedModel || !object(usage)) throw new Error('INVALID_ENVELOPE');
   const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage;
   if (typeof input !== 'number' || !Number.isSafeInteger(input) || input <= 0 ||
       typeof output !== 'number' || !Number.isSafeInteger(output) || output <= 0 ||
@@ -109,8 +102,9 @@ function operationKey(input: Invocation, name: string, args: Json): string {
 }
 
 /** 仅登记宿主结构化事实；未知或不一致的回执中止整个批次，绝不重发。 */
-function recordReceipt(reply: Json, operationId: string, taskIds: Set<string>): string {
+function recordReceipt(reply: Json, operation: Operation, taskIds: Set<string>): string {
   const { data, content } = reply;
+  const { operationId } = operation;
   if (reply.ok !== true || typeof content !== 'string' || !object(data) || data.operationId !== operationId) {
     throw new Error('INVALID_RECEIPT');
   }
@@ -127,7 +121,14 @@ function recordReceipt(reply: Json, operationId: string, taskIds: Set<string>): 
     return { taskId: task.taskId, status: task.status };
   });
   for (const taskId of received) taskIds.add(taskId);
-  return JSON.stringify({ content, data: { kind, operationId, tasks: facts } });
+  operation.taskIds = [...received];
+  if (data.userTaskId !== undefined) {
+    if (!id(data.userTaskId) || received.size || kind !== 'RESULT') throw new Error('INVALID_RECEIPT');
+    operation.userTaskId = data.userTaskId;
+  }
+  return JSON.stringify({ content, data: { kind, operationId, tasks: facts,
+    ...(operation.userTaskId ? { userTaskId: operation.userTaskId, userTaskStatus: data.userTaskStatus,
+      userTaskQueueId: data.userTaskQueueId } : {}) } });
 }
 
 /** 决策被拒只记类型、长度与 action，不落模型原文（可能含用户正文），不改变错误码。 */
@@ -159,29 +160,33 @@ function parseDecision(choice: Json): Json {
   throw new Error('INVALID_DECISION');
 }
 
-/** 创建单轮执行器。模型仅取受信部署配置，不允许请求覆盖或回退到其他模型。 */
-export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fetch = fetch): (input: Invocation) => Promise<TurnResult> {
-  const parsed = longTaskModel.safeParse(config);
-  if (!parsed.success || parsed.data.token === peer.hostToken || parsed.data.token === peer.token) {
+/** 创建单轮执行器。模型名仅取本轮受信目录，连接只用部署级聊天代理地址，不允许请求覆盖模型。 */
+export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, route: LongTaskModelRoute,
+  fetcher: typeof fetch = fetch): (input: Invocation) => Promise<TurnResult> {
+  const parsed = longTaskModelLimits.safeParse(config);
+  if (!parsed.success || !id(route?.url) || !id(route?.token) || route.token === peer.hostToken || route.token === peer.token) {
     throw new Error('INVALID_MODEL');
   }
-  const model = parsed.data;
-  const { url, token, name, maxSteps } = model;
+  const budget = parsed.data;
+  const { url, token } = route;
   return async input => {
     const { scope, attemptId, claimVersion, sessionId, deadlineAt, start, continuation } = input;
-    const { scopeRef, toolSetRef, goal, inputRefs, locale, limits, expectedDelivery } = start;
+    const { scopeRef, toolSetRef, goal, inputRefs, locale, expectedDelivery } = start;
+    const limits = runLimits(start.limits);
+    const { maxSteps, maxTurns } = limits;
     if (!id(scopeRef) || !id(toolSetRef)) throw new Error('INVALID_TURN');
-    if (!withinModelBudget(model, claimVersion)) throw new Error('INVALID_MODEL_BUDGET');
+    if (!Number.isSafeInteger(claimVersion) || claimVersion < 1 || claimVersion > maxTurns) throw new Error('TURN_LIMIT');
+    if (!withinModelBudget(budget, maxTurns, maxSteps)) throw new Error('INVALID_MODEL_BUDGET');
     const remaining = Date.parse(deadlineAt) - Date.now();
     if (!Number.isFinite(remaining) || remaining <= 0) throw new Error('INVALID_DEADLINE');
     // 超出 Node 定时器上限的长单依赖租约中止，避免溢出导致立即取消。
     const signal = remaining > 0x7fffffff ? input.signal : AbortSignal.any([input.signal, AbortSignal.timeout(remaining)]);
     const turn = { runId: scope.runId, scopeRef, attemptId, claimVersion, sessionId, deadlineAt, toolSetRef };
     signal.throwIfAborted();
-    const open = model.free ? turn : { ...turn, modelMode: metered };
+    const open = { ...turn, modelMode: metered };
     let catalog: Json;
     try {
-      catalog = await hostRequest(peer, scope, 'POST', '/agent/v1/tools/catalog', open, signal);
+      catalog = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/catalog', open, signal);
     } catch (error) {
       // catalog 在模型/工具之前，连接失败可确定本轮尚未派发任何业务动作，交运行层延迟重试。
       if (!signal.aborted && error instanceof Error && error.message === 'UNAVAILABLE') throw new Error('CATALOG_UNAVAILABLE');
@@ -192,9 +197,19 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
     let modelNumber = 0;
     let toolNumber = 0;
     let currentCall: ToolCall | undefined;
+    let failed = false;
+    let tracking: Tracking = { trace: { phase: 'CATALOG', module: 'executor', method: 'grantedTools', taskIds: [] }, operations: [] };
+    const mark = async (trace: Tracking["trace"]) => {
+      tracking = { ...tracking, trace };
+      await input.track?.(tracking);
+    };
+    const checked = Array.isArray(continuation.checkedOperations) ? continuation.checkedOperations : [];
     try {
-      // 部署开关不能替代宿主逐单授权。普通监测单不得因部署了收费代理而产生推理费。
-      if (catalog.modelMode !== (model.free ? undefined : metered)) throw new Error('INVALID_GRANT');
+      // 模型模式与模型名只能来自本轮宿主目录；不能回退到本地部署配置。
+      if (catalog.modelMode !== metered) throw new Error('INVALID_GRANT');
+      const modelName = catalog.model;
+      if (!id(modelName)) throw new Error('INVALID_CATALOG');
+      await input.track?.(tracking);
       const tools = grantedTools(catalog);
       // 兼容现有后台 Skill 的 continuation 读取方式；只去掉已搬入续轮的重复 flow。
       const grantContexts = catalog.contextRefs as Json;
@@ -218,23 +233,26 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
       let step = 0;
       for (;;) {
         signal.throwIfAborted();
+        await mark({ phase: 'MODEL', module: 'executor', method: 'createTurnExecutor', taskIds: [] });
         if (toolsAllowed && step >= maxSteps) throw new Error('STEP_LIMIT');
-        const body = JSON.stringify({ model: name, stream: false, messages, ...(toolsAllowed && tools.length ? { tools: definitions } : {}) });
-        if (!model.free && Buffer.byteLength(body) > model.maxInputBytes) throw new Error('MODEL_INPUT_LIMIT');
-        await report('model', ++modelNumber, name);
+        const body = JSON.stringify({ model: modelName, stream: false, messages, ...(toolsAllowed && tools.length ? { tools: definitions } : {}) });
+        if (Buffer.byteLength(body) > budget.maxInputBytes) throw new Error('MODEL_INPUT_LIMIT');
+        await report('model', ++modelNumber, modelName);
         const response = await fetcher(url, {
           method: 'POST', redirect: 'error', signal, body,
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Request-Id': randomUUID(),
-            ...(!model.free ? { 'X-Long-Task-Mode': metered } : {}) },
+            'X-Long-Task-Mode': metered },
         });
         if (!response.ok) {
           await response.body?.cancel();
           throw new Error('MODEL_UNAVAILABLE');
         }
+        await mark({ phase: 'MODEL', module: 'executor', method: 'readEnvelope', taskIds: [] });
         const raw = await readEnvelope(response, signal, () => signal.throwIfAborted());
         if (!object(raw) || raw.error != null || !Array.isArray(raw.choices) || raw.choices.length !== 1 ||
             !object(raw.choices[0])) throw new Error('INVALID_ENVELOPE');
-        checkUsage(model, raw);
+        await mark({ phase: 'MODEL', module: 'executor', method: 'checkUsage', taskIds: [] });
+        checkUsage(modelName, raw);
         // 纠错轮不再下发工具；模型仍输出 tool_calls 时也按非法决策回灌，绝不派发。
         const message = object(raw.choices[0]) ? raw.choices[0].message : undefined;
         const hasToolCalls = object(message) && Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
@@ -246,10 +264,12 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
           continue;
         }
         // 先校验整批再逐个执行；最后一步没有继续决策的预算，不能再派发工具。
+        await mark({ phase: 'MODEL', module: 'executor', method: 'parseCalls', taskIds: [] });
         const batch = toolsAllowed ? parseCalls(raw, tools, ids) : undefined;
         if (!batch) {
           let decision: Json;
           try {
+            await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [] });
             decision = parseDecision(raw.choices[0]);
           } catch (error) {
             // 非法决策只回灌协议错误并让模型改写，不能把整单直接变成 FAILED。
@@ -283,19 +303,39 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
         // 工具轮只允许普通公开文本；结构化对象未经决策校验，不可绕过最终字段白名单。
         const visible = publicText(batch.text).trim();
         if (visible && !/^(?:\{|\[)/u.test(visible)) await report('assistant', modelNumber, visible);
+        await mark({ phase: 'MODEL', module: 'executor', method: 'createTurnExecutor', taskIds: [] });
         if (step + 1 >= maxSteps) throw new Error('STEP_LIMIT');
         messages.push(modelMessage({ role: 'assistant', content: batch.text, toolCalls: batch.toolCalls }));
         for (const call of batch.toolCalls) {
           currentCall = call;
-          await report('call', ++toolNumber, call.arguments, call);
-          await report('tool', toolNumber, 'TOOL_START', call);
           const args: Json = JSON.parse(call.arguments);
           const operationId = operationKey(input, call.name, args);
-          const reply = await hostRequest(peer, scope, 'POST', '/agent/v1/tools/execute', {
+          if (publicText(call.id) !== call.id || publicText(call.name) !== call.name ||
+              [peer.token, peer.hostToken, token, catalog.catalogDigest].some(secret => typeof secret === 'string' && secret &&
+              (call.id.includes(secret) || call.name.includes(secret)))) throw new SessionCallbackError('SESSION_EVENT_SECRET');
+          await mark({ phase: 'SESSION_EVENT', providerKind: 'remote', tool: call.name, callId: call.id, operationId, taskIds: [] });
+          await report('call', ++toolNumber, call.arguments, call);
+          await report('tool', toolNumber, 'TOOL_START', call);
+          // 已核实的原操作仅回传受信结果，不允许恢复后重复出站。
+          const prior = checked.find(item => object(item) && item.operationId === operationId);
+          if (prior) {
+            const text = JSON.stringify(prior);
+            messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content: text }));
+            await report('result', toolNumber, text, call);
+            currentCall = undefined;
+            continue;
+          }
+          const operation: Operation = { tool: call.name, callId: call.id, operationId, taskIds: [] };
+          tracking = trackOperation(tracking, operation, true);
+          await input.track?.(tracking);
+          signal.throwIfAborted();
+          const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/execute', {
             runId: scope.runId, attemptId, claimVersion, scopeRef, toolSetRef, ...auth, toolCallId: call.id,
             operationId, toolName: call.name, providerKind: 'remote', args,
           }, signal);
-          const content = recordReceipt(reply, operationId, taskIds);
+          const content = recordReceipt(reply, operation, taskIds);
+          tracking = trackOperation(tracking, operation, false);
+          await input.track?.(tracking);
           messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));
           // 仅历史事件使用占位策略；模型继续读取包括任务事实的原回执。
           const text = reply.content as string;
@@ -306,14 +346,23 @@ export function createTurnExecutor(peer: Peer, config: Model, fetcher: typeof fe
         step++;
       }
     } catch (error) {
-      if (modelNumber && !signal.aborted && !(error instanceof SessionCallbackError)) {
+      // 确定停止只在持久化终态后投递框架事件；未决工具保留原轮次的普通错误事件。
+      failed = true;
+      const stopping = failureCode(error) !== undefined;
+      if (!stopping && modelNumber && !signal.aborted && !(error instanceof SessionCallbackError)) {
         await report('error', modelNumber, eventErrorCode(error), currentCall);
       }
       throw error;
     } finally {
       // 已取消的执行信号不得阻止撤权；关闭失败同样不能提交本轮结果。
-      const receipt = await hostRequest(peer, scope, 'POST', '/agent/v1/turns/close', { ...turn, ...auth }, AbortSignal.timeout(closeTimeoutMs));
-      if (receipt.closed !== true) throw new Error('TURN_CLOSE_UNCONFIRMED');
+      try {
+        const receipt = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/turns/close', { ...turn, ...auth }, AbortSignal.timeout(closeTimeoutMs));
+        if (receipt.closed !== true) throw new Error('TURN_CLOSE_UNCONFIRMED');
+      } catch (closeError) {
+        if (!failed) throw new Error('TURN_CLOSE_UNCONFIRMED');
+        // 不覆盖 STEP_LIMIT 等原始原因；封权仍须收到确认才可变为 FAILED。
+        console.error('LONG_TASK_CLOSE_BEFORE_SEAL_FAILED', attemptId);
+      }
     }
   };
 }

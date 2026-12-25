@@ -106,6 +106,7 @@ const TASK_LABELS: Record<CanvasTask['status'], string> = {
   SUCCESS: '成片任务已完成',
   FAILED: '成片任务失败',
   UNKNOWN: '成片任务待核对',
+  CANCELLED: '任务已取消',
 }
 
 /** 关联成片任务时在画布顶栏持续展示的状态颜色。 */
@@ -114,6 +115,7 @@ const TASK_COLORS: Record<CanvasTask['status'], string> = {
   SUCCESS: 'green',
   FAILED: 'red',
   UNKNOWN: 'gray',
+  CANCELLED: 'gray',
 }
 
 /** 画布顶栏的任务标识：普通自由画布不显示，关联后台成片任务的画布始终显示状态。 */

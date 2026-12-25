@@ -288,6 +288,151 @@ describe('同一云端画布', () => {
   const ok = (data: unknown) => response({ code: 200, data })
   const taskCanvas = (editable: boolean) => ok({ ...item, editable, flow, task: editable ? { ...task, status: 'SUCCESS', stage: 'SUCCESS' } : task })
 
+  it('普通用户可见取消终态与停止原因，不把取消显示为失败或待核对', async () => {
+    setupEditor()
+    const cancelled = { status: 'CANCELLED', stage: 'CANCELLED', errorCode: 'STALE_ERROR' }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(ok({ ...item, editable: true, flow, task: { ...task, ...cancelled } }))
+      .mockResolvedValueOnce(ok({ ...finished, ...cancelled, canViewDetails: false, canRestart: false,
+        events: [{ id: 'stop', role: 'status', attemptId: 'a', at: 1000, content: '任务由管理员停止' }],
+      }))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    await screen.findByText('任务已取消')
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('任务由管理员停止')
+    expect(screen.getByText('已取消')).toBeDefined()
+    expect(screen.getByText(/轮.*已取消/)).toBeDefined()
+    expect(screen.queryByText(/执行失败|待核对|状态不明|CANCELLED|STALE_ERROR|错误码/)).toBeNull()
+    expect(screen.queryByText('执行详情')).toBeNull()
+    expect(screen.queryByText('停止任务')).toBeNull()
+  })
+
+  it.each(['FAILED', 'UNKNOWN', 'SUCCESS', 'RUNNING'])('画布与会话只展示当前有效错误码，历史码与原文独立保留：%s', async status => {
+    setupEditor()
+    const current = { status, stage: status, errorCode: 'STEP_LIMIT' }
+    const events = [
+      { id: 'old', attemptId: 'a', at: 100, role: 'status', content: '前一轮执行已停止', errorCode: 'DEADLINE' },
+      { id: 'tool', attemptId: 'b', at: 200, role: 'error', content: '工具不可用', errorCode: 'UNAVAILABLE' },
+      { id: 'raw', attemptId: 'b', at: 300, role: 'error', content: 'TOOL_ERROR', errorCode: 'TOOL_ERROR' },
+    ]
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(ok({ ...item, editable: true, flow, task: { ...task, ...current } }))
+      .mockResolvedValueOnce(ok({ ...finished, ...current, events, canViewDetails: false })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('查看参数'))
+    await screen.findByText('任务状态')
+    const visible = status === 'FAILED' || status === 'UNKNOWN'
+    expect(screen.queryAllByText('STEP_LIMIT')).toHaveLength(visible ? 1 : 0)
+    fireEvent.click(screen.getByText('会话历史'))
+    await screen.findByText('工具不可用')
+    expect(screen.getByText('DEADLINE')).toBeDefined()
+    expect(screen.getByText('UNAVAILABLE')).toBeDefined()
+    expect(screen.getAllByText('TOOL_ERROR')).toHaveLength(1)
+    expect(screen.queryAllByText('STEP_LIMIT')).toHaveLength(visible ? 2 : 0)
+  })
+
+  it.each([false, true])('停止事件独立展示业务编号，内部关联只在授权详情展示：%s', async canViewDetails => {
+    setupEditor()
+    const events = [{ id: 'stop', attemptId: 'try-x', role: 'status', at: 1000, content: '外部操作结果未确认',
+      errorCode: 'OPERATION_UNCONFIRMED', tool: '生成视频', taskIds: ['101', '102'], operationId: 'op-secret',
+      phase: 'DISPATCH', callId: 'call-secret', claimVersion: 3 }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({
+      ...finished, status: 'FAILED', stage: 'FAILED', canViewDetails, events,
+    })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('外部操作结果未确认')
+    expect(screen.getByText(/状态 · 生成视频/)).toBeDefined()
+    expect(screen.getByText('OPERATION_UNCONFIRMED')).toBeDefined()
+    expect(screen.getByText('业务任务号 · 101, 102')).toBeDefined()
+    expect(screen.queryByText(/op-secret|call-secret|try-x|DISPATCH|领取版本|工具调用|任务结果/)).toBeNull()
+    if (canViewDetails) {
+      fireEvent.click(screen.getByText('执行详情'))
+      for (const text of ['操作编号 · op-secret', '调用编号 · call-secret', '轮次编号 · try-x', '执行阶段 · DISPATCH', '领取版本 · 3']) {
+        expect(screen.getByText(text)).toBeDefined()
+      }
+    }
+  })
+
+  it.each([false, true])('交付回执未确认时仅管理员详情可查交付编号，不误报任务失败：%s', async canViewDetails => {
+    setupEditor()
+    const events = [{ id: 'verify', attemptId: 'a', role: 'status', at: 1000, content: '交付回执未确认',
+      deliveryId: 'delivery-private', errorCode: 'DELIVERY_UNCONFIRMED' }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({
+      ...finished, canViewDetails, events,
+    })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('交付回执未确认')
+    expect(screen.getByText('DELIVERY_UNCONFIRMED')).toBeDefined()
+    expect(screen.queryByText(/delivery-private|执行失败|交付编号/)).toBeNull()
+    if (canViewDetails) {
+      fireEvent.click(screen.getByText('执行详情'))
+      expect(screen.getByText('交付编号 · delivery-private')).toBeDefined()
+    }
+  })
+
+  it.each([false, true])('仅管理员详情定位同轮实际失败的第二个远程调用，框架错误不冒充工具：%s', async canViewDetails => {
+    setupEditor()
+    const base = { attemptId: 'round-a', at: 1000 }
+    const events = [
+      { ...base, id: 'first', role: 'result', tool: '查询画布', providerKind: 'remote', toolKey: 'gycanvas_flow_get',
+        callId: 'call-a', operationId: 'op-a', content: '查询成功' },
+      { ...base, id: 'second', role: 'status', tool: '生成视频', providerKind: 'remote', toolKey: 'gycanvas_free_node_submit',
+        callId: 'call-b', operationId: 'op-b', content: '外部操作结果未确认', errorCode: 'OPERATION_UNCONFIRMED' },
+      { ...base, id: 'phase', role: 'status', module: 'executor', method: 'parseDecision',
+        errorCode: 'INVALID_DECISION', content: '决策格式错误' },
+    ]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({
+      ...finished, status: 'FAILED', stage: 'FAILED', canViewDetails, events,
+    })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('决策格式错误')
+    expect(screen.getByText(/状态 · 生成视频/)).toBeDefined()
+    expect(screen.queryByText(/RemoteTools|gycanvas_|executor|parseDecision|call-b|op-b/)).toBeNull()
+    if (!canViewDetails) return
+    fireEvent.click(screen.getByText('执行详情'))
+    const failed = screen.getByText('OPERATION_UNCONFIRMED').closest('.freeform-session-event')?.textContent
+    for (const text of ['RemoteTools', 'gycanvas_free_node_submit', 'call-b', 'op-b']) expect(failed).toContain(text)
+    expect(failed).not.toMatch(/gycanvas_flow_get|call-a|op-a/)
+    const framework = screen.getByText('INVALID_DECISION').closest('.freeform-session-event')?.textContent
+    expect(framework).toContain('executor')
+    expect(framework).toContain('parseDecision')
+    expect(framework).not.toMatch(/RemoteTools|gycanvas_|FC 方法|MCP|LOCAL/)
+  })
+
+  it.each([false, true])('用户任务编号仅取已授权字段，不从正文提取，不当作队列任务：%s', async canViewDetails => {
+    setupEditor()
+    const events = [{ id: 'stop', attemptId: 'try-y', role: 'status', at: 1000, content: '外部操作结果未确认',
+      userTaskId: '9007199254740993', errorCode: 'OPERATION_UNCONFIRMED' },
+    { id: 'other', attemptId: 'try-y', role: 'status', at: 1001, content: JSON.stringify({ userTaskId: 'fake' }) }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({
+      ...finished, status: 'FAILED', stage: 'FAILED', canViewDetails, events,
+    })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('用户任务号 · 9007199254740993')
+    if (canViewDetails) fireEvent.click(screen.getByText('执行详情'))
+    expect(screen.getByText('用户任务号 · 9007199254740993')).toBeDefined()
+    expect(screen.queryByText(/用户任务号 · fake|业务任务号|工具调用|任务结果/)).toBeNull()
+  })
+
+  it('整单事件不虚构执行轮次或任务号，核对阶段不显示为失败', async () => {
+    setupEditor()
+    const events = [{ id: 'state', attemptId: '_long_run', role: 'status', at: 1000, content: '正在核对外部请求' }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(true)).mockResolvedValueOnce(ok({
+      ...history, stage: 'CHECKING', canViewDetails: false, events,
+    })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('会话历史'))
+    await screen.findByText('正在核对外部请求')
+    expect(screen.getByText(/整单状态/)).toBeDefined()
+    expect(screen.getByText('执行中 · 正在核对')).toBeDefined()
+    expect(screen.queryByText(/_long_run|错误码|第 .*轮|执行失败|工具调用|任务结果|业务任务号/)).toBeNull()
+  })
+
   it.each([false, true])('同源只读会话按轮次与调用关联多项任务，详情权限 %s', async canViewDetails => {
     setupEditor()
     const call = { attemptId: 'a', callId: 'c', tool: '生成画面', at: 1020 }
@@ -300,7 +445,7 @@ describe('同一云端画布', () => {
       { ...call, id: 'sub', role: 'status', taskId: '9123456789012345678', eventType: 'TASK_SUBMITTED', content: '已入队' },
       { ...call, id: 'r', role: 'result', at: 1120, taskId: '9123456789012345678', taskType: 'image', eventType: 'TASK_COMPLETED',
         content: JSON.stringify({ status: 'SUCCESS', fileUrl: 'https://example.com/image' }) },
-      { ...call, id: 'v', role: 'result', taskId: '2', taskType: 'video', eventType: 'TASK_FAILED',
+      { ...call, id: 'v', role: 'result', taskId: '2', taskType: 'video', eventType: 'TASK_FAILED', errorCode: 'TASK_ERROR',
         content: JSON.stringify({ queueId: '2', reason: '生成失败', fileUrl: 'javascript:alert(1)' }) },
       { id: 'a', role: 'assistant', attemptId: 'a', at: 1200, content: '已返回画面' },
       { ...call, id: 'c2', attemptId: 'b', role: 'call', content: '第二轮参数' },
@@ -318,12 +463,14 @@ describe('同一云端画布', () => {
     expect(cards[0].closest('details')?.open).toBe(false)
     expect(screen.getByText(/#9123456789012345678/).closest('.freeform-session-operation')).toBe(cards[0].parentElement?.parentElement)
     expect(screen.getByText('生成失败')).toBeDefined()
+    expect(screen.getAllByText('TASK_ERROR')).toHaveLength(1)
     expect(screen.getAllByText('查看结果').map(el => el.getAttribute('href'))).toEqual(['https://example.com/image'])
     expect(screen.getByText('异常记录')).toBeDefined()
     for (const text of ['真实提示', 'model-X', '原始入参']) expect(screen.queryByText(text)).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
     if (canViewDetails) {
       fireEvent.click(screen.getByText('执行详情'))
+      expect(screen.getAllByText('TASK_ERROR')).toHaveLength(1)
       for (const text of ['真实提示', 'model-X', '原始入参', '原始出参', '异常记录']) expect(screen.getByText(text)).toBeDefined()
       expect(screen.getByText(/耗时 100 ms/)).toBeDefined()
       fireEvent.click(screen.getByText('会话'))

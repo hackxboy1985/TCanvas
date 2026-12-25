@@ -119,6 +119,13 @@ function sharedConfig(env: NodeJS.ProcessEnv, chatToken?: string): Config | unde
   return { token: derive("service"), apiKey, url: url.href + "/chat/completions", policy, shared: true };
 }
 
+/** 长任务与聊天共用 Lens 画布 LLM 代理地址和鉴权，不保存单独模型密钥。 */
+export function sharedModelConnection(env: NodeJS.ProcessEnv, chatToken?: string):
+  { url: string; apiKey: string } | undefined {
+  const configured = sharedConfig(env, chatToken);
+  return configured ? { url: configured.url, apiKey: configured.apiKey } : undefined;
+}
+
 function object(value: unknown): value is ObjectData {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -214,7 +214,7 @@ program
 
     console.log(`[agents] HTTP server listening: ${server.url}`);
     if (process.env.AGENTS_LONG_TASK_CONFIG !== undefined) {
-      console.log(`[agents] PUT  ${server.url}/agent/v1/runs/{runId}`);
+      console.log(`[agents] PUT  ${server.url}/internal/background-long/{runId}`);
     } else {
       console.log(`[agents] POST ${server.url}/chat`);
       console.log(`[agents] GET  ${server.url}/collab/status`);

@@ -3,7 +3,7 @@ import { ActionIcon, Alert, Button, Drawer, Group, Loader, Modal, SegmentedContr
 import { IconHistory, IconRefresh } from '@tabler/icons-react'
 import { $ } from '../canvas/i18n'
 import { changeRun, getRunSession, type RunAction, type RunSession } from './freeformRun'
-import { STAGE_LABELS, STATUS_LABELS } from './FreeformTaskParams'
+import { ErrorCode, STAGE_LABELS, STATUS_LABELS } from './FreeformTaskParams'
 import { needsRefresh } from './freeformSessionEvents'
 import { Timeline } from './FreeformSessionTimeline'
 
@@ -81,6 +81,7 @@ export function SessionDrawer({ runId, hasChanges, onChanged, onClose }: {
         {session?.canViewDetails && session.canRestart && <Button className="freeform-session-restart" size="xs"
           disabled={!!error || busy} onClick={() => setConfirm('restart')}>{$('重新发起')}</Button>}
       </Group>
+      {session && <ErrorCode code={session.errorCode} status={session.status} />}
       {session?.canViewDetails && <SegmentedControl className="freeform-session-mode" fullWidth size="sm"
         value={details ? 'details' : 'chat'} onChange={value => setDetails(value === 'details')}
         data={[{ value: 'chat', label: $('会话') }, { value: 'details', label: $('执行详情') }]} />}

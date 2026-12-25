@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { LongTaskRuntime } from './long-task-runtime.js';
+import { CommittedDelivery } from './long-task-stop.js';
 import { MemoryRunStore } from './long-task-test-store.js';
 import type { HostPort, Invocation, Json, Row, Scope, TurnResult } from './long-task-types.js';
 
@@ -33,7 +34,7 @@ function fixture(first: Json, taskIds: string[] = []) {
     },
   };
   const node = (owner: string) => new LongTaskRuntime(store, host, {
-    owner, leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5,
+    owner, leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60,
   });
   const a = node('A'), b = node('B'), c = node('C');
   const start = async () => a.start(scope, {
@@ -183,7 +184,7 @@ test('交付回包丢失且封权返回已提交时，只凭原交付号恢复�
   };
   host.seal = async () => {
     sealed = true;
-    throw new Error('ALREADY_COMMITTED');
+    throw new CommittedDelivery(deliveries[0].id, { accepted: true, result: evidence });
   };
   await start();
   await a.tick();
@@ -198,7 +199,7 @@ test('交付回包丢失且封权返回已提交时，只凭原交付号恢复�
   assert.equal(view.status, 'SUCCESS');
   assert.deepEqual(view.result, evidence);
   assert.equal(turns.length, 1);
-  assert.deepEqual(deliveries, [deliveries[0], deliveries[0]]);
+  assert.equal(deliveries.length, 1);
 });
 
 test('领取后尚未登记出站即失租，恢复 READY 后只能由新轮次执行', async () => {
@@ -249,7 +250,7 @@ test('撤订失败保留 STOPPING，另一节点重试同一订阅成功后才�
 });
 
 /** 续租后的持权者自报异常必须能写 UNKNOWN；续租前旧快照仍不得越过租约写。 */
-test('续租成功后执行异常仍可自报 UNKNOWN，旧租约快照仍被拒', async () => {
+test('续租成功后无操作的执行异常进入 FAILED，旧租约快照仍被拒', async () => {
   const store = new MemoryRunStore(1000);
   let began!: () => void;
   const beganPromise = new Promise<void>(resolve => { began = resolve; });
@@ -260,7 +261,7 @@ test('续租成功后执行异常仍可自报 UNKNOWN，旧租约快照仍被拒
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 30, retryMs: 10, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 30, retryMs: 10, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'renew-fail', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
   const running = runtime.tick();
@@ -278,15 +279,15 @@ test('续租成功后执行异常仍可自报 UNKNOWN，旧租约快照仍被拒
   release();
   await running;
   const view = await runtime.get(scope);
-  assert.equal(view.status, 'UNKNOWN');
-  assert.equal(view.errorCode, 'TURN_OUTCOME_UNKNOWN');
+  assert.equal(view.status, 'FAILED');
+  assert.equal(view.errorCode, 'TURN_FAILED');
 });
 
 function moveStatus(row: Row, status: Row['status']): Row {
   return { ...row, status, dueAt: 0, revision: row.revision + 1 };
 }
 
-test('异常自报 UNKNOWN 首写 CAS 冲突后重读同一执行权再试成功', async () => {
+test('异常自报 STOPPING 首写 CAS 冲突后重读同一执行权再试成功', async () => {
   const store = new MemoryRunStore(1000);
   let began!: () => void;
   const beganPromise = new Promise<void>(resolve => { began = resolve; });
@@ -297,7 +298,7 @@ test('异常自报 UNKNOWN 首写 CAS 冲突后重读同一执行权再试成功
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 30, retryMs: 10, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 30, retryMs: 10, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'renew-conflict', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
   const running = runtime.tick();
@@ -312,18 +313,18 @@ test('异常自报 UNKNOWN 首写 CAS 冲突后重读同一执行权再试成功
   store.advance(20);
   const realSave = store.save.bind(store);
   let conflicts = 1;
-  store.save = async (target, previous, next) => {
-    if (next.status === 'UNKNOWN' && conflicts > 0) { conflicts--; return false; }
-    return realSave(target, previous, next);
+  store.save = async (target, previous, next, notice) => {
+    if (next.status === 'STOPPING' && conflicts > 0) { conflicts--; return false; }
+    return realSave(target, previous, next, notice);
   };
   release();
   await running;
   assert.equal(conflicts, 0);
   const view = await runtime.get(scope);
-  assert.equal(view.status, 'UNKNOWN');
-  assert.equal(view.errorCode, 'TURN_OUTCOME_UNKNOWN');
+  assert.equal(view.status, 'FAILED');
+  assert.equal(view.errorCode, 'TURN_FAILED');
   await runtime.tick();
-  assert.equal((await runtime.get(scope)).errorCode, 'TURN_OUTCOME_UNKNOWN');
+  assert.equal((await runtime.get(scope)).errorCode, 'TURN_FAILED');
 });
 
 test('WAIT 后 continuation.output 带入下一轮并清上一轮瞬时字段', async () => {
@@ -361,9 +362,10 @@ test('显式 recoveryOf 只校验并关联旧 FAILED 执行，不复制旧状态
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const a = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  const a = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60 });
   const deadlineAt = new Date(await store.now(scope) + 60_000).toISOString();
   const oldStart = { requestId: 'recover-old', scopeRef: 'scope-recover', goal: 'goal-recover',
+    limits: { maxSteps: 70, maxTurns: 75 },
     toolSetRef: 'toolset-recover', entryRef: 'entry-recover', inputRefs: ['synthetic-canvas-1'], locale: 'en-US', deadlineAt };
   await a.start(scope, oldStart);
   await a.tick();
@@ -395,6 +397,7 @@ test('显式 recoveryOf 只校验并关联旧 FAILED 执行，不复制旧状态
   const row = await store.load(nextScope);
   assert.equal(row!.claim, 1);
   assert.equal((row!.data.start as Json).recoveryOf, scope.runId);
+  assert.deepEqual((row!.data.start as Json).limits, oldStart.limits);
   assert.deepEqual(row!.data.processed, []);
   assert.deepEqual(row!.data.tasks, []);
   assert.deepEqual(row!.data.facts, []);
@@ -403,6 +406,15 @@ test('显式 recoveryOf 只校验并关联旧 FAILED 执行，不复制旧状态
   await assert.rejects(a.start(nextScope, { ...body, goal: 'other' }), /CONFLICT/);
 });
 
+/** 仅构造旧版本已持久化的 UNKNOWN；新执行绝不再产生这一状态。 */
+async function legacyUnknown(store: MemoryRunStore) {
+  const ready = await store.load(scope);
+  assert.ok(ready);
+  const row = await store.claim(scope, ready.revision, 'legacy', `legacy-${ready.revision}`, 5000);
+  assert.ok(row && await store.fence(scope, row));
+  assert.ok(await store.save(scope, row, { ...moveStatus(row, 'UNKNOWN'), data: { ...row.data, errorCode: 'TURN_OUTCOME_UNKNOWN' } }));
+}
+
 test('UNKNOWN 受控核对恢复绑定 claim/revision，原子转 READY 且并发幂等，旧核对不能重启后续 UNKNOWN', async () => {
   const store = new MemoryRunStore(1000);
   const host = {
@@ -410,10 +422,10 @@ test('UNKNOWN 受控核对恢复绑定 claim/revision，原子转 READY 且并�
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'reconcile-1', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
-  await runtime.tick();
+  await legacyUnknown(store);
   const unknown = await runtime.get(scope);
   assert.equal(unknown.status, 'UNKNOWN');
   assert.equal(unknown.errorCode, 'TURN_OUTCOME_UNKNOWN');
@@ -431,7 +443,7 @@ test('UNKNOWN 受控核对恢复绑定 claim/revision，原子转 READY 且并�
   assert.equal((await runtime.get(scope)).errorCode, undefined);
   assert.equal((await runtime.reconcile(scope, body)).status, 'READY');
   await assert.rejects(runtime.reconcile(scope, { ...body, attemptId: 'other-attempt' }), /CONFLICT/);
-  await runtime.tick();
+  await legacyUnknown(store);
   const unknown2 = await runtime.get(scope);
   assert.equal(unknown2.status, 'UNKNOWN');
   assert.equal(unknown2.errorCode, 'TURN_OUTCOME_UNKNOWN');
@@ -440,7 +452,7 @@ test('UNKNOWN 受控核对恢复绑定 claim/revision，原子转 READY 且并�
     expectedRevision: unknown2.revision, attemptId: unknown2.attemptId }), /CONFLICT/);
   const ready2 = await runtime.reconcile(scope, { commandId: 'reconcile-cmd-2', expectedRevision: unknown2.revision, attemptId: unknown2.attemptId });
   assert.equal(ready2.status, 'READY');
-  await runtime.tick();
+  await legacyUnknown(store);
   const unknown3 = await runtime.get(scope);
   assert.equal(unknown3.status, 'UNKNOWN');
   await assert.rejects(runtime.reconcile(scope, { commandId: 'reconcile-cmd-1',
@@ -456,12 +468,12 @@ test('reconcile 只允许未过期 UNKNOWN：READY 拒绝，过期拒绝', async
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'reconcile-2', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
   await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: 0, attemptId: 'a' }), /INVALID_RECONCILE/);
   await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: 1, attemptId: 'a' }), /CONFLICT/);
-  await runtime.tick();
+  await legacyUnknown(store);
   const unknown = await runtime.get(scope);
   store.advance(60_000);
   await assert.rejects(runtime.reconcile(scope, { commandId: 'c', expectedRevision: unknown.revision, attemptId: unknown.attemptId }), /CONFLICT/);
@@ -493,7 +505,7 @@ test('catalog 连接 UNAVAILABLE 走受控延迟 READY 重试（不进入 UNKNOW
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: { ok: true } }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'cat-retry', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
   await runtime.tick();
@@ -516,7 +528,7 @@ test('catalog 连接 UNAVAILABLE 重试3次仍失败才以 CATALOG_UNAVAILABLE �
     async register() {}, async revoke() {},
     async verify() { return { accepted: true, result: {} }; },
   } as unknown as HostPort;
-  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 5 });
+  const runtime = new LongTaskRuntime(store, host, { owner: 'A', leaseMs: 5000, retryMs: 100, batch: 4, maxTurns: 60 });
   await runtime.start(scope, { requestId: 'cat-exhaust', scopeRef: 'scope', goal: 'goal', toolSetRef: 'toolset',
     deadlineAt: new Date(await store.now(scope) + 60_000).toISOString() });
   for (let i = 0; i < 4; i++) { await runtime.tick(); if (i < 3) store.advance(100); }

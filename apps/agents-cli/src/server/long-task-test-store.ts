@@ -1,4 +1,6 @@
-import type { Row, RunStore, Scope } from './long-task-types.js';
+import type { Json, Row, RunStore, Scope } from './long-task-types.js';
+import type { Outcome, PendingOutcome } from './long-task-stop.js';
+import type { Tracking } from './long-task-operations.js';
 
 const terminal = new Set<Row['status']>(['SUCCESS', 'FAILED', 'CANCELLED']);
 const stopping = new Set<Row['status']>(['STOPPING', 'FAILED', 'CANCELLED']);
@@ -13,9 +15,11 @@ function canSave(current: Row, previous: Row, next: Row, now: number): boolean {
     return sameDelivery && (!expired || ['VERIFYING', 'STOPPING', 'SUCCESS'].includes(next.status));
   }
   if (expired) return stopping.has(next.status);
+  if (current.status === 'RUNNING' && (next.data.stopReason === 'LEASE_EXPIRED' || next.data.checkReason === 'LEASE_EXPIRED') &&
+      (previous.leaseUntil !== current.leaseUntil || current.leaseUntil > now || JSON.stringify(previous.tracking) !== JSON.stringify(current.tracking))) return false;
   if (current.status !== 'RUNNING' || next.status === 'STOPPING' || next.status === 'CANCELLED') return true;
-  if (current.leaseUntil <= now) return next.status === (current.inFlight ? 'UNKNOWN' : 'READY');
-  return !!current.inFlight && (previous.leaseUntil > now || !['READY', 'UNKNOWN'].includes(next.status));
+  if (current.leaseUntil <= now) return current.inFlight ? ['CHECKING', 'UNKNOWN'].includes(next.status) : next.status === 'READY';
+  return !!current.inFlight && (previous.leaseUntil > now || !['READY', 'CHECKING', 'UNKNOWN'].includes(next.status));
 }
 
 /** 固定字段顺序，避免分隔符碰撞或调用端字段顺序改变作用域。 */
@@ -26,6 +30,7 @@ function key({ providerId, tenantId, runId }: Scope): string {
 /** 仅用于离线测试。不同节点共享同一个实例，每次读写均隔离快照，检查和写入之间不让出执行权。 */
 export class MemoryRunStore implements RunStore {
   private readonly entries = new Map<string, { scope: Scope; row: Row }>();
+  private readonly outbox = new Map<string, PendingOutcome & { due: number }>();
 
   /** 起始时间和推进步长均使用毫秒，不依赖实际时钟。 */
   constructor(private clock = Date.parse('2026-12-24T04:00:00Z')) {}
@@ -56,7 +61,7 @@ export class MemoryRunStore implements RunStore {
   }
 
   /** 仅当前版本与当前轮次可写回。 */
-  async save(scope: Scope, previous: Row, next: Row): Promise<boolean> {
+  async save(scope: Scope, previous: Row, next: Row, notice?: Outcome): Promise<boolean> {
     const item = this.entries.get(key(scope));
     if (!item || item.row.revision !== previous.revision || item.row.status !== previous.status ||
         item.row.claim !== previous.claim || item.row.owner !== previous.owner ||
@@ -67,7 +72,41 @@ export class MemoryRunStore implements RunStore {
     if (!canSave(item.row, previous, next, this.clock)) return false;
     item.row = structuredClone({ ...next, leaseUntil: 0 });
     delete item.row.inFlight;
+    delete item.row.tracking;
+    if (notice) this.outbox.set(notice.eventId, { scope, key: notice.eventId, event: structuredClone(notice), due: this.clock });
     return true;
+  }
+
+  async pendingOutcomes(limit: number, retryMs: number): Promise<PendingOutcome[]> {
+    const due = [...this.outbox.values()].filter(item => item.due <= this.clock).slice(0, limit);
+    for (const item of due) item.due = this.clock + retryMs;
+    return structuredClone(due);
+  }
+
+  async confirmOutcome(entry: PendingOutcome, delivered?: Json, replacement?: Outcome) {
+    if (!this.outbox.has(entry.key)) return;
+    if (entry.event.sealPending) {
+      const row = this.entries.get(key(entry.scope))?.row;
+      if (!row || !row.data.sealPending || row.status !== entry.event.status || row.data.stopAt !== entry.event.at) return;
+      row.revision++;
+      delete row.data.sealPending;
+      if (delivered) {
+        row.status = 'SUCCESS';
+        row.data.result = structuredClone(delivered);
+        delete row.data.errorCode;
+        delete row.data.trace;
+      }
+    }
+    const due = this.outbox.get(entry.key)!.due;
+    this.outbox.delete(entry.key);
+    if (replacement) {
+      const row = this.entries.get(key(entry.scope))!.row;
+      row.status = replacement.status;
+      row.data.sealPending = replacement.sealPending;
+      row.data.errorCode = replacement.errorCode ?? undefined;
+      row.data.trace = replacement.trace;
+      this.outbox.set(replacement.eventId, { scope:entry.scope, key:replacement.eventId, event:structuredClone(replacement), due });
+    }
   }
 
   /** 模拟原子领取，租期不会越过整单截止时间。 */
@@ -91,6 +130,13 @@ export class MemoryRunStore implements RunStore {
   }
 
   /** 标记出站与检查权限之间不能异步让出执行权。 */
+  async track(scope: Scope, row: Row, tracking: Tracking) {
+    const current = this.active(scope, row);
+    if (!current?.inFlight || current.revision !== row.revision) return false;
+    current.tracking = structuredClone(tracking);
+    return true;
+  }
+
   async fence(scope: Scope, row: Row): Promise<boolean> {
     const current = this.active(scope, row);
     if (!current || current.revision !== row.revision || current.inFlight !== false) return false;

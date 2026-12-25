@@ -8,7 +8,11 @@ import type { Json, RunCommands, Scope } from "./long-task-types.js";
 export type Peer = { providerId: string; tenantId: string; token: string; hostToken: string; baseUrl: string };
 
 const MAX_BYTES = 1024 * 1024;
-const RUN_ROOT = "/agent/v1/runs/";
+const API_ROOT = "/internal/background-long";
+export const HOST_ROOT = "/api/lens/background-long";
+const RUN_ROOT = API_ROOT + "/";
+/** 宿主回调中唯一按路径携带 runId 的入口是封权，固定段不能按 runId 解析。 */
+const RUN_SEAL = new RegExp("^" + HOST_ROOT + "/runs/([^/]+)/seal$");
 const ID = /^[A-Za-z0-9_~:-][A-Za-z0-9._~:-]*$/;
 
 /** 允许本地模拟使用明文回环地址，远程必须使用安全连接。 */
@@ -41,7 +45,7 @@ function bindings(peers: Peer[]) {
 }
 
 /** 按读取的字节数限制分块请求和解压后的响应，拒绝非对象及损坏的 UTF-8。 */
-async function readObject(stream: AsyncIterable<Uint8Array>): Promise<Json> {
+async function readObject(stream: AsyncIterable<Uint8Array>, inspectLimits = false): Promise<Json> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -50,9 +54,24 @@ async function readObject(stream: AsyncIterable<Uint8Array>): Promise<Json> {
     chunks.push(chunk);
   }
   try {
-    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-    if (value && typeof value === "object" && !Array.isArray(value)) return value as Json;
-  } catch { throw new Error("INVALID_BODY"); }
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+    // 仅标记启动对象的两项限制，避免 JSON.parse 将 60.0、6e1 等浮点字面量折叠成整数。
+    const fractional = new WeakSet<object>();
+    const value: unknown = JSON.parse(text, inspectLimits ? function(this: object, key: string, field: unknown,
+      context?: { source?: string }) {
+      if ((key === "maxSteps" || key === "maxTurns") && typeof field === "number" &&
+          context?.source !== undefined && context.source !== String(field)) fractional.add(this);
+      return field;
+    } : undefined);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const body = value as Json;
+      if (body.limits && typeof body.limits === "object" && fractional.has(body.limits)) throw new Error("INVALID_LIMITS");
+      return body;
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_LIMITS") throw error;
+    throw new Error("INVALID_BODY");
+  }
   throw new Error("INVALID_BODY");
 }
 
@@ -120,7 +139,7 @@ function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: st
 
 const STATUS = new Map([
   ["UNAUTHORIZED", 401], ["FORBIDDEN", 403], ["NOT_FOUND", 404], ["METHOD_NOT_ALLOWED", 405],
-  ["CONFLICT", 409], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
+  ["CONFLICT", 409], ["TURN_LIMIT", 409], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
 ]);
 
 /** 仅对固定路由开放命令；查询不读正文、不触发任何写入。 */
@@ -138,7 +157,7 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       try { runId = decodeURIComponent(rawId); } catch { throw new Error("INVALID_PATH"); }
       if (!ID.test(runId)) throw new Error("INVALID_PATH");
       const scope = authenticate(req, routes, runId);
-      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies", "reconcile"].includes(action))) {
+      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies", "reconcile", "check-limits"].includes(action))) {
         throw new Error("NOT_FOUND");
       }
       if (action === undefined && req.method === "GET") {
@@ -151,9 +170,10 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       if (header(req, "content-type").split(";")[0].trim().toLowerCase() !== "application/json") {
         throw new Error("INVALID_CONTENT_TYPE");
       }
-      const body = await readObject(req.iterator({ destroyOnReturn: false }));
+      const body = await readObject(req.iterator({ destroyOnReturn: false }), action === undefined || action === "check-limits");
       checkScope(scope, body);
-      const command = action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel"
+      const command = action === "check-limits" ? "checkLimits"
+        : action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel"
         : action === "reconcile" ? "reconcile" : "reply";
       res.end(JSON.stringify(await commands[command](scope, body)));
     } catch (error) {
@@ -176,10 +196,13 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
   checkScope(scope, body);
   const target = new URL(base + path);
   const [pathname] = path.split("?");
-  if (!path.startsWith("/agent/v1/") || /#|%(?:2f|5c|25)/i.test(path) || target.href !== base + path ||
+  if (!path.startsWith(HOST_ROOT + "/") || /#|%(?:2f|5c|25)/i.test(path) || target.href !== base + path ||
       !["GET", "POST", "PUT", "DELETE"].includes(method)) throw new Error("INVALID_PATH");
-  if (pathname.startsWith(RUN_ROOT) && decodeURIComponent(pathname.slice(RUN_ROOT.length).split("/")[0]) !== scope.runId) {
-    throw new Error("FORBIDDEN");
+  const seal = RUN_SEAL.exec(pathname);
+  if (seal) {
+    let sealRunId: string;
+    try { sealRunId = decodeURIComponent(seal[1]); } catch { throw new Error("INVALID_PATH"); }
+    if (sealRunId !== scope.runId) throw new Error("FORBIDDEN");
   }
   for (const [key, value] of target.searchParams) checkScope(scope, { [key]: value });
   const payload = method === "GET" || method === "DELETE" ? undefined : JSON.stringify(body);
@@ -194,7 +217,7 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
       },
     });
     if (!response.ok) {
-      if (response.status === 422 && method === "PUT" && pathname.startsWith("/agent/v1/subscriptions/") && response.body) {
+      if (response.status === 422 && method === "PUT" && pathname.startsWith(HOST_ROOT + "/subscriptions/") && response.body) {
         const rejection = await readObject(response.body);
         if (rejection.code === "NO_WAITABLE_TASK") throw new Error("NO_WAITABLE_TASK");
         throw new Error("INVALID_WAIT");

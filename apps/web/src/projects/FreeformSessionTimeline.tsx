@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Anchor, Group, Stack, Text, UnstyledButton } from '@mantine/core'
 import { $, $t } from '../canvas/i18n'
 import type { RunSession } from './freeformRun'
-import { STATUS_LABELS } from './FreeformTaskParams'
+import { ErrorCode, STATUS_LABELS } from './FreeformTaskParams'
 import { StoredResult } from './StoredResult'
 import { isPlanResult, parsePlan, isStoredResult, conversation, durations, phases, taskResult, userText, type SessionEvent } from './freeformSessionEvents'
 
@@ -11,9 +11,18 @@ const roles: Record<SessionEvent['role'], string> = {
   tool: '工具', result: '出参', error: '错误', status: '状态',
 }
 const PREVIEW_LENGTH = 360
+const NO_ATTEMPT = '_long_run'
 
 function toolLabel(event: SessionEvent) {
   return event.tool && /[\u3400-\u9fff]/.test(event.tool) ? event.tool : $('其他操作')
+}
+
+/** 关联业务任务只是可追溯引用，不作为新的队列状态或调用卡片。 */
+function TaskReferences({ event }: { event: SessionEvent }) {
+  return <>
+    {event.userTaskId && <Text className="freeform-session-user-task-id" size="xs" c="dimmed">{$('用户任务号')} · {event.userTaskId}</Text>}
+    {!!event.taskIds?.length && <Text className="freeform-session-task-refs" size="xs" c="dimmed">{$('业务任务号')} · {event.taskIds.join(', ')}</Text>}
+  </>
 }
 
 /** 原文始终按文本渲染，按事件独立收展。 */
@@ -59,6 +68,7 @@ function TaskResult({ event }: { event: SessionEvent }) {
     <Text className="freeform-session-task-label" fw={500} size="sm">
       {[$('任务结果'), event.taskType, id != null && '#' + id, phase ? $(phase) : data?.status].filter(Boolean).join(' · ')}
     </Text>
+    <ErrorCode code={event.errorCode} />
     {!data && <Content text={event.content} />}
     {data?.reason && <Content text={data.reason} />}
     {data?.href && <Anchor className="freeform-session-link" size="sm" href={data.href} target="_blank" rel="noopener noreferrer">{$('查看结果')}</Anchor>}
@@ -75,7 +85,9 @@ function Conversation({ runId, events, fullInput }: { runId: string; events: Ses
         {$(roles[event.role])}{event.tool && ' · ' + toolLabel(event)} · {new Date(event.at).toLocaleTimeString()}
       </Text>
       {event.role === 'error' && event.content.endsWith('DEADLINE') && <Text className="freeform-session-deadline" size="sm" c="red">{$('后台执行已超时，未收到完整结果。')}</Text>}
-      <Content text={fullInput && event.role === 'user' ? userText(event.content) : event.content} />
+      <ErrorCode code={event.errorCode} />
+      <TaskReferences event={event} />
+      {(!event.errorCode || event.content !== event.errorCode) && <Content text={fullInput && event.role === 'user' ? userText(event.content) : event.content} />}
     </Stack>
     const output = call.output && !isStoredResult(call.output) && taskResult(call.output.content)
     return <Stack className="freeform-session-operation" key={event.id} gap={8} p={12} bg="var(--mantine-color-default-hover)" style={{ overflowWrap: 'anywhere' }}>
@@ -86,6 +98,7 @@ function Conversation({ runId, events, fullInput }: { runId: string; events: Ses
         <Text className="freeform-session-at" size="xs" c="dimmed">{new Date(event.at).toLocaleString()}</Text>
         {call.output && !output && !isStoredResult(call.output) && <Content text={call.output.content} />}
       </details>
+      {call.output && !output && <ErrorCode code={call.output.errorCode} />}
       {call.output && isStoredResult(call.output) && <>
         <Content text={call.output.content} />
         <StoredResult runId={runId} event={call.output} />
@@ -110,9 +123,21 @@ function EventRow({ runId, event, elapsed }: { runId: string; event: SessionEven
         {elapsed !== undefined && ' · ' + $('耗时') + ' ' + elapsed + ' ms'}
       </Text>
     </Group>
+    {event.providerKind === 'remote' && <Text className="freeform-session-provider" size="xs" c="dimmed">{$('调用来源')} · RemoteTools</Text>}
+    {event.toolKey && <Text className="freeform-session-tool-key" size="xs" c="dimmed">{$('FC 方法')} · {event.toolKey}</Text>}
+    {event.module && <Text className="freeform-session-module" size="xs" c="dimmed">{$('执行模块')} · {event.module}</Text>}
+    {event.method && <Text className="freeform-session-method" size="xs" c="dimmed">{$('执行方法')} · {event.method}</Text>}
     {event.callId && <Text className="freeform-session-call" size="xs" c="dimmed">{$('调用编号')} · {event.callId}</Text>}
-    {event.taskId && !isStoredResult(event) && taskResult(event.content) && <TaskResult event={event} />}
-    {isPlanResult(event) ? <Plan event={event} /> : <Content text={event.content} />}
+    {event.operationId && <Text className="freeform-session-operation-id" size="xs" c="dimmed">{$('操作编号')} · {event.operationId}</Text>}
+    {event.deliveryId && <Text className="freeform-session-delivery-id" size="xs" c="dimmed">{$('交付编号')} · {event.deliveryId}</Text>}
+    {event.phase && <Text className="freeform-session-phase" size="xs" c="dimmed">{$('执行阶段')} · {event.phase}</Text>}
+    {event.claimVersion != null && <Text className="freeform-session-claim" size="xs" c="dimmed">{$('领取版本')} · {event.claimVersion}</Text>}
+    {event.attemptId !== NO_ATTEMPT && (event.phase || event.operationId || event.errorCode) &&
+      <Text className="freeform-session-attempt" size="xs" c="dimmed">{$('轮次编号')} · {event.attemptId}</Text>}
+    <TaskReferences event={event} />
+    {event.taskId && !isStoredResult(event) && taskResult(event.content)
+      ? <TaskResult event={event} /> : <ErrorCode code={event.errorCode} />}
+    {isPlanResult(event) ? <Plan event={event} /> : (!event.errorCode || event.content !== event.errorCode) && <Content text={event.content} />}
     {isStoredResult(event) && <StoredResult runId={runId} event={event} />}
   </Stack>
 }
@@ -126,15 +151,17 @@ export function Timeline({ runId, session, details }: { runId: string; session: 
     else groups.set(event.attemptId, [event])
   }
   if (!groups.size) return <Text className="freeform-session-empty" size="sm" c="dimmed">{$('该任务暂无会话记录。')}</Text>
+  let round = 0
   return <>{Array.from(groups, ([key, events], index) => {
+    const title = key === NO_ATTEMPT ? $('整单状态') : $t('第 {{count}} 轮', { count: ++round })
     const lastStatus = events.reduce((status, event) => event.role === 'status' && !event.taskId ? event.content : status, '')
     const elapsed = details ? durations(events) : undefined
     const status = index === groups.size - 1 ? $(STATUS_LABELS[session.status]) : lastStatus || $('未记录状态')
     return <Stack className="freeform-session-round" key={key} gap="md">
       <Text className="freeform-session-heading" size="sm" fw={600} lineClamp={2} style={{ overflowWrap: 'anywhere' }}>
-        {$t('第 {{count}} 轮', { count: index + 1 })} · {new Date(events[0].at).toLocaleString()} · {status}
+        {title} · {new Date(events[0].at).toLocaleString()} · {status}
       </Text>
-      {elapsed ? events.map(event => <EventRow runId={runId} key={event.id} event={event} elapsed={elapsed.get(event.id)} />)
+      {session.canViewDetails && elapsed ? events.map(event => <EventRow runId={runId} key={event.id} event={event} elapsed={elapsed.get(event.id)} />)
         : <Conversation runId={runId} events={events} fullInput={session.canViewDetails} />}
     </Stack>
   })}</>

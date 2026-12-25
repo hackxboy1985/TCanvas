@@ -10,6 +10,7 @@ export const STATUS_LABELS: Record<CanvasTask['status'], string> = {
   SUCCESS: '已完成',
   FAILED: '执行失败',
   UNKNOWN: '待核对',
+  CANCELLED: '已取消',
 }
 
 /** 自由画布后台阶段的展示文案；未知阶段直接展示原值。 */
@@ -17,6 +18,8 @@ export const STAGE_LABELS: Record<string, string> = {
   DECIDE: '等待决策',
   DECIDING: '正在规划',
   WAITING: '等待生成',
+  CHECKING: '正在核对',
+  STOPPING: '正在停止',
   SCRIPT: '生成剧本',
   SPLIT: '拆分镜',
   PLAN: '准备规划',
@@ -27,6 +30,15 @@ export const STAGE_LABELS: Record<string, string> = {
   SUCCESS: '已完成',
   FAILED: '执行失败',
   UNKNOWN: '状态不明',
+  CANCELLED: '已取消',
+}
+
+/** 当前状态仅失败、待核对时展示错误码；历史事件独立展示，不按当前任务状态过滤。 */
+export function ErrorCode({ code, status }: { code?: string | null; status?: CanvasTask['status'] }) {
+  if (!code || (status && status !== 'FAILED' && status !== 'UNKNOWN')) return null
+  return <Text className="freeform-error-code" size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+    {$('错误码')} · <code>{code}</code>
+  </Text>
 }
 
 /** 顶栏「查看参数」按钮及右侧悬浮参数面板，只在关联后台任务的画布展示。 */
@@ -77,6 +89,7 @@ export default function FreeformTaskParams({ task }: { task: CanvasTask }): JSX.
               <Text className="freeform-task-params-value" size="sm">{$(stage)}</Text>
             </Stack>
           </Group>
+          <ErrorCode code={task.errorCode} status={task.status} />
         </Stack>
       </Drawer>
     </>

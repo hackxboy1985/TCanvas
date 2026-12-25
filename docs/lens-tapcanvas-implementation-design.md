@@ -632,7 +632,7 @@ try {
   if (String(error?.message || '').includes('已被他人修改')) {
     showDialog('编排已被他人修改，请刷新后重试', { onConfirm: () => location.reload() });
   } else {
-    showDialog('画布加载失败', { confirmText: '返回分镜板', onConfirm: () => window.location.href = `/project/detail/${dramaName}/${dramaId}` });
+    showDialog('画布加载失败', { confirmText: '返回分镜板', onConfirm: () => window.location.href = `/project/detail/${dramaId}${dramaName ? '/' + encodeURIComponent(dramaName) : ''}` });
   }
 }
 ```
@@ -640,7 +640,8 @@ try {
 **③ 画布白屏 / 崩溃回退**
 
 - 用 React Error Boundary 包住画布根组件，渲染崩溃时显示错误页 + 「返回分镜板」按钮。
-- 返回分镜板 URL：`/project/detail/{dramaName}/{dramaId}`（即 lens 的分镜板路由，`tabsPanel` 的 `scene` tab）。
+- 返回分镜板 URL：`/project/detail/{dramaId}/{dramaName}`（即 lens 的分镜板路由，`tabsPanel` 的 `scene` tab）。
+- 拼接说明：剧 ID 在前、剧名在后；剧名可选（可省略），剧名需 encodeURIComponent；旧顺序链接（剧名在前）会被全局路由守卫自动纠正到新顺序。
 
 > 原则：任何错误都不静默吞掉，显式提示用户并给回退入口（重试 / 重置 / 返回分镜板），符合 tapCanvas「显式失败、零隐式回退」约束。
 

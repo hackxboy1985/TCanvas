@@ -27,22 +27,31 @@ const snapshot = z.object({
 const root = '/api/canvas/freeform/canvases'
 const canvasKey = z.string().regex(/^[A-Za-z0-9_-]+$/)
 /** 关联后台成片任务时返回的状态，普通自由画布没有 task 字段。 */
-const taskStatus = z.enum(['RUNNING', 'SUCCESS', 'FAILED', 'UNKNOWN'])
+const taskStatus = z.enum(['RUNNING', 'SUCCESS', 'FAILED', 'UNKNOWN', 'CANCELLED'])
 const task = z.object({
   runId: z.string().min(1),
   status: taskStatus,
+  errorCode: id.nullish(),
   stage: z.string().min(1),
   entryKey: z.string().min(1),
   skillKey: z.string().min(1),
 })
 const sessionEvent = z.object({
   id, attemptId: id, at: z.number().int(), content: z.string(),
+  errorCode: id.nullish(),
+  operationId: id.nullish(), phase: id.nullish(), taskIds: id.array().nullish(),
+  deliveryId: id.nullish(),
+  providerKind: z.literal('remote').nullish(), toolKey: id.nullish(),
+  module: z.enum(['executor', 'runtime', 'events', 'service']).nullish(), method: id.nullish(),
+  userTaskId: id.nullish(),
+  claimVersion: z.number().int().nonnegative().nullish(),
   role: z.enum(['system', 'user', 'model', 'assistant', 'call', 'tool', 'result', 'error', 'status']),
   tool: z.string().nullish(), callId: z.string().nullish(), resultType: z.string().nullish(),
   eventType: z.string().nullish(), taskId: id.nullish(), taskType: z.string().nullish(),
 })
 const session = z.object({
   sessionId: z.string().nullish(), status: taskStatus, stage: z.string(), events: sessionEvent.array(),
+  errorCode: id.nullish(),
   canViewDetails: z.boolean(), canCancel: z.boolean(), canRestart: z.boolean(), revision: z.number().int().nonnegative(),
 })
 export type RunSession = z.infer<typeof session>

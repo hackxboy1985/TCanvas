@@ -1,31 +1,34 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import { createTurnExecutor, withinModelBudget } from './long-task-executor.js';
+import { createTurnExecutor, withinModelBudget, type LongTaskModelLimits } from './long-task-executor.js';
 import { hostTransport } from './long-task-http.js';
 import type { Invocation, Json } from './long-task-types.js';
 
 const peer = { providerId: 'p', tenantId: 't', hostToken: 'host-token', token: 'cli-token', baseUrl: 'https://host.invalid' };
-const model = { url: 'http://127.0.0.1/v1/chat/completions', token: 'model-token', name: 'test', maxSteps: 3, free: true } as const;
-const paid = { ...model, url: 'https://model.invalid/v1/chat/completions', free: false, allowPaid: true,
-  maxInputBytes: 8192, maxCallCostMicros: 5, maxRunCostMicros: 515 } as const;
+const modelName = 'test';
+const model = { maxSteps: 60, maxInputBytes: 1_000_000, maxCallCostMicros: 5, maxRunCostMicros: 1_000_000 } as const;
+const paid = { maxSteps: 60, maxInputBytes: 8192, maxCallCostMicros: 5, maxRunCostMicros: 48000 } as const;
+const route = { url: 'http://127.0.0.1/api/canvas/agent/llm/v1/chat/completions', token: 'model-token' };
 const usage = { prompt_tokens: 10, completion_tokens: 15, total_tokens: 25 };
 const tool = { name: 'lookup', description: '查询', parameters: { type: 'object' } };
-const grant = { catalogDigest: 'private-ref', contextRefs: { ref: 'asset' }, rules: '核实结果', allowedTools: [tool] };
+const grant = { catalogDigest: 'private-ref', contextRefs: { ref: 'asset' }, rules: '核实结果', allowedTools: [tool],
+  model: modelName, modelMode: 'METERED' };
 const deadlineAt = new Date(Date.now() + 60_000).toISOString();
 const invocation: Invocation = { scope: { providerId: 'p', tenantId: 't', runId: 'r' }, attemptId: 'a', claimVersion: 1,
   sessionId: 's', deadlineAt, signal: new AbortController().signal, continuation: { missingCriteria: ['asset'] },
   start: { requestId: 'req', goal: '查询', deadlineAt, scopeRef: 'scope', toolSetRef: 'catalog',
     allowedTools: [{ name: 'denied' }], token: 'secret-input' } };
 const call = (id: string, name = tool.name) => ({ id, type: 'function', function: { name, arguments: '{"q":1}' } });
-const batch = (...calls: Json[]) => ({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: calls } }] });
-const stop = (decision: Json, finish = 'stop') => ({ choices: [{ finish_reason: finish, message: { content: JSON.stringify(decision) } }] });
+const metered = (reply: Json): Json => ({ model: modelName, usage, ...reply });
+const batch = (...calls: Json[]) => metered({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: calls } }] });
+const stop = (decision: Json, finish = 'stop') => metered({ choices: [{ finish_reason: finish, message: { content: JSON.stringify(decision) } }] });
 const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 
 /** 两端都在内存中响应；任何未知路由都使测试失败。 */
 function simulate(t: TestContext, answers: Json[], receipt: (request: Json) => Json, open: Json = grant, close: Json = { closed: true },
                   acknowledge: (event: Json) => Response = () => Response.json({ accepted: true }),
-                  config: Parameters<typeof createTurnExecutor>[1] = model) {
+                   budget: LongTaskModelLimits = model) {
   const events: Json[] = [];
   const order: string[] = [];
   const requests: Json[] = [];
@@ -37,7 +40,7 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json) => J
     const path = new URL(String(url)).pathname;
     assert.equal(init?.method, 'POST');
     const body: Json = JSON.parse(String(init?.body));
-    if (path === '/agent/v1/session/events') {
+    if (path === '/api/lens/background-long/session/events') {
       const { events: items, ...identity } = body;
       assert.deepEqual(identity, { runId: 'r', attemptId: 'a', sessionId: 's', claimVersion: 1, deadlineAt,
         scopeRef: 'scope', toolSetRef: 'catalog', catalogDigest: grant.catalogDigest });
@@ -52,13 +55,13 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json) => J
     }
     paths.push(path);
     order.push(path);
-    if (path === '/agent/v1/tools/catalog') {
-      assert.equal(body.modelMode, config.free ? undefined : 'METERED');
+    if (path === '/api/lens/background-long/tools/catalog') {
+      assert.equal(body.modelMode, 'METERED');
       return Response.json(open);
     }
     assert.equal(body.catalogDigest, grant.catalogDigest);
-    if (path === '/agent/v1/turns/close') return Response.json(close);
-    assert.equal(path, '/agent/v1/tools/execute');
+    if (path === '/api/lens/background-long/turns/close') return Response.json(close);
+    assert.equal(path, '/api/lens/background-long/tools/execute');
     assert.equal(body.toolName, 'lookup');
     assert.deepEqual(body.args, { q: 1 });
     assert.notEqual(body.operationId, body.toolCallId);
@@ -69,8 +72,8 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json) => J
   const infer: typeof fetch = async (url, init) => {
     if (init?.signal?.aborted) throw new Error('ABORTED');
     order.push('infer');
-    assert.equal(String(url), config.url);
-    assert.equal(new Headers(init?.headers).get('X-Long-Task-Mode'), config.free ? null : 'METERED');
+    assert.equal(String(url), route.url);
+    assert.equal(new Headers(init?.headers).get('X-Long-Task-Mode'), 'METERED');
     assert.equal(init?.redirect, 'error');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer model-token');
     assert.doesNotMatch(String(init?.body), /private-ref|secret-input|host-token|denied/);
@@ -78,7 +81,7 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json) => J
     assert.ok(answers.length);
     return Response.json(answers.shift());
   };
-  return { paths, requests, events, order, intents, execute: createTurnExecutor(peer, config, infer) };
+  return { paths, requests, events, order, intents, execute: createTurnExecutor(peer, budget, route, infer) };
 }
 
 test('计费轮固定模型和输出上限，保留完整计划、真实任务字符串和完成事件', async t => {
@@ -88,13 +91,13 @@ test('计费轮固定模型和输出上限，保留完整计划、真实任务�
     events: [{ eventId: '1', taskId, status: 'SUCCESS' }] };
   const decision = { action: 'COMPLETE', processedEventIds: ['1'], evidence: { taskIds: [taskId] }, progress };
   const open = { ...grant, modelMode: 'METERED', contextRefs: { nodes: progress.plan } };
-  const sim = simulate(t, [batch(call('x')), stop(decision)].map(reply => ({ ...reply, model: paid.name, usage })),
+  const sim = simulate(t, [batch(call('x')), stop(decision)],
     ({ operationId }) => ({ ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: continuation.events } }),
     open, undefined, undefined, paid);
   const start = { ...invocation.start, model: 'other', locale: 'en-US' };
   assert.deepEqual(await sim.execute({ ...invocation, continuation, start }), { decision, taskIds: [taskId] });
   for (const req of sim.requests) {
-    assert.equal(req.model, paid.name);
+    assert.equal(req.model, modelName);
     assert.equal(Object.hasOwn(req, 'max_tokens'), false);
     assert.equal(req.stream, false);
     const context = JSON.parse(String((req.messages as Json[])[1].content));
@@ -105,16 +108,18 @@ test('计费轮固定模型和输出上限，保留完整计划、真实任务�
   assert.deepEqual(JSON.parse(String(sim.events.at(-1)?.content)), { action: 'COMPLETE' });
 });
 
-test('免费和付费授权不可互换，未获整单额度或输入越限时不向模型出站', async t => {
-  const open = { ...grant, modelMode: 'METERED' };
-  for (const [config, authority, claimVersion, error] of [
-    [paid, grant, 1, /INVALID_GRANT/], [model, open, 1, /INVALID_GRANT/],
-    [paid, open, 3, /INVALID_MODEL_BUDGET/], [{ ...paid, maxInputBytes: 1 }, open, 1, /MODEL_INPUT_LIMIT/],
+test('模型模式与目录模型必须有效，未获整单额度或输入越限时不向模型出站', async t => {
+  for (const [budget, authority, claimVersion, error] of [
+    [paid, { ...grant, modelMode: 'FREE' }, 1, /INVALID_GRANT/],
+    [paid, { ...grant, modelMode: undefined }, 1, /INVALID_GRANT/],
+    [paid, { ...grant, model: undefined }, 1, /INVALID_CATALOG/],
+    [{ ...paid, maxRunCostMicros: 47999 }, grant, 1, /INVALID_MODEL_BUDGET/],
+    [{ ...paid, maxInputBytes: 1 }, grant, 1, /MODEL_INPUT_LIMIT/],
   ] as const) {
-    const sim = simulate(t, [], () => assert.fail(), authority, undefined, undefined, config);
+    const sim = simulate(t, [], () => assert.fail(), authority, undefined, undefined, budget);
     await assert.rejects(sim.execute({ ...invocation, claimVersion }), error);
     assert.equal(sim.requests.length, 0);
-    if (sim.paths.length) assert.equal(sim.paths.at(-1), '/agent/v1/turns/close');
+    if (sim.paths.length) assert.equal(sim.paths.at(-1), '/api/lens/background-long/turns/close');
     t.mock.restoreAll();
   }
 });
@@ -122,11 +127,11 @@ test('免费和付费授权不可互换，未获整单额度或输入越限时�
 test('代理切换模型、非法用量都冻结，不换端点、不派发工具', async t => {
   for (const invalid of [{ model: 'other' }, { usage: undefined }, { usage: { ...usage, total_tokens: 0 } },
     { usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 } }]) {
-    const sim = simulate(t, [{ ...batch(call('x')), model: paid.name, usage, ...invalid }], () => assert.fail(),
+    const sim = simulate(t, [{ ...batch(call('x')), ...invalid }], () => assert.fail(),
       { ...grant, modelMode: 'METERED' }, undefined, undefined, paid);
     await assert.rejects(sim.execute(invocation), /INVALID_ENVELOPE/);
     assert.equal(sim.requests.length, 1);
-    assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/turns/close']);
+    assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
 });
@@ -138,13 +143,13 @@ test('以本轮授权驱动工具循环，回灌验收缺口并保留全部真�
     ok: true, content: 'taskId=not-a-task', data: { kind: 'ACCEPTED', operationId, tasks },
   }));
   assert.deepEqual(await sim.execute(invocation), { decision, taskIds: ['a', 'b'] });
-  assert.deepEqual(sim.order, ['/agent/v1/tools/catalog', 'model:1', 'infer', 'call:1', 'tool:1', '/agent/v1/tools/execute',
-    'result:1', 'model:2', 'infer', 'assistant:2', '/agent/v1/turns/close']);
+  assert.deepEqual(sim.order, ['/api/lens/background-long/tools/catalog', 'model:1', 'infer', 'call:1', 'tool:1', '/api/lens/background-long/tools/execute',
+    'result:1', 'model:2', 'infer', 'assistant:2', '/api/lens/background-long/turns/close']);
   assert.deepEqual(sim.events.map(e => e.role), ['model', 'call', 'tool', 'result', 'model', 'assistant']);
   assert.ok(sim.events.slice(1, 4).every(e => e.callId === 'x' && e.tool === tool.name));
   assert.equal(sim.events[3].content, 'taskId=not-a-task');
   assert.deepEqual(JSON.parse(String(sim.events[5].content)), { action: 'WAIT' });
-  assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/tools/execute', '/agent/v1/turns/close']);
+  assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/tools/execute', '/api/lens/background-long/turns/close']);
   assert.deepEqual(sim.requests[0].tools, [{ type: 'function', function: tool }]);
   const messages = sim.requests[1].messages as Json[];
   assert.deepEqual(JSON.parse(String(messages[1].content)).continuation, invocation.continuation);
@@ -158,16 +163,24 @@ test('拒绝整批越权、截断、内容过滤、缺证据和耗尽步数，�
     [[batch(call('x'), call('y', 'denied'))], /TOOL_DENIED/],
     [[stop(done, 'length')], /TRUNCATED/],
     [[stop(done, 'content_filter')], /CONTENT_FILTER/],
-    [[batch(call('x')), batch(call('y')), batch(call('z'))], /STEP_LIMIT/],
+    [Array.from({ length: 60 }, (_, n) => batch(call(String(n)))), /STEP_LIMIT/],
   ] as const) {
     const sim = simulate(t, [...answers], ({ operationId }) => ({ ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] } }));
     await assert.rejects(sim.execute(invocation), error);
-    assert.equal(sim.events.at(-1)?.id, 'error:' + answers.length);
-    assert.match(String(sim.events.at(-1)?.content), error);
+    assert.ok(!sim.events.some(event => event.role === 'error'));
     assert.equal(sim.paths.length, answers.length + 1);
-    assert.equal(sim.paths.at(-1), '/agent/v1/turns/close');
+    assert.equal(sim.paths.at(-1), '/api/lens/background-long/turns/close');
     t.mock.restoreAll();
   }
+});
+
+test('达到 STEP_LIMIT 后即使关轮签收失败也保留原因，交由框架异步上报', async t => {
+  const sim = simulate(t, Array.from({ length: 60 }, (_, n) => batch(call(String(n)))), ({ operationId }) => ({
+    ok: true, content: 'done', data: { operationId, kind: 'RESULT', tasks: [] },
+  }), grant, { closed: false });
+  await assert.rejects(sim.execute(invocation), /STEP_LIMIT/);
+  assert.equal(sim.intents.length, 59);
+  assert.equal(sim.events.some(event => event.role === 'error'), false);
 });
 
 test('单份受理回执不得为空、重复编号或以数字冒充字符串编号', async t => {
@@ -178,7 +191,7 @@ test('单份受理回执不得为空、重复编号或以数字冒充字符串�
     }));
     await assert.rejects(sim.execute(invocation), /INVALID_RECEIPT/);
     assert.equal(sim.requests.length, 1);
-    assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/tools/execute', '/agent/v1/turns/close']);
+    assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/tools/execute', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
 });
@@ -192,7 +205,8 @@ test('未知、超时或错配的回执均冻结后续工具，不请求模型�
     await assert.rejects(sim.execute(invocation), /OPERATION_UNKNOWN|UNAVAILABLE|INVALID_RECEIPT/);
     assert.equal(sim.events.at(-1)?.id, 'error:1');
     assert.equal(sim.events.at(-1)?.callId, 'x');
-    assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/tools/execute', '/agent/v1/turns/close']);
+    assert.equal(sim.events.at(-1)?.errorCode, sim.events.at(-1)?.content);
+    assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/tools/execute', '/api/lens/background-long/turns/close']);
     assert.equal(sim.requests.length, 1);
     t.mock.restoreAll();
   }
@@ -207,19 +221,19 @@ test('取消后仍用独立信号关权，授权目录冲突时禁止请求模�
   await assert.rejects(sim.execute({ ...invocation, deadlineAt: new Date(0).toISOString() }), /INVALID_DEADLINE/);
   assert.equal(sim.paths.length, 0);
   await assert.rejects(sim.execute({ ...invocation, signal: controller.signal }), { name: 'AbortError' });
-  assert.equal(sim.paths.at(-1), '/agent/v1/turns/close');
+  assert.equal(sim.paths.at(-1), '/api/lens/background-long/turns/close');
   t.mock.restoreAll();
   const bad = simulate(t, [], () => assert.fail(), { ...grant, allowedTools: [tool, tool] });
   await assert.rejects(bad.execute(invocation), /INVALID_TOOL/);
   assert.equal(bad.requests.length, 0);
-  assert.equal(bad.paths.at(-1), '/agent/v1/turns/close');
+  assert.equal(bad.paths.at(-1), '/api/lens/background-long/turns/close');
 });
 
 test('关权回执必须明确返回布尔真，否则不提交本轮决策也不重试', async t => {
   for (const close of [{}, { closed: false }, { closed: 'true' }, { closed: 1 }]) {
     const sim = simulate(t, [stop(done)], () => assert.fail(), grant, close);
     await assert.rejects(sim.execute(invocation), /TURN_CLOSE_UNCONFIRMED/);
-    assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/turns/close']);
+    assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
 });
@@ -228,7 +242,7 @@ test('模型决定询问、失败或交付，仅返回待运行层处理的决�
   for (const decision of [{ action: 'WAIT_USER', question: '继续？' }, { action: 'FAIL', reason: 'denied' }, done]) {
     const sim = simulate(t, [stop(decision)], () => assert.fail(), { ...grant, allowedTools: [] });
     assert.deepEqual(await sim.execute(invocation), { decision, taskIds: [] });
-    assert.deepEqual(sim.paths, ['/agent/v1/tools/catalog', '/agent/v1/turns/close']);
+    assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
 });
@@ -236,7 +250,7 @@ test('模型决定询问、失败或交付，仅返回待运行层处理的决�
 test('模型读取原文，事件隐藏推理、私密字段和凭据，并使用宿主历史占位', async t => {
   const open = { ...grant, allowedTools: [{ ...tool, historyPolicy: 'placeholder', historyPlaceholder: '历史占位' }] };
   const first = batch(call('x'), call('y'));
-  Object.assign(first.choices[0].message, { content: '<think>隐私</think>公开', reasoning_content: '隐私' });
+  Object.assign((((first.choices as Json[])[0]) as Json).message as Json, { content: '<think>隐私</think>公开', reasoning_content: '隐私' });
   const decision = { ...done, progress: '公开<think>隐私</think> private-ref host-token cli-token model-token Bearer 隐私',
     reasoning_details: '隐私', diagnostics: '隐私', nested: { authorization: '隐私' } };
   const sim = simulate(t, [first, stop(decision)], ({ operationId }) => ({
@@ -271,7 +285,7 @@ test('助手按动作投影字段，不公开未知字段、内部进度对象�
 
 test('工具轮不能通过助手内容注入未经验证的决策对象', async t => {
   const first = batch(call('x'));
-  Object.assign(first.choices[0].message, { content: '<think>隐私</think> ' + JSON.stringify({ extra: '隐私' }) });
+  Object.assign((((first.choices as Json[])[0]) as Json).message as Json, { content: '<think>隐私</think> ' + JSON.stringify({ extra: '隐私' }) });
   const sim = simulate(t, [first, stop(done)], ({ operationId }) => ({
     ok: true, content: 'ok', data: { operationId, kind: 'RESULT', tasks: [] },
   }));
@@ -290,8 +304,8 @@ test('报送被拒或传输失败时立即中断，不重报错误、不重放�
     });
     await assert.rejects(sim.execute(invocation), accepted === null ? /SESSION_EVENT_FAILED/ : /SESSION_EVENT_UNCONFIRMED/);
     assert.equal(sim.requests.length, role === 'model' ? 0 : 1);
-    assert.equal(sim.paths.filter(path => path === '/agent/v1/tools/execute').length, role === 'result' ? 1 : 0);
-    assert.deepEqual(sim.order.slice(-2), [role + ':1', '/agent/v1/turns/close']);
+    assert.equal(sim.paths.filter(path => path === '/api/lens/background-long/tools/execute').length, role === 'result' ? 1 : 0);
+    assert.deepEqual(sim.order.slice(-2), [role + ':1', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
 });
@@ -320,7 +334,7 @@ test('纠错轮模型仍返回 tool_calls 时被拒不派发，继续回灌决�
   assert.equal(sim.requests.length, 3);
   assert.equal(Object.hasOwn(sim.requests[1], 'tools'), false);
   assert.equal(Object.hasOwn(sim.requests[2], 'tools'), false);
-  assert.equal(sim.paths.filter(p => p === '/agent/v1/tools/execute').length, 0);
+  assert.equal(sim.paths.filter(p => p === '/api/lens/background-long/tools/execute').length, 0);
   assert.ok(sim.events.every(e => e.role !== 'call'));
 });
 
@@ -348,14 +362,30 @@ test('非法决策纠错100次耗尽后仍以 INVALID_DECISION 终止', async t 
   const sim = simulate(t, Array.from({ length: 101 }, () => stop({ action: 'WAIT' })), () => assert.fail());
   await assert.rejects(sim.execute(invocation), /INVALID_DECISION/);
   assert.equal(sim.requests.length, 101);
-  assert.equal(sim.events.at(-1)?.id, 'error:101');
+  assert.equal(sim.events.at(-1)?.id, 'model:101');
 });
 
-test('maxSteps 最后一步非法决策仍可纠错成功，不被末步截断', async t => {
-  const sim = simulate(t, [stop({ action: 'WAIT' }), stop(done)], () => assert.fail(), grant, undefined, undefined,
-    { ...model, maxSteps: 1 });
-  assert.deepEqual(await sim.execute(invocation), { decision: done, taskIds: [] });
-  assert.equal(sim.requests.length, 2);
+test('模板第 61 步可以继续派工具，第 62 步的非法决策仍可额外纠错', async t => {
+  const steps = Array.from({ length: 61 }, (_, n) => batch(call(String(n))));
+  const sim = simulate(t, [...steps, stop({ action: 'WAIT' }), stop(done)], ({ operationId }) => ({
+    ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] },
+  }));
+  const limits = { maxSteps: 62, maxTurns: 70 };
+  const input = { ...invocation, start: { ...invocation.start, limits } };
+  assert.deepEqual(await sim.execute(input), { decision: done, taskIds: [] });
+  assert.equal(sim.intents.length, 61);
+  assert.equal(sim.requests.length, 63);
+  assert.deepEqual(JSON.parse(String((sim.requests[0].messages as Json[])[1].content)).limits, limits);
+  assert.equal(sim.requests[62].tools, undefined);
+});
+
+test('计量执行前复核任务整单上界，超标不请求宿主或模型', async t => {
+  const sim = simulate(t, [], () => assert.fail(), grant, undefined, undefined, paid);
+  for (const limits of [{ maxSteps: 61 }, { maxTurns: 61 }]) {
+    await assert.rejects(sim.execute({ ...invocation, start: { ...invocation.start, limits } }), /INVALID_MODEL_BUDGET/);
+  }
+  assert.deepEqual(sim.paths, []);
+  assert.deepEqual(sim.requests, []);
 });
 
 test('纠错期间取消（signal aborted）后不再调用模型', async t => {
@@ -369,11 +399,11 @@ test('纠错期间取消（signal aborted）后不再调用模型', async t => {
   assert.equal(sim.requests.length, 1);
 });
 
-test('withinModelBudget 最坏上界把100次纠错计入（旧公式15就已通过、514/515阈值不可漏算）', () => {
-  assert.equal(withinModelBudget(paid, 1), true);
-  assert.equal(withinModelBudget({ ...paid, maxRunCostMicros: 514 }, 1), false);
-  assert.equal(withinModelBudget(paid, 2), false);
-  assert.equal(withinModelBudget(model, 999), true);
+test('withinModelBudget 最坏上界把100次纠错计入（两项均按启动值计算）', () => {
+  assert.equal(withinModelBudget(paid, 60), true);
+  assert.equal(withinModelBudget({ ...paid, maxRunCostMicros: 47999 }, 60), false);
+  assert.equal(withinModelBudget(paid, 61), false);
+  assert.equal(withinModelBudget({ ...paid, maxCallCostMicros: 1, maxRunCostMicros: 16000 }, 100), true);
 });
 
 test('WAIT 强约束写入模型请求体 system（顶层 wait/示例/范围/TIMER/自检）', async t => {
@@ -436,7 +466,7 @@ test('宿主 deliveryEvidence 契约进入每轮 system 消息', async t => {
 test('catalog 连接失败映射 CATALOG_UNAVAILABLE 且不调用模型', async t => {
   t.mock.method(hostTransport, 'fetch', async () => { throw new Error('connect ECONNREFUSED'); });
   let modelCalls = 0;
-  const run = createTurnExecutor(peer, model, async () => { modelCalls++; throw new Error('model should not be called'); });
+  const run = createTurnExecutor(peer, model, route, async () => { modelCalls++; throw new Error('model should not be called'); });
   await assert.rejects(run(invocation), /CATALOG_UNAVAILABLE/);
   assert.equal(modelCalls, 0);
 });

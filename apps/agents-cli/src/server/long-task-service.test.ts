@@ -5,35 +5,58 @@ import { createLongTaskHost, scheduleLongTasks, startLongTaskService } from "./l
 import { hostTransport } from "./long-task-http.js";
 
 const peer = { providerId: "p", tenantId: "t", token: "in", hostToken: "out", baseUrl: "https://example.invalid/root" };
-const model = { name: "mock", url: "http://127.0.0.1/mock", free: true, token: "model", maxSteps: 2 } as const;
+const limits = { maxSteps: 60, maxInputBytes: 8192, maxCallCostMicros: 1, maxRunCostMicros: 96000 } as const;
+const route = { url: "https://lens.example/api/canvas/agent/llm/v1/chat/completions", token: "model-key" };
+const env = { AGENTS_API_KEY: route.token, AGENTS_API_BASE_URL: "https://lens.example/api/canvas/agent/llm/v1" };
 const scope = { providerId: "p", tenantId: "t", runId: "r" };
 const cluster = { seeds: [{ host: "127.0.0.1", port: 6379 }], username: "", password: "", tls: false };
-const config = { peer, model, cluster, checkpointKey: "a".repeat(64), prefix: "test", buckets: 2,
-  leaseMs: 3000, tickMs: 60000, batch: 2, retryMs: 1000, maxTurns: 4, timeoutMs: 3000 };
+const config = { peer, ...limits, cluster, checkpointKey: "a".repeat(64), prefix: "test", buckets: 2,
+  leaseMs: 3000, tickMs: 60000, batch: 2, retryMs: 1000, maxTurns: 60, timeoutMs: 3000 };
 
-test("配置缺失、凭据复用、非回环模型或非安全集群在连接前拒启", async () => {
+type ClusterFactory = NonNullable<Parameters<typeof startLongTaskService>[4]>;
+const launch = (raw: string, connection: NodeJS.ProcessEnv = env, createCluster: ClusterFactory = assert.fail) =>
+  startLongTaskService(raw, "127.0.0.1", 0, "chat", createCluster, connection);
+
+test("配置缺失、凭据复用、旧 model 字段或不安全集群在连接前拒启", async () => {
   for (const invalid of [null, {}, { ...config, tickMs: 0 }, { ...config, timeoutMs: 2 ** 31 },
     { ...config, checkpointKey: "" }, { ...config, peer: { ...peer, token: "chat" } },
-    { ...config, model: { ...model, free: false } }, { ...config, model: { ...model, url: "https://example.invalid" } },
+    { ...config, model: { url: "https://model.invalid", token: "old", name: "mock", maxSteps: 60 } },
+    { ...config, maxInputBytes: -1 }, { ...config, maxCallCostMicros: 0 },
     { ...config, cluster: { ...cluster, seeds: [{ host: "redis.invalid", port: 6379 }] } },
     { ...config, cluster: { ...cluster, password: undefined } }]) {
-    await assert.rejects(startLongTaskService(JSON.stringify(invalid), "127.0.0.1", 0, "chat", assert.fail), /INVALID_/);
+    await assert.rejects(launch(JSON.stringify(invalid)), /INVALID_/);
+  }
+  await assert.rejects(launch(JSON.stringify(config), {}), /INVALID_MODEL_CONFIG/);
+  for (const connection of [{ ...env, AGENTS_API_KEY: "" }, { ...env, AGENTS_API_BASE_URL: "" },
+    { ...env, AGENTS_API_BASE_URL: "http://lens.example/api/canvas/agent/llm/v1" },
+    { ...env, AGENTS_API_BASE_URL: "https://lens.example/v1" }, { ...env, AGENTS_API_BASE_URL: "https://lens.example/api/canvas/agent/llm/v1?x=1" },
+    { ...env, AGENTS_API_KEY: peer.token }, { ...env, AGENTS_API_KEY: peer.hostToken }]) {
+    await assert.rejects(launch(JSON.stringify(config), connection), /INVALID_/);
+  }
+  for (const connection of [{ ...env, AGENTS_API_BASE_URL: "http://127.0.0.1/api/canvas/agent/llm/v1" },
+    { ...env, AGENTS_API_KEY: "chat" }]) {
+    await assert.rejects(launch(JSON.stringify(config), connection, () => { throw new Error("OFFLINE_STOP"); }), /OFFLINE_STOP/);
   }
 });
 
-test("计费模型必须明确授权，且独立凭据和整单上界在连接前校验", async () => {
-  const paid = { ...model, free: false, allowPaid: true, url: "https://proxy.invalid/v1/chat/completions",
-    maxInputBytes: 8192, maxCallCostMicros: 3, maxRunCostMicros: 1224 } as const;
-  for (const override of [{ free: true }, { free: undefined }, { allowPaid: false }, { allowPaid: undefined },
-    { token: "chat" }, { token: peer.token }, { token: peer.hostToken }, { maxInputBytes: -1 },
-    { maxCallCostMicros: 0 }, { maxRunCostMicros: 1223 }, { maxRunCostMicros: Number.MAX_SAFE_INTEGER + 1 },
-    { url: "http://proxy.invalid" }, { url: paid.url + "?credential=x" }, { url: "https://user@proxy.invalid" }]) {
-    const raw = JSON.stringify({ ...config, model: { ...paid, ...override } });
-    await assert.rejects(startLongTaskService(raw, "127.0.0.1", 0, "chat", assert.fail), /INVALID_LONG_TASK_CONFIG/);
+test("普通配置不可沿用旧小值或截断；部署省略两项时默认各 60", async () => {
+  for (const invalid of [{ ...config, maxTurns: 4 }, { ...config, maxSteps: 2 },
+    { ...config, maxTurns: 2 ** 31 }, { ...config, maxSteps: 60.5 }]) {
+    await assert.rejects(launch(JSON.stringify(invalid)), /INVALID_LIMITS/);
+  }
+  const omitted = { ...config, maxTurns: undefined, maxSteps: undefined };
+  await assert.rejects(launch(JSON.stringify(omitted), env, () => {
+    throw new Error("OFFLINE_STOP");
+  }), /OFFLINE_STOP/);
+});
+
+test("旧独立模型配置移除，只允许共享聊天代理，且预算上界在连接前校验", async () => {
+  for (const override of [{ maxCallCostMicros: 0 }, { maxRunCostMicros: 9599 },
+    { maxRunCostMicros: Number.MAX_SAFE_INTEGER + 1 }, { maxInputBytes: 0 }]) {
+    await assert.rejects(launch(JSON.stringify({ ...config, ...override })), /INVALID_/);
   }
   // 正好达到允许的上界应通过配置校验，但不建立任何连接。
-  const accepted = JSON.stringify({ ...config, model: paid });
-  await assert.rejects(startLongTaskService(accepted, "127.0.0.1", 0, "chat", () => {
+  await assert.rejects(launch(JSON.stringify(config), env, () => {
     throw new Error("OFFLINE_STOP");
   }), /OFFLINE_STOP/);
 });
@@ -45,7 +68,7 @@ test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租�
   t.mock.method(redis, "eval", assert.fail);
   Object.defineProperty(redis, "isOpen", { value: true });
   const release = t.mock.method(redis, "disconnect", async () => undefined);
-  const server = await startLongTaskService(JSON.stringify(config), "127.0.0.1", 0, "chat", () => redis);
+  const server = await launch(JSON.stringify(config), env, () => redis);
   try {
     const health = await fetch(server.url + "/health");
     assert.deepEqual(await health.json(), { ok: true, capabilities: { longTasks: true, skillsEnabled: false } });
@@ -53,7 +76,20 @@ test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租�
       const result = await fetch(server.url + path, { method: path === "/chat" ? "POST" : "GET" });
       assert.equal(result.status, 404);
     }
-    const target = server.url + "/agent/v1/runs/r";
+    const target = server.url + "/internal/background-long/r";
+    const headers = { Authorization: "Bearer in", "X-Tenant-Id": "t", "X-Provider-Id": "p",
+      "X-Run-Id": "r", "X-Request-Id": "request", "Content-Type": "application/json" };
+    const endpoint = target + "/check-limits";
+    const body = JSON.stringify({ limits: { maxSteps: 61 } });
+    assert.equal((await fetch(endpoint, { method: "POST", body })).status, 401);
+    const checked = await fetch(endpoint, { method: "POST", headers, body });
+    assert.equal(checked.status, 200);
+    assert.deepEqual(await checked.json(), { accepted: true, limits: { maxSteps: 61, maxTurns: 60 } });
+    for (const invalid of ["60.0", "6e1", "60.01", "true", "null", "59", "2147483648"]) {
+      const result = await fetch(endpoint, { method: "POST", headers, body: `{"limits":{"maxTurns":${invalid}}}` });
+      assert.equal(result.status, 400);
+      assert.equal((await result.json() as { code: string }).code, "INVALID_LIMITS");
+    }
     assert.equal((await fetch(target)).status, 401);
     assert.equal((await fetch(target, { headers: { Authorization: "Bearer in", "X-Tenant-Id": "other",
       "X-Provider-Id": "p", "X-Run-Id": "r", "X-Request-Id": "request" } })).status, 403);
@@ -64,7 +100,7 @@ test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租�
 });
 
 test("宿主仅使用固定凭据，校验订阅回执、验收正文与封权重试标识", async t => {
-  const host = createLongTaskHost(peer, model, config.timeoutMs);
+  const host = createLongTaskHost(peer, limits, route, config.timeoutMs);
   const spec = { runId: "r", waitId: "w", specDigest: "digest" };
   const receipts = [{ ...spec, state: "ACTIVE" }, { ...spec, state: "FIRED", waitId: "other" },
     { ...spec, state: "REVOKED" }, { accepted: true, result: { ref: "verified" } },
@@ -81,9 +117,10 @@ test("宿主仅使用固定凭据，校验订阅回执、验收正文与封权�
   await host.seal(scope, "CANCELLED");
   await assert.rejects(host.seal(scope, "CANCELLED"), /ALREADY_COMMITTED/);
   const calls = requests.mock.calls.map(call => call.arguments);
-  assert.equal(String(calls[2][0]), peer.baseUrl + "/agent/v1/subscriptions/w?runId=r");
+  assert.equal(String(calls[2][0]), peer.baseUrl + "/api/lens/background-long/subscriptions/w?runId=r");
   assert.equal(calls[2][1]?.method, "DELETE");
   assert.deepEqual(JSON.parse(String(calls[3][1]?.body)), { runId: "r", deliveryId: "d", evidence });
+  assert.equal(String(calls[4][0]), peer.baseUrl + "/api/lens/background-long/runs/r/seal");
   assert.equal(calls[4][1]?.body, calls[5][1]?.body);
   for (const [, init] of calls) assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer out");
 });

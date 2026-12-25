@@ -1,13 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { CommittedDelivery, stopId } from "./long-task-stop.js";
+import { reportFrameworkStop } from "./long-task-events.js";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { z } from "zod";
 import { CheckpointCipher } from "./background-checkpoint.js";
 import { createLongTaskCluster } from "./long-task-cluster.js";
-import { createTurnExecutor, longTaskModel, withinModelBudget } from "./long-task-executor.js";
-import { createRunHandler, hostRequest, type Peer } from "./long-task-http.js";
+import { createTurnExecutor, longTaskModelLimits, withinModelBudget, type LongTaskModelLimits, type LongTaskModelRoute } from "./long-task-executor.js";
+import { sharedModelConnection } from "./background-runs.js";
+import { createRunHandler, hostRequest, HOST_ROOT, type Peer } from "./long-task-http.js";
 import { LongTaskRuntime } from "./long-task-runtime.js";
 import { RedisRunStore } from "./long-task-store.js";
+import { defaultLimit, longTaskLimit } from "./long-task-limits.js";
 import type { HostPort, Json, Scope } from "./long-task-types.js";
 
 const local = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -22,41 +26,52 @@ const configSchema = z.object({
     tls: z.boolean(), username: z.string(), password: z.string(),
   }).strict(),
   prefix: text, buckets: positive, checkpointKey: z.string().regex(/^[a-fA-F0-9]{64}$/),
-  model: longTaskModel,
-  tickMs: positive, leaseMs: positive, retryMs: positive, batch: positive, maxTurns: positive, timeoutMs: positive,
+  ...longTaskModelLimits.shape,
+  tickMs: positive, leaseMs: positive, retryMs: positive, batch: positive, maxTurns: longTaskLimit.default(defaultLimit), timeoutMs: positive,
 }).strict();
 
 /** 仅解析受信部署配置；错误不含原始 JSON、密码、地址或目录。 */
-function parseConfig(raw: string, chatToken: string) {
+function parseConfig(raw: string, chatToken: string, env: NodeJS.ProcessEnv = process.env) {
+  let cfg;
   try {
-    const cfg = configSchema.parse(JSON.parse(raw));
-    const { cluster, peer, model, checkpointKey } = cfg;
-    if (!withinModelBudget(model, cfg.maxTurns)) throw new Error("INVALID_MODEL_BUDGET");
-    const secrets = [peer.token, peer.hostToken, model.token, checkpointKey, cluster.password, chatToken].filter(Boolean);
-    if (new Set(secrets).size !== secrets.length ||
-        (cluster.username && !cluster.password) ||
-        (cluster.seeds.some(seed => !local.has(seed.host)) && (!cluster.tls || !cluster.password.trim()))) {
-      throw new Error("INVALID_CREDENTIALS");
+    cfg = configSchema.parse(JSON.parse(raw));
+  } catch (error) {
+    if (error instanceof z.ZodError && error.issues.some(issue =>
+      issue.path.join(".") === "maxTurns" || issue.path.join(".") === "maxSteps")) {
+      throw new Error("INVALID_LIMITS");
     }
-    return cfg;
-  } catch {
     throw new Error("INVALID_LONG_TASK_CONFIG");
   }
+  const connection = sharedModelConnection(env, chatToken);
+  if (!connection) throw new Error("INVALID_MODEL_CONFIG");
+  const { cluster, peer, checkpointKey } = cfg;
+  if (!withinModelBudget(cfg, cfg.maxTurns)) throw new Error("INVALID_MODEL_BUDGET");
+  const secrets = [peer.token, peer.hostToken, connection.apiKey, checkpointKey, cluster.password].filter(Boolean);
+  if (new Set(secrets).size !== secrets.length ||
+      (chatToken && secrets.some(secret => secret !== connection.apiKey && secret === chatToken)) ||
+      (cluster.username && !cluster.password) ||
+      (cluster.seeds.some(seed => !local.has(seed.host)) && (!cluster.tls || !cluster.password.trim()))) {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  return { ...cfg, connection };
 }
 
-type Model = z.infer<typeof configSchema>["model"];
-type SealingHost = HostPort & { seal(scope: Scope, reasonCode: string): Promise<void> };
+type SealingHost = HostPort & Required<Pick<HostPort, "seal" | "outcome">>;
 
-/** 两种模式共享同一执行器，凭据和模型均不从任务请求或聊天配置读取。 */
-export function createLongTaskHost(binding: Peer, model: Model, timeoutMs: number, shutdown?: AbortSignal): SealingHost {
+/** 使用同一 Lens 模型连接与运行限额；模型名只从本轮目录取得，不接受请求覆盖。 */
+export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, route: LongTaskModelRoute,
+  timeoutMs: number, shutdown?: AbortSignal): SealingHost {
   const peer = { ...binding };
-  const execute = createTurnExecutor(peer, model);
+  const execute = createTurnExecutor(peer, limits, route);
   const signal = (...extra: AbortSignal[]) => AbortSignal.any([
     AbortSignal.timeout(timeoutMs), ...extra, ...(shutdown ? [shutdown] : []),
   ]);
   const request = (scope: Scope, method: "PUT" | "DELETE", path: string, body: Json) =>
-    hostRequest(peer, scope, method, `/agent/v1/${path}`, body, signal());
+    hostRequest(peer, scope, method, `${HOST_ROOT}/${path}`, body, signal());
   return {
+    checkBudget({ maxSteps, maxTurns }) {
+      if (!withinModelBudget(limits, maxTurns, maxSteps)) throw new Error("INVALID_MODEL_BUDGET");
+    },
     execute(input) {
       return execute({ ...input, signal: signal(input.signal) });
     },
@@ -87,12 +102,21 @@ export function createLongTaskHost(binding: Peer, model: Model, timeoutMs: numbe
       }
       return receipt;
     },
+    async inspect(scope, body) {
+      return hostRequest(peer, scope, "POST", `${HOST_ROOT}/tools/receipts`, body, signal());
+    },
+    async outcome(scope, event) {
+      await reportFrameworkStop(peer, scope, event, signal());
+    },
     async seal(scope, reasonCode) {
       // 同一作用域和原因重试时，宿主看到的封权键和正文必须相同。
-      const { providerId, tenantId, runId } = scope;
-      const sealId = createHash("sha256").update(JSON.stringify([providerId, tenantId, runId, reasonCode])).digest("hex");
+      const { runId } = scope;
+      const sealId = stopId(scope, reasonCode);
       const receipt = await request(scope, "PUT", `runs/${encodeURIComponent(runId)}/seal`, { runId, sealId, reasonCode });
-      if (receipt.delivered === true) throw new Error("ALREADY_COMMITTED");
+      if (receipt.delivered === true) {
+        if (receipt.sealed !== false) throw new CommittedDelivery(undefined, undefined);
+        throw new CommittedDelivery(receipt.deliveryId, receipt.receipt);
+      }
       if (receipt.sealed !== true || receipt.delivered !== false) throw new Error("INVALID_SEAL");
     },
   };
@@ -115,16 +139,19 @@ export function scheduleLongTasks(tick: () => Promise<void>, tickMs: number) {
 
 /** 单实例绑定一个宿主租户。命名空间隔离扫描索引，避免先领取再发现属于其他租户。 */
 export async function startLongTaskService(raw: string, host: string, port: number, chatToken: string,
-  createCluster = createLongTaskCluster) {
-  const config = parseConfig(raw, chatToken);
+  createCluster = createLongTaskCluster, env: NodeJS.ProcessEnv = process.env) {
+  const config = parseConfig(raw, chatToken, env);
   const { peer, cluster, leaseMs, retryMs, batch, maxTurns } = config;
   const shutdown = new AbortController();
-  const adapter = createLongTaskHost(peer, config.model, config.timeoutMs, shutdown.signal);
+  const budget = { maxSteps: config.maxSteps, maxInputBytes: config.maxInputBytes,
+    maxCallCostMicros: config.maxCallCostMicros, maxRunCostMicros: config.maxRunCostMicros };
+  const adapter = createLongTaskHost(peer, budget, { url: config.connection.url, token: config.connection.apiKey }, config.timeoutMs, shutdown.signal);
   const redis = createCluster({ ...cluster, username: cluster.username || undefined,
     password: cluster.password || undefined }, () => console.error("[agents] LONG_TASK_CLUSTER_ERROR"));
   const namespace = Buffer.from(JSON.stringify([peer.providerId, peer.tenantId])).toString("base64url");
   const store = new RedisRunStore(redis, `${config.prefix}:${namespace}`, config.buckets, new CheckpointCipher(config.checkpointKey));
-  const runtime = new LongTaskRuntime(store, adapter, { owner: randomUUID(), leaseMs, retryMs, batch, maxTurns });
+  const runtime = new LongTaskRuntime(store, adapter, { owner: randomUUID(), leaseMs, retryMs, batch, maxTurns,
+    maxSteps: config.maxSteps });
   const handle = createRunHandler(runtime, [peer]);
   // 独立入口不创建后台处理器，不回落到聊天、技能、工作区或会话文件路由。
   const server = createServer(async (req, res) => {
@@ -145,13 +172,15 @@ export async function startLongTaskService(raw: string, host: string, port: numb
     throw new Error("LONG_TASK_START_FAILED");
   }
   const drain = scheduleLongTasks(() => runtime.tick(), config.tickMs);
+  // 两个调度器各自只允许一个批次在途，共享进程、停止信号、连接池和关闭屏障。
+  const drainOutcomes = scheduleLongTasks(() => runtime.flushOutcomes(), config.tickMs);
   const address = server.address();
   const boundPort = address && typeof address === "object" ? address.port : port;
   let closing: Promise<void> | undefined;
   const close = async () => {
     shutdown.abort();
     const stopped = new Promise<void>(resolve => server.close(() => resolve()));
-    try { await Promise.all([stopped, drain()]); }
+    try { await Promise.all([stopped, drain(), drainOutcomes()]); }
     finally { if (redis.isOpen) await redis.disconnect(); }
   };
   return { url: `http://${host}:${boundPort}`, close: () => closing ??= close() };

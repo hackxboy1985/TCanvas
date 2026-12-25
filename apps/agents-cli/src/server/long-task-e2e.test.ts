@@ -95,6 +95,7 @@ test('本机 Redis Cluster：独立客户端跨副本 HTTP 唤醒、去重与验
 /** 两种存储复用同一 HTTP 场景，跨副本可见性由外部请求断言。 */
 async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore) {
   const start = { requestId: 'start-1', goal: '导出测试报表', scopeRef: 'owner-1', toolSetRef: 'tools-1',
+    limits: { maxSteps: 83, maxTurns: 65 },
     locale: 'zh-CN', expectedDelivery: { type: 'file' }, deadlineAt: new Date(await store.now(scope) + 120000).toISOString() };
   const turns: Json[] = [], closes: Json[] = [], subscriptions: Json[] = [], deliveries: Json[] = [];
   const args = { format: 'csv', apiKey: randomUUID() };
@@ -110,18 +111,22 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
     assert.ok(req.headers['x-request-id']);
     assert.equal(body.runId, scope.runId);
     switch (`${req.method} ${req.url}`) {
-      case 'POST /agent/v1/tools/catalog':
+      case 'POST /api/lens/background-long/tools/catalog':
         turns.push(body);
         assert.equal(body.scopeRef, start.scopeRef);
         assert.equal(body.toolSetRef, start.toolSetRef);
         assert.equal(body.claimVersion, turns.length);
-        return { catalogDigest: `digest-${turns.length}`, contextRefs: {},
+        return { catalogDigest: `digest-${turns.length}`, contextRefs: {}, model: 'offline-model', modelMode: 'METERED',
           rules: '只可使用本轮授权的工具', allowedTools: turns.length === 1 ? [tool] : [] };
-      case 'POST /agent/v1/session/events': {
+      case 'POST /api/lens/background-long/session/events': {
         // 每个请求只接收一条日志，身份必须属于尚未关闭的本轮授权。
         assert.equal(turns.length, closes.length + 1);
         const { events, ...identity } = body;
-        assert.deepEqual(identity, { ...turns.at(-1), catalogDigest: `digest-${turns.length}` });
+        const expectedIdentity: Record<string, unknown> = { ...(turns.at(-1) as Record<string, unknown>),
+          catalogDigest: `digest-${turns.length}` };
+        assert.equal(expectedIdentity.modelMode, 'METERED');
+        delete expectedIdentity.modelMode;
+        assert.deepEqual(identity, expectedIdentity);
         assert.ok(Array.isArray(events));
         assert.equal(events.length, 1);
         const event: Json = events[0];
@@ -139,7 +144,7 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
         logs.push(event);
         return { accepted: true };
       }
-      case 'POST /agent/v1/tools/execute':
+      case 'POST /api/lens/background-long/tools/execute':
         assert.deepEqual(logs.map(log => log.id), firstIds.slice(0, 4));
         assert.deepEqual(body.args, args);
         assert.equal(operationId, undefined);
@@ -151,16 +156,16 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
         operationId = body.operationId;
         return { ok: true, content: `已受理 Bearer ${bearer} ${hostToken}`, data: { kind: 'ACCEPTED', operationId,
           tasks: [{ taskId: fact.taskId, status: 'RUNNING' }] } };
-      case 'POST /agent/v1/turns/close':
+      case 'POST /api/lens/background-long/turns/close':
         closes.push(body);
         assert.equal(body.attemptId, turns[closes.length - 1].attemptId);
         assert.equal(body.catalogDigest, `digest-${closes.length}`);
         return { closed: true };
-      case `PUT /agent/v1/subscriptions/${body.waitId}`:
+      case `PUT /api/lens/background-long/subscriptions/${body.waitId}`:
         assert.equal(closes.length, 1);
         subscriptions.push(body);
         return { runId: scope.runId, waitId: body.waitId, state: 'ACTIVE', specDigest: body.specDigest };
-      case `PUT /agent/v1/deliveries/${body.deliveryId}`:
+      case `PUT /api/lens/background-long/deliveries/${body.deliveryId}`:
         assert.equal(closes.length, 2);
         assert.deepEqual(body.evidence, { factId: fact.factId, resultRef: fact.resultRef });
         deliveries.push(body);
@@ -172,22 +177,26 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
   let calls = 0;
   const modelUrl = await fixture(t, (req, body) => {
     assert.equal(req.method, 'POST');
-    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(req.url, '/api/canvas/agent/llm/v1/chat/completions');
     assert.equal(req.headers.authorization, `Bearer ${modelToken}`);
+    assert.equal(req.headers['x-long-task-mode'], 'METERED');
     assert.equal(body.model, 'offline-model');
     const messages = body.messages as Json[];
     const input: Json = JSON.parse(String(messages[1].content));
     assert.equal(input.locale, start.locale);
     assert.equal(input.goal, start.goal);
+    assert.deepEqual(input.limits, start.limits);
     const continuation = input.continuation as Json;
-    const finish = (decision: Json) => ({ choices: [{ finish_reason: 'stop',
+    const metered = (reply: Json): Json => ({ model: 'offline-model',
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, ...reply });
+    const finish = (decision: Json) => metered({ choices: [{ finish_reason: 'stop',
       message: { role: 'assistant', content: JSON.stringify(decision) } }] });
     switch (++calls) {
       case 1:
         assert.deepEqual(body.tools, [{ type: 'function', function: tool }]);
-        return { choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', reasoning_content: reasoning,
+        return metered({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', reasoning_content: reasoning,
           content: `<think>${hidden}</think>导出 ${modelToken} ${token}`,
-          tool_calls: [{ id: 'call-1', type: 'function', function: { name: tool.name, arguments: JSON.stringify(args) } }] } }] };
+          tool_calls: [{ id: 'call-1', type: 'function', function: { name: tool.name, arguments: JSON.stringify(args) } }] } }] });
       case 2: {
         const receipt = messages.at(-1)!;
         assert.equal(receipt.role, 'tool');
@@ -214,14 +223,15 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
   });
 
   const peer: Peer = { providerId: scope.providerId, tenantId: scope.tenantId, token, hostToken, baseUrl };
-  const model = { url: `${modelUrl}/v1/chat/completions`, token: modelToken, name: 'offline-model', maxSteps: 3, free: true } as const;
+  const limits = { maxSteps: 83, maxInputBytes: 200000, maxCallCostMicros: 1, maxRunCostMicros: 120000 };
+  const route = { url: `${modelUrl}/api/canvas/agent/llm/v1/chat/completions`, token: modelToken };
   // 两个副本只共享存储，分别构造端口、执行器、运行时和 HTTP 入口；手动推进调度，不依赖轮询。
   async function replica(owner: string, runStore: RunStore) {
-    const runtime = new LongTaskRuntime(runStore, createLongTaskHost(peer, model, 5000),
-      { owner, leaseMs: 30000, retryMs: 1000, batch: 1, maxTurns: 2 });
+    const runtime = new LongTaskRuntime(runStore, createLongTaskHost(peer, limits, route, 5000),
+      { owner, leaseMs: 30000, retryMs: 1000, batch: 1, maxTurns: 60 });
     const handler = createRunHandler(runtime, [peer]);
     const url = await listen(t, async (req, res) => { if (!await handler(req, res)) res.writeHead(404).end(); });
-    return { runtime, url: `${url}/agent/v1/runs/${scope.runId}` };
+    return { runtime, url: `${url}/internal/background-long/${scope.runId}` };
   }
   const a = await replica('node-a', store), b = await replica('node-b', otherStore);
   const started = await request(a.url, 'PUT', start);
@@ -229,7 +239,7 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
   assert.equal(calls, 0);
   await a.runtime.tick();
   assert.deepEqual(logs.map(log => log.id), firstIds);
-  assert.equal(logs[0].content, model.name);
+  assert.equal(logs[0].content, 'offline-model');
   assert.match(String(logs[1].content), /^导出/u);
   assert.deepEqual(JSON.parse(String(logs[2].content)), { format: args.format });
   assert.equal(logs[3].content, 'TOOL_START');
