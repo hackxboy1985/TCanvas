@@ -206,6 +206,26 @@ test('封权补投发现已交付，只用原交付号恢复成功，禁止假�
   assert.equal(new Set(ids).size, 1);
 });
 
+test('异步封权发现已交付但无有效凭证，仅核三次后明确停止，跨副本不再请求交付', async () => {
+  const {a,b,host,store,unknowns} = fixture('unused');
+  let seals = 0, deliveries = 0, deliveryId = '';
+  host.execute = async () => ({decision:{action:'COMPLETE',evidence:{file:true}},taskIds:[]});
+  host.verify = async (_, id) => { deliveries++; deliveryId = id; throw new Error('UNAVAILABLE'); };
+  host.seal = async () => {
+    if (++seals <= 3) throw new Error('UNAVAILABLE');
+    throw new CommittedDelivery(deliveryId, undefined);
+  };
+  await a.start(scope,args); await a.tick();
+  await b.cancel(scope,{commandId:'cancel',cancelEpoch:1});
+  for (let i=0;i<2;i++) { store.advance(10); await a.tick(); }
+  for (let i=0;i<6;i++) { store.advance(10); await (i%2===0?a:b).flushOutcomes(); }
+  assert.equal(deliveries,1); assert.equal(seals,6);
+  const view = await b.get(scope);
+  assert.equal(view.status,'FAILED'); assert.equal(view.errorCode,'DELIVERY_UNCONFIRMED');
+  assert.equal(view.sealPending, undefined);
+  assert.equal(unknowns.length,1); assert.equal(unknowns[0].trace?.deliveryId,deliveryId);
+});
+
 test('过期扫描持旧快照不能封掉已续租并登记新操作的活跃领取', async () => {
   const { a, store } = fixture('unused');
   await a.start(scope,args);
