@@ -99,10 +99,10 @@ type SealingHost = HostPort & Required<Pick<HostPort, "seal" | "outcome">>;
 export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, route: LongTaskModelRoute,
   timeoutMs: number, shutdown?: AbortSignal): SealingHost {
   const peer = { ...binding };
-  const execute = createTurnExecutor(peer, limits, route);
-  const signal = (...extra: AbortSignal[]) => AbortSignal.any([
-    AbortSignal.timeout(timeoutMs), ...extra, ...(shutdown ? [shutdown] : []),
+  const signal = (parent = shutdown) => AbortSignal.any([
+    AbortSignal.timeout(timeoutMs), ...(parent ? [parent] : []),
   ]);
+  const execute = createTurnExecutor(peer, limits, route, fetch, signal);
   const request = (scope: Scope, method: "PUT" | "DELETE", path: string, body: Json) =>
     hostRequest(peer, scope, method, `${HOST_ROOT}/${path}`, body, signal());
   return {
@@ -110,7 +110,8 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
       if (!withinModelBudget(limits, maxTurns, maxSteps)) throw new Error("INVALID_MODEL_BUDGET");
     },
     execute(input) {
-      return execute({ ...input, signal: signal(input.signal) });
+      // 整轮只合并停机和租约取消；执行器按任务绝对截止时间控制工具预算。
+      return execute(shutdown ? { ...input, signal: AbortSignal.any([input.signal, shutdown]) } : input);
     },
     async register(scope, spec) {
       if (typeof spec.waitId !== "string" || !spec.waitId || spec.runId !== scope.runId || !spec.specDigest) {
@@ -159,18 +160,21 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
   };
 }
 
-/** 单进程不重叠扫描；关闭先停止排程，再等待已领取批次收尾。 */
-export function scheduleLongTasks(tick: () => Promise<void>, tickMs: number) {
+/** 扫描互斥；关闭先阻止新派发，再等扫描和在途任务全部收尾。 */
+export function scheduleLongTasks(tick: (signal: AbortSignal) => Promise<void>, tickMs: number, drain?: () => Promise<void>) {
+  const controller = new AbortController();
   let running: Promise<void> | undefined;
   const timer = setInterval(() => {
     if (running) return;
-    running = tick().catch(() => {
+    running = tick(controller.signal).catch(() => {
       console.error("[agents] LONG_TASK_TICK_FAILED");
     }).finally(() => { running = undefined; });
   }, tickMs).unref();
   return async () => {
     clearInterval(timer);
+    controller.abort();
     await running;
+    await drain?.();
   };
 }
 
@@ -210,8 +214,8 @@ export async function createLongTaskService(raw: string, chatToken: string,
   const start = () => {
     if (started || closed) return;
     started = true;
-    // 两个调度器各自只允许一个批次在途，共享进程、停止信号、连接池和关闭屏障。
-    stopTick = scheduleLongTasks(() => runtime.tick(), config.tickMs);
+    // 任务按空位补充，通知独立成批投递；两者共用连接关闭屏障。
+    stopTick = scheduleLongTasks(signal => runtime.dispatch(signal), config.tickMs, () => runtime.drain());
     stopOutcomes = scheduleLongTasks(() => runtime.flushOutcomes(), config.tickMs);
   };
   let closing: Promise<void> | undefined;

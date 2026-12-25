@@ -74,6 +74,51 @@ test("路由只接受绑定凭据，查询不写入，异常不泄露", async t 
   }
 });
 
+test("批查绑定首条与租户，先整批校验，再只读返回状态白名单", async t => {
+  const reads: typeof scope[] = [];
+  const writes: string[] = [];
+  const write = async () => { writes.push("unexpected"); return {}; };
+  const handle = createRunHandler({
+    start: write, wake: write, cancel: write, reply: write, reconcile: write, checkLimits: write,
+    async get(s) {
+      reads.push(s);
+      if (s.runId === "missing") throw new Error("NOT_FOUND");
+      if (s.runId === "failed") throw new Error("UNAVAILABLE");
+      if (s.runId === "foreign") return { ...s, tenantId: "other" };
+      return { ...s, sessionId: s.runId, status: "WAITING_TIMER", revision: 2, attemptId: "a",
+        waitReason: "TIMER", result: {}, trace: [], progress: {} };
+    },
+  }, [peer]);
+  const server = createServer((req, res) => { void handle(req, res); });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const url = `http://127.0.0.1:${addr.port}/internal/background-long/r/statuses`;
+  const query = (runIds: unknown, overrides = {}, fields = {}) => fetch(url, {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify({ runIds, ...fields }),
+  });
+  assert.equal((await fetch(url, { headers })).status, 405);
+  for (const ids of [undefined, "r", [], ["r", 1], ["r", "a/b"], ["r", { tenantId: "other" }], Array(101).fill("r")]) {
+    assert.equal((await query(ids)).status, 400);
+  }
+  assert.equal((await query(["other", "r"])).status, 403);
+  assert.equal((await query(["r"], { "X-Run-Id": "other" })).status, 403);
+  assert.equal((await query(["r"], { Authorization: "Bearer out" })).status, 401);
+  assert.equal((await query(["r"], {}, { providerId: "other" })).status, 403);
+  assert.deepEqual(reads, []);
+  const result = await query(["r", "missing", "r2", "r"]);
+  assert.deepEqual(await result.json(), { runs: ["r", "r2"].map(runId => ({
+    runId, sessionId: runId, status: "WAITING_TIMER", revision: 2, attemptId: "a", waitReason: "TIMER",
+  })) });
+  assert.deepEqual(reads, ["r", "missing", "r2"].map(runId => ({ ...scope, runId })));
+  assert.equal((await query(["r", "foreign"])).status, 403);
+  assert.equal((await query(["r", "failed"])).status, 503);
+  assert.equal((await query(["r", ...Array.from({ length: 99 }, (_, i) => `r${i}`)])).status, 200);
+  assert.deepEqual(writes, []);
+});
+
 test("宿主请求使用独立凭据和受信前缀，禁止跳转及范围冲突", async t => {
   const seen: Array<{ method?: string; url?: string; headers: IncomingHttpHeaders; body: string }> = [];
   let redirect = false;

@@ -101,7 +101,7 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
   const args = { format: 'csv', apiKey: randomUUID() };
   const hidden = randomUUID(), reasoning = randomUUID(), bearer = randomUUID();
   const logs: Json[] = [];
-  const firstIds = ['model:1', 'assistant:1', 'call:1', 'tool:1', 'result:1', 'model:2', 'assistant:2'];
+  const firstIds = ['model:1', 'assistant:1', 'call:1', 'tool:1', 'result:1', 'assistant:2', 'model:2', 'assistant:3'];
   let operationId: unknown;
   const baseUrl = await fixture(t, (req, body) => {
     assert.equal(req.headers.authorization, `Bearer ${hostToken}`);
@@ -195,7 +195,8 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
       case 1:
         assert.deepEqual(body.tools, [{ type: 'function', function: tool }]);
         return metered({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', reasoning_content: reasoning,
-          content: `<think>${hidden}</think>导出 ${modelToken} ${token}`,
+          content: JSON.stringify({ progress: { plan: [`<think>${hidden}</think>导出 ${modelToken} ${token}`],
+            purpose: '生成报表', todo: ['核实结果'] } }),
           tool_calls: [{ id: 'call-1', type: 'function', function: { name: tool.name, arguments: JSON.stringify(args) } }] } }] });
       case 2: {
         const receipt = messages.at(-1)!;
@@ -209,7 +210,7 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
       case 3: {
         // 续轮仅消费真实通知里的结果引用，不能重发上一轮的导出工具。
         assert.equal(body.tools, undefined);
-        assert.deepEqual(continuation.progress, progress);
+        assert.deepEqual(continuation.progress, { ...progress, plan: ['导出 … …'], todo: ['核实结果'] });
         assert.equal(continuation.wakeReason, 'ALL_SETTLED');
         const [event] = continuation.events as Json[];
         assert.ok(event.eventId);
@@ -240,11 +241,19 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
   await a.runtime.tick();
   assert.deepEqual(logs.map(log => log.id), firstIds);
   assert.equal(logs[0].content, 'offline-model');
-  assert.match(String(logs[1].content), /^导出/u);
+  const plan = JSON.parse(String(logs[1].content));
+  assert.equal(plan.action, 'PLAN');
+  assert.equal(plan.summaryMissing, false);
+  assert.match(plan.progress.plan[0], /^导出/u);
   assert.deepEqual(JSON.parse(String(logs[2].content)), { format: args.format });
   assert.equal(logs[3].content, 'TOOL_START');
   assert.match(String(logs[4].content), /^已受理/u);
-  assert.equal(JSON.parse(String(logs[6].content)).action, 'WAIT');
+  const receipt = JSON.parse(String(logs[5].content));
+  assert.equal(receipt.action, 'RECEIPT');
+  assert.equal(receipt.kind, 'ACCEPTED');
+  assert.equal(receipt.callId, logs[2].callId);
+  assert.deepEqual(receipt.taskIds, [fact.taskId]);
+  assert.equal(JSON.parse(String(logs[7].content)).action, 'WAIT');
   assert.equal((await request(b.url, 'GET')).status, 'WAITING');
   assert.equal(subscriptions.length, 1);
   const [spec] = subscriptions;

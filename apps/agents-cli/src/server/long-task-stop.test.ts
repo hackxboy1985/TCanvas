@@ -269,7 +269,7 @@ test('核账按128项分批，已失败任务事实由模型续轮处理', async
     }
     const checked = input.continuation.checkedOperations;
     assert.ok(Array.isArray(checked) && checked.length===129 && checked[0].tasks[0].status==='FAILED');
-    return {decision:{action:'WAIT_USER',question:'q'},taskIds:[]};
+    return {decision:{ action: 'WAIT', wait: { mode: 'TIMER', timeoutSeconds: 1 } },taskIds:[]};
   };
   host.inspect = async (_,body) => {
     const batch = body.operations as typeof operations;
@@ -278,7 +278,7 @@ test('核账按128项分批，已失败任务事实由模型续轮处理', async
   };
   await a.start(scope,args); await a.tick(); await a.tick(); await a.tick();
   assert.deepEqual(batches,[128,1]);
-  assert.equal((await a.get(scope)).status,'WAITING_USER');
+  assert.equal((await a.get(scope)).status,'WAITING_TIMER');
 });
 
 test('审计请求尚未返回时，同一副本可领取正常任务且不会重复预留同条通知', async () => {
@@ -294,10 +294,10 @@ test('审计请求尚未返回时，同一副本可领取正常任务且不会�
   await entered;
   try {
     const other = { ...scope, runId: 'next' };
-    host.execute = async () => ({ decision: { action: 'WAIT_USER', question: 'q' }, taskIds: [] });
+    host.execute = async () => ({ decision: { action: 'WAIT', wait: { mode: 'TIMER', timeoutSeconds: 1 } }, taskIds: [] });
     await a.start(other, { ...args, requestId: 'next' });
     await a.tick();
-    assert.equal((await a.get(other)).status, 'WAITING_USER');
+    assert.equal((await a.get(other)).status, 'WAITING_TIMER');
     await a.flushOutcomes();
     assert.equal(unknowns.length, 1);
   } finally { release(); await sending; }

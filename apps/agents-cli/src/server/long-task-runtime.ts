@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult } from "./long-task-types.js";
+import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult, WaitReason } from "./long-task-types.js";
 import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
 import { CommittedDelivery, failureCode, outcome, type Outcome } from "./long-task-stop.js";
@@ -8,9 +8,9 @@ import { inspectOperations, type Trace, type Tracking, type Operation } from "./
 type Config = { owner: string; leaseMs: number; retryMs: number; batch: number; maxTurns?: number; maxSteps?: number };
 type Fact = { taskId: string; factId: string; eventId: string; fact: Json };
 type State = Json & { start: Json; sessionId: string; tasks: string[]; facts: Fact[]; processed: string[];
-  receipts: {id: string; digest: string}[]; progress?: Json; wait?: Json; pending?: string[];
+  receipts: {id: string; digest: string}[]; progress?: Json; safeProgress?: Json; wait?: Json; pending?: string[];
   trace?: Trace; checking?: Tracking; checkedOperations?: Json[]; stopRetries?: number;
-  challengeId?: string; evidence?: Json; deliveryId?: string; errorCode?: string; result?: Json };
+  evidence?: Json; deliveryId?: string; errorCode?: string; result?: Json };
 const final = new Set<Status>(["SUCCESS", "FAILED", "CANCELLED"]);
 const obj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
@@ -20,6 +20,30 @@ const digest = (body: Json) => createHash("sha256").update(JSON.stringify(body, 
 const canonical = (value: unknown): string => JSON.stringify(value ?? null, (_, v: unknown) =>
   obj(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 const state = (row: Row) => row.data as State;
+
+/** 只根据当前状态和已校验的订阅模式投影，避免停止后仍显示旧等待。 */
+function waitReason(row: Row): WaitReason | undefined {
+  if (row.status === "WAITING_TIMER") return "TIMER";
+  if (row.status === "CHECKING") return "OPERATION_CHECK";
+  if (row.status !== "REGISTERING" && row.status !== "WAITING") return;
+  const mode = state(row).wait?.mode;
+  if (mode === "ALL") return "TASK_ALL";
+  if (mode === "ANY") return "TASK_ANY";
+}
+
+/** 只从脱敏投影接续结构化计划；未上报的字段沿用上轮，显式空数组清空清单。 */
+function recoveryProgress(previous?: Json, current?: Json): Json | undefined {
+  const progress: Json = {};
+  for (const source of [previous, current]) {
+    if (!source) continue;
+    for (const key of ["plan", "todo"]) {
+      const list = source[key];
+      if (Array.isArray(list) && list.every(nonempty)) progress[key] = [...list];
+    }
+    if (nonempty(source.status)) progress.status = source.status;
+  }
+  return Object.keys(progress).length ? progress : undefined;
+}
 
 /** 交付回读只接受原交付号、明确已验收及非空结构化真实结果。 */
 function committedResult(error: unknown, expected: unknown): Json | undefined {
@@ -33,6 +57,8 @@ function committedResult(error: unknown, expected: unknown): Json | undefined {
 /** 整单控制器只保存服务端配置；每次状态迁移基于共享快照。 */
 export class LongTaskRuntime implements RunCommands {
   private readonly defaults: RunLimits;
+  private readonly active = new Map<string, Promise<boolean>>();
+  private scanning = false;
 
   constructor(private store: RunStore, private host: HostPort, private config: Config) {
     this.defaults = runLimits({ maxSteps: config.maxSteps, maxTurns: config.maxTurns });
@@ -49,8 +75,8 @@ export class LongTaskRuntime implements RunCommands {
   private view(scope: Scope, row: Row): Json {
     const d = state(row);
     return { runId: scope.runId, sessionId: d.sessionId, status: row.status, revision: row.revision, claim: row.claim,
-      attemptId: row.attemptId, trace: d.trace, sealPending: d.sealPending,
-      challengeId: d.challengeId, question: d.question, errorCode: row.status === "STOPPING" && d.stopReason !== "CANCELLED" ? d.stopReason : d.errorCode,
+      attemptId: row.attemptId, trace: d.trace, sealPending: d.sealPending, waitReason: waitReason(row),
+      errorCode: row.status === "STOPPING" && d.stopReason !== "CANCELLED" ? d.stopReason : d.errorCode,
       result: row.status === "SUCCESS" ? d.result : undefined };
   }
 
@@ -70,11 +96,12 @@ export class LongTaskRuntime implements RunCommands {
     if (!previous) {
       const now = await this.store.now(scope);
       if (!Number.isSafeInteger(deadline) || deadline <= now) throw new Error("INVALID_DEADLINE");
-      const recovery = await this.recoverySession(scope, body, deadline);
+      const recovery = await this.recoverySession(scope, body, deadline, now);
       const sessionId = recovery?.sessionId ?? scope.runId;
       const limits = recovery?.limits ?? runLimits(body.limits, this.defaults);
       this.host.checkBudget?.(limits);
       const data: State = { start: { ...body, limits }, sessionId, tasks: [], facts: [], processed: [], receipts: [] };
+      if (recovery?.progress) data.progress = data.safeProgress = recovery.progress;
       await this.store.create(scope, { status: "READY", revision: 1, claim: recovery?.claim ?? 0, dueAt: now, deadline,
         owner: "", attemptId: "", leaseUntil: 0, data });
     }
@@ -91,8 +118,8 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   /** 显式恢复只关联同 scope/goal/input 的旧 FAILED 执行；只读旧快照，不复制授权/已处理事件/输出。 */
-  private async recoverySession(scope: Scope, body: Json, deadline: number)
-      : Promise<{ sessionId: string; claim: number; limits: RunLimits } | null> {
+  private async recoverySession(scope: Scope, body: Json, deadline: number, now: number)
+      : Promise<{ sessionId: string; claim: number; limits: RunLimits; progress?: Json } | null> {
     if (body.recoveryOf === undefined || body.recoveryOf === null) return null;
     const oldRunId = body.recoveryOf;
     if (!nonempty(oldRunId) || oldRunId === scope.runId) throw new Error("INVALID_RECOVERY");
@@ -110,15 +137,24 @@ export class LongTaskRuntime implements RunCommands {
         canonical(oldStart.inputRefs) !== canonical(body.inputRefs) ||
         canonical(limits) !== canonical(runLimits(body.limits, limits)) ||
         canonical(oldStart.expectedDelivery) !== canonical(body.expectedDelivery)) throw new Error("INVALID_RECOVERY");
-    if (!Number.isSafeInteger(deadline) || deadline > old.deadline) throw new Error("INVALID_RECOVERY");
+    // 与 start 共用存储时钟：新截止已校验为未来，原单超时失败且无待确认封权时才允许续期。
+    const canExtend = state(old).errorCode === "DEADLINE" && old.deadline <= now && old.data.sealPending !== true;
+    if (!Number.isSafeInteger(old.deadline) || (deadline > old.deadline && !canExtend)) throw new Error("INVALID_RECOVERY");
     if (old.claim >= limits.maxTurns) throw new Error("TURN_LIMIT");
-    return { sessionId: state(old).sessionId, claim: old.claim, limits };
+    return { sessionId: state(old).sessionId, claim: old.claim, limits, progress: recoveryProgress(state(old).safeProgress) };
   }
 
   async get(scope: Scope) { return this.view(scope, await this.read(scope)); }
 
   private async move(scope: Scope, row: Row, status: Status, dueAt: number, changes: Json = {}, notice?: Outcome) {
-    const next = { ...row, revision: row.revision + 1, status, dueAt, data: { ...row.data, ...changes } };
+    const data = { ...row.data, ...changes };
+    // 离开执行态时跟踪记录会被清除；中断、失租与核对也要在同一次 CAS 接续最近计划。
+    const checkpoint = row.status === "RUNNING" && row.tracking?.safeProgress;
+    if (checkpoint && !("safeProgress" in changes)) {
+      data.safeProgress = recoveryProgress(state(row).safeProgress, checkpoint);
+      data.progress = { ...state(row).progress, ...checkpoint };
+    }
+    const next = { ...row, revision: row.revision + 1, status, dueAt, data };
     return await this.store.save(scope, row, next, notice) ? next : null;
   }
 
@@ -260,18 +296,9 @@ export class LongTaskRuntime implements RunCommands {
     await this.move(scope,row,"FAILED",0,{errorCode:reason,trace},event);
   }
 
-  async reply(scope: Scope, body: Json) {
-    const row = await this.read(scope);
-    if (row.data.replyDigest === digest(body)) return this.view(scope,row);
-    if (row.status !== "WAITING_USER" || body.expectedRevision !== row.revision || body.challengeId !== row.data.challengeId)
-      throw new Error("CONFLICT");
-    if (!nonempty(body.replyId) || !nonempty(body.answerRef) ||
-        Object.keys(body).some(key => !["replyId", "challengeId", "answerRef", "expectedRevision"].includes(key)))
-      throw new Error("INVALID_REPLY");
-    const next = await this.move(scope,row,"READY",await this.store.now(scope),{userReply:body,replyDigest:digest(body),
-      challengeId:undefined, question:undefined,wakeReason:"USER_REPLY"});
-    if (!next) throw new Error("CONFLICT");
-    return this.view(scope,next);
+  /** 后台任务不接受回复授权，旧挑战也不得转回可执行状态。 */
+  async reply(_scope: Scope, _body: Json): Promise<Json> {
+    throw new Error("CONFLICT");
   }
 
   private async accept(scope:Scope,row:Row,result:TurnResult,delivered:string[]) {
@@ -282,8 +309,15 @@ export class LongTaskRuntime implements RunCommands {
       throw new Error("INVALID_CONFIRMATION");
     const processed = [...d.processed,...ids];
     const tasks = [...new Set([...d.tasks,...result.taskIds])];
-    const progress = out.progress ?? d.progress;
-    const work = {tasks,progress,processed,userReply:undefined,wakeReason:undefined,output:out};
+    const checkpoint = row.tracking?.safeProgress;
+    const safeProgress = recoveryProgress(recoveryProgress(d.safeProgress, checkpoint), result.safeProgress);
+    // 只补安全计划与待办，当前决策的自定义字段和显式空数组优先。
+    const current = out.progress ?? d.progress;
+    const progress = safeProgress && (safeProgress.plan || safeProgress.todo) && (current == null || obj(current))
+      ? { ...(safeProgress.plan ? { plan: safeProgress.plan } : {}), ...(safeProgress.todo ? { todo: safeProgress.todo } : {}),
+          ...(out.progress == null ? { ...current, ...checkpoint } : current) }
+      : current;
+    const work = {tasks,progress,safeProgress,processed,userReply:undefined,wakeReason:undefined,output:out};
     if (out.action === "WAIT" && obj(out.wait)) {
       const wait = out.wait;
       const draftError = waitDraftError(wait, tasks);
@@ -296,13 +330,11 @@ export class LongTaskRuntime implements RunCommands {
       const targets = Array.isArray(wait.taskIds) ? wait.taskIds : [];
       const excluded = wait.mode !== "ANY" ? [] : d.facts.filter(f => processed.includes(f.eventId) && targets.includes(f.taskId)).map(f => f.factId);
       const spec = prepareWait(scope,randomUUID(),wait,tasks,excluded,String(d.start.scopeRef),now,row.deadline);
-      const reg = await this.move(scope,row,"REGISTERING",now,{tasks,progress,wait:spec,pending:processed,
+      const reg = await this.move(scope,row,"REGISTERING",now,{tasks,progress,safeProgress,wait:spec,pending:processed,
         output:out,userReply:undefined,wakeReason:undefined});
       if (reg) await this.register(scope,reg);
       return;
     }
-    if (out.action === "WAIT_USER" && nonempty(out.question))
-      return this.move(scope,row,"WAITING_USER",0,{...work,question:out.question,challengeId:randomUUID()});
     if (out.action === "COMPLETE" && obj(out.evidence)) {
       const verifying = await this.move(scope,row,"VERIFYING",now,{...work,evidence:out.evidence,deliveryId:randomUUID(),deliveryRejected:false});
       if (verifying) await this.verify(scope,verifying);
@@ -353,10 +385,8 @@ export class LongTaskRuntime implements RunCommands {
     const events = d.facts.filter(f => !d.processed.includes(f.eventId)).map(f => ({...f.fact,eventId:f.eventId}));
     const deliveredEventIds = events.map(e=>e.eventId);
     const control = new AbortController();
-    let renewing = false;
-    const lease = setInterval(async () => {
-      if (renewing) return;
-      renewing = true;
+    let renewing: Promise<void> | undefined;
+    const renew = async () => {
       try {
         if (!await this.store.renew(scope,row,this.config.leaseMs)) {
           console.error('LONG_TASK_LEASE_RENEW_REJECTED', row.claim, row.attemptId, row.leaseUntil);
@@ -365,25 +395,34 @@ export class LongTaskRuntime implements RunCommands {
       } catch (error) {
         console.error('LONG_TASK_LEASE_RENEW_ERROR', error instanceof Error ? error.message : String(error));
         control.abort();
-      } finally { renewing = false; }
+      }
+    };
+    const lease = setInterval(() => {
+      renewing ??= renew().finally(() => { renewing = undefined; });
     },Math.max(1,Math.floor(this.config.leaseMs/3)));
     try {
       const result = await this.host.execute({ scope,sessionId:d.sessionId,start:d.start,attemptId:row.attemptId,
         claimVersion:row.claim,deadlineAt:new Date(row.deadline).toISOString(),signal:control.signal,
-        track: async tracking => {
-          if (!await this.store.track(scope,row,tracking)) throw new Error("TRACK_LOST");
-          row.tracking = tracking;
+        track: async (tracking, plan) => {
+          // 只附加已确认的公开计划，不改变在途操作集合，也不触发额外领取。
+          const safeProgress = recoveryProgress(row.tracking?.safeProgress, plan);
+          const checkpoint = safeProgress ? { ...tracking, safeProgress } : tracking;
+          if (!await this.store.track(scope,row,checkpoint)) throw new Error("TRACK_LOST");
+          row.tracking = checkpoint;
         },
         continuation:{progress:d.progress,events,deliveredEventIds,taskIds:d.tasks,
           checkedOperations:d.checkedOperations,
           remainingTaskIds:d.remainingTaskIds,unknownTaskIds:d.unknownTaskIds, wakeReason:d.wakeReason,
-          userReply:d.userReply,missingCriteria:d.missingCriteria,missingEvidence:d.missingEvidence,output:d.output} });
+          missingCriteria:d.missingCriteria,missingEvidence:d.missingEvidence,output:d.output} });
       if (!control.signal.aborted) await this.accept(scope,row,result,deliveredEventIds);
     } catch (err) {
       const code = failureCode(err) ?? (err instanceof Error && err.message.startsWith("SESSION_EVENT_")
         ? "SESSION_EVENT_FAILED" : "TURN_FAILED");
       await this.settleFailure(scope,row,code);
-    } finally { clearInterval(lease); }
+    } finally {
+      clearInterval(lease);
+      await renewing;
+    }
   }
 
   /** 异常自报失败必须基于新快照：同 revision/claim/owner/attempt 且仍 IN_FLIGHT 才 CAS，不放宽扫描器快照保护。 */
@@ -478,7 +517,7 @@ export class LongTaskRuntime implements RunCommands {
     const report = this.host.outcome;
     if (!report) return;
     const entries = await this.store.pendingOutcomes(this.config.batch, this.config.retryMs);
-    await Promise.all(entries.map(async entry => {
+    const deliveries = await Promise.allSettled(entries.map(async entry => {
       try {
         const { event, scope } = entry;
         const retrySeal = async () => {
@@ -512,6 +551,8 @@ export class LongTaskRuntime implements RunCommands {
         console.error("LONG_TASK_OUTCOME_UNCONFIRMED", entry.event.eventId);
       }
     }));
+    const failure = deliveries.find(result => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
 
   private async advance(scope:Scope) {
@@ -520,6 +561,11 @@ export class LongTaskRuntime implements RunCommands {
     const now = await this.store.now(scope);
     if (row.status === "STOPPING") {
       if (row.dueAt <= now) await this.finishStop(scope,row);
+      return;
+    }
+    // 旧等待及已由旧回复排队的任务只能封权失败，不可续费执行或作为截止超时唤醒。
+    if (row.status === "WAITING_USER" || (row.status === "READY" && row.data.wakeReason === "USER_REPLY")) {
+      await this.stop(scope,row,"INVALID_DECISION",{question:undefined,challengeId:undefined,userReply:undefined});
       return;
     }
     if (now >= row.deadline && !row.data.committed) {
@@ -547,10 +593,42 @@ export class LongTaskRuntime implements RunCommands {
     }
   }
 
-  /** 批量上限来自服务端，并行任务相互隔离；运行失败保留运行记录。 */
+  /** 串行扫描，但只占用尚未释放的执行槽；活跃任务仍可能出现在非消费式到期索引中。 */
+  private async scan(signal?: AbortSignal): Promise<Promise<boolean>[]> {
+    if (this.scanning || signal?.aborted || this.active.size >= this.config.batch) return [];
+    this.scanning = true;
+    try {
+      const due = await this.store.due(this.config.batch);
+      const started: Promise<boolean>[] = [];
+      for (const scope of due) {
+        if (signal?.aborted || this.active.size >= this.config.batch) break;
+        const key = JSON.stringify([scope.providerId, scope.tenantId, scope.runId]);
+        if (this.active.has(key)) continue;
+        const work = this.advance(scope).then(() => true, () => {
+          // 仅记录可关联的作用域摘要，不输出异常原文或租户信息。
+          console.error("LONG_TASK_ADVANCE_FAILED", createHash("sha256").update(key).digest("hex"));
+          return false;
+        }).finally(() => { this.active.delete(key); });
+        this.active.set(key, work);
+        started.push(work);
+      }
+      return started;
+    } finally { this.scanning = false; }
+  }
+
+  /** 周期调度只等扫描完成，任务由在途表持有，下一次扫描可补空位。 */
+  async dispatch(signal?: AbortSignal): Promise<void> {
+    await this.scan(signal);
+  }
+
+  /** 停止排程并等待扫描结束后调用，此时不会再产生新任务。 */
+  async drain(): Promise<void> {
+    await Promise.all(this.active.values());
+  }
+
+  /** 单次推进等待本次派发的任务，向调用者报告失败。 */
   async tick(): Promise<void> {
-    const due = await this.store.due(this.config.batch);
-    const results = await Promise.allSettled(due.map(s => this.advance(s)));
-    if (results.some(r => r.status === "rejected")) throw new Error("LONG_TASK_TICK_FAILED");
+    const results = await Promise.all(await this.scan());
+    if (results.includes(false)) throw new Error("LONG_TASK_TICK_FAILED");
   }
 }

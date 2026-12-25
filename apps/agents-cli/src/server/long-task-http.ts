@@ -22,6 +22,7 @@ export function longTaskCheckpointKey(chatToken: string): string {
 }
 
 const MAX_BYTES = 1024 * 1024;
+const MAX_STATUS_RUNS = 100;
 const API_ROOT = "/internal/background-long";
 export const HOST_ROOT = "/api/lens/background-long";
 const RUN_ROOT = API_ROOT + "/";
@@ -156,7 +157,30 @@ const STATUS = new Map([
   ["CONFLICT", 409], ["TURN_LIMIT", 409], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
 ]);
 
-/** 仅对固定路由开放命令；查询不读正文、不触发任何写入。 */
+/** 同一认证范围内只读批查；只忽略不存在的记录，不外发轨迹、结果等详情。 */
+async function statuses(commands: RunCommands, scope: Scope, body: Json) {
+  const { runIds } = body;
+  if (!Array.isArray(runIds) || !runIds.length || runIds.length > MAX_STATUS_RUNS ||
+      !runIds.every((id: unknown): id is string => typeof id === "string" && ID.test(id))) {
+    throw new Error("INVALID_RUN_IDS");
+  }
+  if (runIds[0] !== scope.runId) throw new Error("FORBIDDEN");
+  const runs = await Promise.all([...new Set(runIds)].map(async runId => {
+    const target = { ...scope, runId };
+    try {
+      const row = await commands.get(target);
+      checkScope(target, row);
+      const { sessionId, status, revision, attemptId, errorCode, waitReason } = row;
+      return { runId, sessionId, status, revision, attemptId, errorCode, waitReason };
+    } catch (error) {
+      if (error instanceof Error && error.message === "NOT_FOUND") return null;
+      throw error;
+    }
+  }));
+  return { runs: runs.filter(row => row !== null) };
+}
+
+/** 仅对固定路由开放命令；单查和批查均不触发写入。 */
 export function createRunHandler(commands: RunCommands, peers: Peer[]) {
   const routes = bindings(peers);
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
@@ -171,7 +195,7 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       try { runId = decodeURIComponent(rawId); } catch { throw new Error("INVALID_PATH"); }
       if (!ID.test(runId)) throw new Error("INVALID_PATH");
       const scope = authenticate(req, routes, runId);
-      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies", "reconcile", "check-limits"].includes(action))) {
+      if (extra !== undefined || (action !== undefined && !["wake", "cancel", "replies", "reconcile", "check-limits", "statuses"].includes(action))) {
         throw new Error("NOT_FOUND");
       }
       if (action === undefined && req.method === "GET") {
@@ -186,6 +210,10 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
       }
       const body = await readObject(req.iterator({ destroyOnReturn: false }), action === undefined || action === "check-limits");
       checkScope(scope, body);
+      if (action === "statuses") {
+        res.end(JSON.stringify(await statuses(commands, scope, body)));
+        return true;
+      }
       const command = action === "check-limits" ? "checkLimits"
         : action === undefined ? "start" : action === "wake" ? "wake" : action === "cancel" ? "cancel"
         : action === "reconcile" ? "reconcile" : "reply";
