@@ -23,7 +23,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** 两种授权均限制工具形状，只提取模型协议和历史投影字段。 */
-function definition(entry: Record<string, unknown>): RemoteToolDefinition | undefined {
+export function definition(entry: Record<string, unknown>): RemoteToolDefinition | undefined {
   const { name, description, parameters } = entry;
   if (typeof name !== "string" || name === todoName || !/^[a-zA-Z0-9_-]{1,64}$/u.test(name)
       || typeof description !== "string" || !description.trim() || !record(parameters) || parameters.type !== "object") return undefined;
@@ -32,39 +32,6 @@ function definition(entry: Record<string, unknown>): RemoteToolDefinition | unde
   if (historyPlaceholder !== undefined && (typeof historyPlaceholder !== "string" || !historyPlaceholder.trim())) return undefined;
   return { name, description, parameters, ...(historyPolicy ? { historyPolicy } : {}),
     ...(historyPlaceholder ? { historyPlaceholder: historyPlaceholder.trim() } : {}) };
-}
-
-/** 回调地址和凭证只取部署配置；静态授权与模板签名互斥。 */
-export function backgroundTools(env: NodeJS.ProcessEnv): ToolPolicy | null | undefined {
-  const endpoint = env.AGENTS_BACKGROUND_TOOL_URL;
-  const authToken = env.AGENTS_BACKGROUND_TOOL_TOKEN?.trim();
-  const raw = env.AGENTS_BACKGROUND_TOOLS;
-  const flag = env.AGENTS_BACKGROUND_TEMPLATE_GRANTS;
-  if (flag !== undefined && flag !== "true" && flag !== "false") return null;
-  if (flag !== "true" && endpoint === undefined && authToken === undefined && raw === undefined) return undefined;
-  if (!endpoint || !authToken || !URL.canParse(endpoint)) return null;
-  const url = new URL(endpoint);
-  const local = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((!local && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return null;
-  if (flag === "true") {
-    if (raw !== undefined || !env.AGENTS_BACKGROUND_TOOL_TOKEN) return null;
-    return { mode: "template", endpoint: url.href, authToken, signingKey: env.AGENTS_BACKGROUND_TOOL_TOKEN };
-  }
-  if (!raw) return null;
-  const tools = new Map<string, StaticTool>();
-  try {
-    const entries: unknown = JSON.parse(raw);
-    if (!Array.isArray(entries) || !entries.length) return null;
-    for (const entry of entries) {
-      if (!record(entry)) return null;
-      const tool = definition(entry);
-      const { skills } = entry;
-      if (!tool || tools.has(tool.name) || !Array.isArray(skills) || !skills.length
-          || !skills.every((s: unknown) => typeof s === "string" && s.trim())) return null;
-      tools.set(tool.name, { definition: tool, skills });
-    }
-    return { mode: "static", endpoint: url.href, authToken, tools };
-  } catch { return null; }
 }
 
 type ToolRequest = {

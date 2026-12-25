@@ -1,4 +1,5 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { isIPv4 } from "node:net";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readEnvelope, maxResponseBytes } from "./background-response.js";
 import { RedisReceipts } from "./background-redis.js";
 import { BackgroundReceipts, type StoredReceipt } from "./background-receipts.js";
@@ -12,7 +13,7 @@ import { executeRemoteTool, toolHistoryFields } from "../core/tools/remote.js";
 import { CheckpointCipher } from "./background-checkpoint.js";
 import type { TodoItem } from "../core/planner/todo.js";
 import type { Message, ToolCall } from "../types/index.js";
-import { backgroundTools, resolveTools, parseCalls, modelMessage, type ToolPolicy, type ResolvedTools } from "./background-tools.js";
+import { resolveTools, parseCalls, modelMessage, type ToolPolicy, type ResolvedTools } from "./background-tools.js";
 
 // 不加载聊天配置、工作区、持久化会话和通用本地工具注册表。
 const root = "/internal/background/runs";
@@ -84,21 +85,38 @@ async function restore(store: Store, row: StoredReceipt, retentionMs: number,
   if (saved.status === "RUNNING") throw new Error("RECEIPT_CONFLICT");
   return saved;
 }
-type Config = { token: string; url: string; apiKey: string; models: Set<string>; policy?: ToolPolicy };
+type Config = { token: string; url: string; apiKey: string; models?: Set<string>; policy?: ToolPolicy; shared?: boolean };
 
-function config(env: NodeJS.ProcessEnv): Config | undefined {
-  const token = env.AGENTS_BACKGROUND_TOKEN?.trim();
-  const apiKey = env.AGENTS_BACKGROUND_API_KEY?.trim();
-  const models = new Set(env.AGENTS_BACKGROUND_MODELS?.split(",").map((value) => value.trim()).filter(Boolean));
-  const endpoint = env.AGENTS_BACKGROUND_MODEL_URL;
-  if (!token || !apiKey || token === apiKey || !endpoint || !models.size) return undefined;
-  if (!URL.canParse(endpoint)) return undefined;
-  const url = new URL(endpoint);
-  const loopback = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((!loopback && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return undefined;
-  const policy = backgroundTools(env);
-  if (policy === null || (policy && [token, apiKey].includes(policy.authToken))) return undefined;
-  return { token, apiKey, models, url: url.href, policy };
+/** 明文 HTTP 仅允许回环、私网 IP 和部署约定的 Docker、ALB 主机。 */
+function trustedHttpHost(host: string): boolean {
+  if (host === "localhost" || host === "[::1]" || host === "host.docker.internal") return true;
+  if (host.endsWith(".alb.aliyuncsslbintl.com")) return true;
+  if (!isIPv4(host)) return false;
+  const [first, second] = host.split(".").map(Number);
+  return first === 127 || first === 10 || (first === 192 && second === 168)
+    || (first === 172 && second >= 16 && second <= 31);
+}
+
+/** 后台仅连接聊天的 Lens 代理，保留反向代理的上下文路径。 */
+function sharedConfig(env: NodeJS.ProcessEnv, chatToken?: string): Config | undefined {
+  const token = chatToken?.trim();
+  const apiKey = env.AGENTS_API_KEY?.trim();
+  const apiBase = env.AGENTS_API_BASE_URL?.trim().replace(/\/+$/u, "");
+  const suffix = "/api/canvas/agent/llm/v1";
+  if (!token || !apiKey || !apiBase || !/^https?:\/\/[^/]+\//iu.test(apiBase)
+      || /[?#@\\\s]/u.test(apiBase) || !URL.canParse(apiBase)) return undefined;
+  const url = new URL(apiBase);
+  if (!url.pathname.endsWith(suffix) || url.username || url.password
+      || (url.protocol !== "https:" && !trustedHttpHost(url.hostname))) return undefined;
+  const endpoint = new URL(url);
+  endpoint.pathname = url.pathname.slice(0, -suffix.length) + "/api/lens/background-agent/tools/execute";
+  // 与 Java 保持一致：按用途派生，授权签名使用小写十六进制字符串作为密钥。
+  const derive = (purpose: "service" | "callback" | "grant") =>
+    createHmac("sha256", token).update("lens-background-v1:" + purpose, "utf8").digest("hex");
+  const policy: ToolPolicy = {
+    mode: "template", endpoint: endpoint.href, authToken: derive("callback"), signingKey: derive("grant"),
+  };
+  return { token: derive("service"), apiKey, url: url.href + "/chat/completions", policy, shared: true };
 }
 
 function object(value: unknown): value is ObjectData {
@@ -126,7 +144,7 @@ function valid(value: unknown, settings: Config): value is Submission {
     && typeof skill === "string" && /^[a-zA-Z0-9._-]{1,128}@v[1-9][0-9]{0,8}$/u.test(skill)
     && typeof rules === "string" && rules.trim().length > 0 && rules.length <= 65536
     && packageDigest === hash(skill + "\n" + rules).toString("hex") && object(input)
-    && typeof model === "string" && settings.models.has(model)
+    && typeof model === "string" && model.trim().length > 0 && (settings.models === undefined || settings.models.has(model))
     && (maxTokens === undefined || (typeof maxTokens === "number" && Number.isSafeInteger(maxTokens) && maxTokens > 0))
     && typeof deadlineAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(deadlineAt)
     && Number.isFinite(Date.parse(deadlineAt));
@@ -204,7 +222,7 @@ async function persist(run: Run) {
   run.previous = row.receiptJson;
 }
 
-async function execute(run: Run, data: Submission, settings: Config, resolved: ResolvedTools, fetcher: typeof fetch): Promise<void> {
+async function execute(run: Run, data: Submission, settings: Config, resolved: ResolvedTools, fetcher: typeof fetch, chatToken?: string): Promise<void> {
   const { definitions: tools, remote, todo } = resolved;
   if (todo && run.progress?.todos) todo.manager.update(run.progress.todos);
   const deadline = Date.parse(data.deadlineAt);
@@ -237,7 +255,8 @@ async function execute(run: Run, data: Submission, settings: Config, resolved: R
   const signal = run.controller.signal;
   const report = data.sessionId && policy ? sessionEvents(
     { attemptId, claimVersion, scope, skill, packageDigest, sessionId: data.sessionId }, policy, fetcher, signal,
-    [settings.token, settings.apiKey, data.toolSignature ?? "", data.toolGrant ?? ""],
+    [settings.token, settings.apiKey, chatToken ?? "", policy.mode === "template" ? policy.signingKey : "",
+      data.toolSignature ?? "", data.toolGrant ?? ""],
   ) : undefined;
   const ids = new Set(messages.flatMap(message => message.toolCalls?.map(call => call.id) ?? []));
   const completedTurns = messages.filter(message => message.role === "assistant").length;
@@ -416,12 +435,26 @@ async function execute(run: Run, data: Submission, settings: Config, resolved: R
   }
 }
 
+/** 普通聊天的共享 Redis 不改变本地能力；显式配置专用回执或检查点时隔离本地资源。 */
+export function hasPrivateBackgroundData(env: NodeJS.ProcessEnv): boolean {
+  return env.AGENTS_BACKGROUND_RECEIPT_DB !== undefined || env.AGENTS_BACKGROUND_CHECKPOINT_KEY !== undefined;
+}
+
 /** 每个 HTTP 服务仅创建一次。未匹配时交给原路由，后台请求绝不进入聊天鉴权及会话链路。 */
 export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch, chatToken?: string) {
-  const configured = config(env);
-  // 聊天鉴权配置错误时也不能让聊天令牌获得后台访问权限。
-  const settings = chatToken && configured && [configured.token, configured.apiKey, configured.policy?.authToken].includes(chatToken)
-    ? undefined : configured;
+  return createConfiguredBackgroundHandler(env, fetcher, sharedConfig(env, chatToken), chatToken?.trim());
+}
+
+/** 显式注入已解析的设置，便于独立验证调度、授权及持久化行为。 */
+export function createConfiguredBackgroundHandler(
+  env: NodeJS.ProcessEnv, fetcher: typeof fetch, configured: Config | undefined, chatToken?: string,
+) {
+  const signingKey = configured?.policy?.mode === "template" ? configured.policy.signingKey : undefined;
+  const credentials = [configured?.token, configured?.policy?.authToken, signingKey];
+  // 共享模式的模型代理沿用原聊天 API Key，后台三种凭证则必须独立。
+  const settings = configured && !credentials.includes(configured.apiKey)
+    && !(chatToken && (credentials.includes(chatToken) || (!configured.shared && configured.apiKey === chatToken)))
+    ? configured : undefined;
   const dbPath = env.AGENTS_BACKGROUND_RECEIPT_DB;
   const secret = env.AGENTS_BACKGROUND_CHECKPOINT_KEY;
   const redisUrl = env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim();
@@ -434,7 +467,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
   if (settings && persistent) {
     try {
       if (secret !== undefined) {
-        if ([settings.token, settings.apiKey, settings.policy?.authToken, chatToken].includes(secret)) throw new Error("KEY_REUSED");
+        if ([...credentials, settings.apiKey, chatToken].includes(secret)) throw new Error("KEY_REUSED");
         cipher = new CheckpointCipher(secret);
       }
       if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86400 || !prefix) throw new Error("INVALID_RECEIPT_CONFIG");
@@ -463,7 +496,7 @@ export function createBackgroundHandler(env: NodeJS.ProcessEnv = process.env, fe
         run.controller.abort();
       }
     }, 4000).unref() : undefined;
-    const task = execute(run, data, settings!, tools, fetcher)
+    const task = execute(run, data, settings!, tools, fetcher, chatToken)
       .catch(() => finish(run, "UNKNOWN", "RUN_ERROR"))
       .finally(() => {
         clearInterval(heartbeat);

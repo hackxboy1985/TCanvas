@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ import { CheckpointCipher } from "./background-checkpoint.js";
 import { longFetch } from "./background-fetch.js";
 import { createTodoTool } from "../core/tools/todo.js";
 import { TodoManager } from "../core/planner/todo.js";
-import { backgroundTools, parseCalls, resolveTools } from "./background-tools.js";
-import { createBackgroundHandler } from "./background-runs.js";
+import { definition, parseCalls, resolveTools, type ToolPolicy } from "./background-tools.js";
+import { createBackgroundHandler, createConfiguredBackgroundHandler } from "./background-runs.js";
 
 const config = {
   AGENTS_BACKGROUND_TOKEN: "test-service",
@@ -31,9 +31,63 @@ function task(attemptId = "one") {
     packageDigest: createHash("sha256").update(skill + "\n" + rules).digest("hex") };
 }
 
-/** 只在回环接口创建临时测试服务器，模型传输全部由内存替身接管。 */
+/** 原独立配置仅用于构造静态工具、模板及持久库测试夹具，不经过生产配置入口。 */
+function backgroundTools(env: NodeJS.ProcessEnv): ToolPolicy | null | undefined {
+  const endpoint = env.AGENTS_BACKGROUND_TOOL_URL;
+  const authToken = env.AGENTS_BACKGROUND_TOOL_TOKEN?.trim();
+  const raw = env.AGENTS_BACKGROUND_TOOLS;
+  const flag = env.AGENTS_BACKGROUND_TEMPLATE_GRANTS;
+  if (flag !== undefined && flag !== "true" && flag !== "false") return null;
+  if (flag !== "true" && endpoint === undefined && authToken === undefined && raw === undefined) return undefined;
+  if (!endpoint || !authToken || !URL.canParse(endpoint)) return null;
+  const url = new URL(endpoint);
+  const local = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((!local && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return null;
+  if (flag === "true") {
+    if (raw !== undefined || !env.AGENTS_BACKGROUND_TOOL_TOKEN) return null;
+    return { mode: "template", endpoint: url.href, authToken, signingKey: env.AGENTS_BACKGROUND_TOOL_TOKEN };
+  }
+  if (!raw) return null;
+  const tools = new Map<string, { definition: NonNullable<ReturnType<typeof definition>>; skills: string[] }>();
+  try {
+    const entries: unknown = JSON.parse(raw);
+    if (!Array.isArray(entries) || !entries.length) return null;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+      const tool = definition(entry);
+      const { skills } = entry;
+      if (!tool || tools.has(tool.name) || !Array.isArray(skills) || !skills.length
+          || !skills.every((s: unknown) => typeof s === "string" && s.trim())) return null;
+      tools.set(tool.name, { definition: tool, skills });
+    }
+    return { mode: "static", endpoint: url.href, authToken, tools };
+  } catch { return null; }
+}
+
+/** 将旧测试环境转换成显式注入的执行配置。 */
+function legacyConfig(env: NodeJS.ProcessEnv) {
+  const token = env.AGENTS_BACKGROUND_TOKEN?.trim();
+  const apiKey = env.AGENTS_BACKGROUND_API_KEY?.trim();
+  const models = new Set(env.AGENTS_BACKGROUND_MODELS?.split(",").map((value) => value.trim()).filter(Boolean));
+  const endpoint = env.AGENTS_BACKGROUND_MODEL_URL;
+  if (!token || !apiKey || token === apiKey || !endpoint || !models.size) return undefined;
+  if (!URL.canParse(endpoint)) return undefined;
+  const url = new URL(endpoint);
+  const loopback = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((!loopback && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return undefined;
+  const policy = backgroundTools(env);
+  if (policy === null || (policy && [token, apiKey].includes(policy.authToken))) return undefined;
+  return { token, apiKey, models, url: url.href, policy };
+}
+
+/** 旧用例显式注入测试配置，避免生产入口兼容旧环境变量。 */
 async function start(t: TestContext, model: typeof fetch, env: NodeJS.ProcessEnv = config, chatToken?: string) {
-  const handler = createBackgroundHandler(env, model, chatToken);
+  return serve(t, createConfiguredBackgroundHandler(env, model, legacyConfig(env), chatToken));
+}
+
+/** 在本地回环挂载待测处理器，提交、查询与取消共用同一服务身份。 */
+async function serve(t: TestContext, handler: ReturnType<typeof createBackgroundHandler>, token = config.AGENTS_BACKGROUND_TOKEN) {
+  const headers = { Authorization: `Bearer ${token}`, "X-Run-Scope": "scope-a" };
   const server = createServer(async (req, res) => {
     if (!(await handler(req, res))) res.writeHead(418).end();
   });
@@ -277,10 +331,10 @@ const template = {
 
 /** 按发送方的原始字节构造签名，允许测试传入格式错误但已签名的载荷。 */
 function signed(data: ReturnType<typeof task>, definitions: Array<typeof lookup | { name: string; sourceType: string }>,
-    toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url")) {
+    toolGrant = Buffer.from(JSON.stringify(definitions)).toString("base64url"), signingKey = template.AGENTS_BACKGROUND_TOOL_TOKEN) {
   const { attemptId, claimVersion, scope, skill, packageDigest, deadlineAt } = data;
   const payload = [attemptId, claimVersion, scope, skill, packageDigest, deadlineAt, toolGrant].join("\n");
-  const toolSignature = createHmac("sha256", template.AGENTS_BACKGROUND_TOOL_TOKEN).update(payload).digest("hex");
+  const toolSignature = createHmac("sha256", signingKey).update(payload).digest("hex");
   return { ...data, remoteTools: definitions.map(tool => tool.name), toolGrant, toolSignature };
 }
 
@@ -433,6 +487,111 @@ test("聊天令牌不得兼作后台服务、模型或回调凭证", async t => 
     const api = await start(t, async () => assert.fail(), authorized, token);
     assert.equal((await api.submit(withTools())).status, 503);
   }
+});
+
+/** 按跨端协议独立生成测试期望值，不复用被测实现。 */
+function sharedKeys(chatToken: string) {
+  const derive = (purpose: "service" | "callback" | "grant") => createHmac("sha256", chatToken)
+    .update("lens-background-v1:" + purpose, "utf8").digest("hex");
+  return { service: derive("service"), callback: derive("callback"), grant: derive("grant") };
+}
+
+const chatPath = "/api/canvas/agent/llm/v1";
+const callbackPath = "/api/lens/background-agent";
+
+test("聊天配置缺失或路径错误时不回退到旧后台配置", async t => {
+  const chatToken = randomUUID();
+  const base = "https://lens.invalid" + chatPath;
+  const invalidBases = ["https://lens.invalid/v1", "http://lens.invalid" + chatPath, base + "?q=1", base + "#fragment"];
+  for (const env of [authorized, { ...authorized, AGENTS_API_BASE_URL: base },
+    ...invalidBases.map(url => ({ ...authorized, AGENTS_API_KEY: chatToken, AGENTS_API_BASE_URL: url }))]) {
+    const api = await serve(t, createBackgroundHandler(env, async () => assert.fail(), chatToken));
+    assert.equal((await api.submit(withTools())).status, 503);
+  }
+});
+
+test("共享模式拒绝错误服务身份与错误授权签名，不派发模型或工具", async t => {
+  const chatToken = randomUUID();
+  const keys = sharedKeys(chatToken);
+  const env = { ...authorized, AGENTS_API_KEY: chatToken, AGENTS_API_BASE_URL: "https://lens.invalid" + chatPath };
+  let calls = 0;
+  const api = await serve(t, createBackgroundHandler(env, async () => { calls++; return Response.json(envelope); }, chatToken), keys.service);
+  const data = task();
+  const valid = signed(data, [lookup], undefined, keys.grant);
+  for (const key of [chatToken, keys.callback, keys.grant, config.AGENTS_BACKGROUND_TOKEN]) {
+    const response = await fetch(api.base, { method: "POST", body: JSON.stringify(valid),
+      headers: { ...headers, Authorization: `Bearer ${key}` } });
+    assert.equal(response.status, 401);
+  }
+  for (const key of [chatToken, keys.service, keys.callback, authorized.AGENTS_BACKGROUND_TOOL_TOKEN]) {
+    assert.equal((await api.submit(signed(data, [lookup], undefined, key))).status, 400);
+  }
+  assert.equal((await api.submit(withTools())).status, 400);
+  assert.equal(calls, 0);
+  // 聊天代理允许 API Key 与聊天令牌相同；合法空授权仍须签名。
+  assert.equal((await api.submit(signed(data, [], undefined, keys.grant))).status, 202);
+  assert.equal(calls, 1);
+});
+
+test("仅聊天配置：真实回环核对模型、签名工具和会话事件的路径与身份", { timeout: 8000 }, async t => {
+  const chatToken = randomUUID();
+  const keys = sharedKeys(chatToken);
+  const modelKey = randomUUID();
+  const prefix = "/lens";
+  const modelPath = prefix + chatPath + "/chat/completions";
+  const toolPath = prefix + callbackPath + "/tools/execute";
+  const eventPath = prefix + callbackPath + "/session/events";
+  const events: string[] = [];
+  const models: string[] = [];
+  const tools: string[] = [];
+  const data = { ...task(), sessionId, model: "deepseek-flash" };
+  const grant = signed(data, [lookup], undefined, keys.grant);
+  const server = createServer(async (req, res) => {
+    const expected = req.url === modelPath ? modelKey : keys.callback;
+    if (req.method !== "POST" || req.headers.authorization !== `Bearer ${expected}`) return res.writeHead(403).end();
+    let body = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) body += chunk;
+    if ([chatToken, modelKey, ...Object.values(keys), grant.toolSignature, grant.toolGrant].some(value => body.includes(value))) {
+      return res.writeHead(400).end();
+    }
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === modelPath) {
+      models.push(body);
+      return res.end(models.length === 1 ? await requestTools(call()).text() : JSON.stringify(envelope));
+    }
+    if (req.url === toolPath) {
+      tools.push(body);
+      return res.end(JSON.stringify({ content: "回环工具结果" }));
+    }
+    if (req.url !== eventPath) return res.writeHead(404).end();
+    const event = JSON.parse(body);
+    if (event.sessionId !== sessionId || event.attemptId !== data.attemptId) return res.writeHead(400).end();
+    events.push(...event.events.map((item: { id: string }) => item.id));
+    res.writeHead(204).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const env = { AGENTS_API_BASE_URL: `http://127.0.0.1:${address.port}${prefix}${chatPath}/`, AGENTS_API_KEY: modelKey };
+  const api = await serve(t, createBackgroundHandler(env, fetch, chatToken), keys.service);
+  assert.equal((await api.submit(grant)).status, 202);
+  const deadline = Date.now() + 5000;
+  let receipt = await (await api.read()).json();
+  while (receipt.status === "RUNNING" && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    receipt = await (await api.read()).json();
+  }
+  assert.equal(receipt.status, "SUCCESS");
+  assert.equal(models.length, 2);
+  assert.equal(JSON.parse(models[0]).model, data.model);
+  assert.deepEqual(JSON.parse(models[0]).tools, [{ type: "function", function: lookup }]);
+  assert.equal(tools.length, 1);
+  assert.equal(JSON.parse(tools[0]).toolName, lookup.name);
+  assert.equal(JSON.parse(models[1]).messages.at(-1).content, "回环工具结果");
+  assert.deepEqual(events, ["model:1", "call:1", "tool:1", "result:1", "model:2", "assistant:2"]);
 });
 
 test("共用循环只暴露任务工具，携带独立身份回调，结果仅回注本次尝试", async t => {
