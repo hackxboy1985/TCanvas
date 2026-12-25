@@ -1,11 +1,25 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Json, RunCommands, Scope } from "./long-task-types.js";
+import { trustedHttpHost } from "./background-runs.js";
 
 /** 双向凭据和目标地址只从受信部署配置取得。 */
 export type Peer = { providerId: string; tenantId: string; token: string; hostToken: string; baseUrl: string };
+
+/** 用同一个聊天 token 派生长任务双向凭据；两端 token 只按用途派生，不在 JSON 配置中保存。 */
+export function longTaskPeerTokens(chatToken: string): { token: string; hostToken: string } {
+  const key = Buffer.from(chatToken.trim(), "utf8");
+  const derive = (purpose: "service" | "callback") =>
+    createHmac("sha256", key).update(`lens-background-long-v1:${purpose}`, "utf8").digest("hex");
+  return { token: derive("service"), hostToken: derive("callback") };
+}
+
+export function longTaskCheckpointKey(chatToken: string): string {
+  const key = Buffer.from(chatToken.trim(), "utf8");
+  return createHmac("sha256", key).update("lens-background-long-v1:checkpoint", "utf8").digest("hex");
+}
 
 const MAX_BYTES = 1024 * 1024;
 const API_ROOT = "/internal/background-long";
@@ -15,12 +29,12 @@ const RUN_ROOT = API_ROOT + "/";
 const RUN_SEAL = new RegExp("^" + HOST_ROOT + "/runs/([^/]+)/seal$");
 const ID = /^[A-Za-z0-9_~:-][A-Za-z0-9._~:-]*$/;
 
-/** 允许本地模拟使用明文回环地址，远程必须使用安全连接。 */
+/** 允许本地模拟和可信内网使用明文 HTTP；公网仍必须 HTTPS。 */
 function hostBase(peer: Peer): string {
   let url: URL;
   try { url = new URL(peer.baseUrl); } catch { throw new Error("INVALID_PEER"); }
-  const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((!local && url.protocol !== "https:") || url.username || url.password || /[?#]/.test(url.href) ||
+  const trustedHttp = url.protocol === "http:" && trustedHttpHost(url.hostname);
+  if ((!trustedHttp && url.protocol !== "https:") || url.username || url.password || /[?#]/.test(url.href) ||
       ![peer.providerId, peer.tenantId].every(id => typeof id === "string" && ID.test(id)) ||
       ![peer.token, peer.hostToken].every(key => typeof key === "string" && /^[!-~]+$/.test(key)) ||
       peer.token === peer.hostToken) throw new Error("INVALID_PEER");

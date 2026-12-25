@@ -3,13 +3,25 @@ import { createServer } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
-import { createRunHandler, hostRequest } from "./long-task-http.js";
+import { createRunHandler, hostRequest, longTaskCheckpointKey, longTaskPeerTokens } from "./long-task-http.js";
 import type { RunCommands } from "./long-task-types.js";
 
 const peer = { providerId: "p", tenantId: "t", token: "in", hostToken: "out", baseUrl: "https://example.invalid/prefix/" };
 const scope = { providerId: "p", tenantId: "t", runId: "r" };
 const headers = { "Content-Type": "application/json", Authorization: "Bearer in", "X-Provider-Id": "p",
   "X-Tenant-Id": "t", "X-Run-Id": "r", "X-Request-Id": "transport" };
+
+test("长任务双向凭据只由聊天 token 派生（trim 后 UTF8，小写 hex）", () => {
+  const tokens = longTaskPeerTokens("  chat  ");
+  assert.deepEqual(tokens, {
+    token: "a162d61304984b0b7c484f960bf2dc47d3f54fe77b0089ad90b3f82cc6dc1652",
+    hostToken: "f96a3266cb44d9d2d94cbbb24cc834179d6900e5fd22840c10c1e77e0d64c787",
+  });
+  assert.match(tokens.token, /^[0-9a-f]{64}$/);
+  assert.match(tokens.hostToken, /^[0-9a-f]{64}$/);
+  assert.notEqual(tokens.token, tokens.hostToken);
+  assert.equal(longTaskCheckpointKey("  chat  "), "f78f0c4ccab7d58a93cefb9f83e2bb8df5d2047475171022a55315669dec2e1b");
+});
 
 test("路由只接受绑定凭据，查询不写入，异常不泄露", async t => {
   const writes: string[] = [];
@@ -25,6 +37,8 @@ test("路由只接受绑定凭据，查询不写入，异常不泄露", async t 
       writes.push("cancel"); return {};
     },
   };
+  assert.doesNotThrow(() => createRunHandler(commands, [{ ...peer, baseUrl: "http://172.17.20.188:9096" }]));
+  assert.throws(() => createRunHandler(commands, [{ ...peer, baseUrl: "http://example.invalid" }]), /INVALID_PEER/);
   for (const other of [{ ...peer, token: peer.hostToken }, { ...peer, tenantId: "t2" },
     { ...peer, token: "in2", hostToken: "out2" }]) {
     assert.throws(() => createRunHandler(commands, [peer, other]), /INVALID_PEER/);

@@ -232,9 +232,9 @@ agent 完成后会在私有工作区写出 `artifacts.json` 与 `handoff.json`�
 
 ### Lens 后台模型尝试（内部 HTTP）
 
-同一 agents-cli 实例同时处理画布对话与后台任务。启动只需 `--token`（chatToken，对应 `lens.canvas-agent.internal-token`）、`AGENTS_API_KEY`（Lens 代理鉴权）和 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`，不含 `/chat/completions`）。真实模型由 Lens「提示词设置 → 画布配置」选中的主数据源决定。
+同一 agents-cli 实例（同一端口）同时处理画布对话、旧后台与新长任务，不是互斥进程。启动用 `--token`（chatToken，对应 `lens.canvas-agent.internal-token`）和 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`，不含 `/chat/completions`）；`AGENTS_API_KEY` 由镜像默认复用同一 internal token。原生 `serve --token` 未设 `AGENTS_API_KEY` 时，只有 apiBaseUrl 是该 Lens 代理基址才复用 `--token`，绝不发给其他地址。真实模型由 Lens「提示词设置 → 画布配置」选中的主数据源决定。
 
-双方按用途派生 `HMAC-SHA256(key=UTF8(chatToken), message=UTF8("lens-background-v1:" + purpose))`，取小写十六进制字符串。`service` 用于提交、查询和取消的 Bearer，`callback` 用于工具及会话事件回调的 Bearer，`grant` 用作模板工具授权签名密钥。三者不可互换，不直接使用聊天令牌或 `scope-secret`。
+双方按用途派生 `HMAC-SHA256(key=UTF8(chatToken), message=UTF8("lens-background-v1:" + purpose))`，取小写十六进制字符串。`service` 用于提交、查询和取消的 Bearer，`callback` 用于工具及会话事件回调的 Bearer，`grant` 用作模板工具授权签名密钥。三者不可互换，不直接使用聊天令牌或 `scope-secret`。 新长任务另按 `HMAC-SHA256(key=UTF8(trim(chatToken)), message=UTF8("lens-background-long-v1:service" | "lens-background-long-v1:callback"))` 派生自己的双向凭据（见下文），不复用旧后台凭据。
 
 旧的 `lens.background-agent.*` 和 `AGENTS_BACKGROUND_*` 服务、模型、工具配置不再作为回退；回执存储、有效期及检查点配置仍有效。
 
@@ -351,25 +351,26 @@ Checklist/todo 对齐能力（与 codex-main thread item 语义保持一致方�
 
 HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/<userId>/...`；`memory_*` tools 与自动 summary/rollup 都会使用该 user-scoped root，避免跨用户串记忆。运行时为了 completion 自修复而注入的内部 `ephemeral` 提示不会进入这套持久化历史。
 
-## 原生长任务专用 HTTP 进程（默认关闭）
+## 原生长任务 HTTP 路由（同实例，Lens 默认开启）
 
-仅在专用进程启动前注入环境变量 `AGENTS_LONG_TASK_CONFIG`（一个 JSON 对象），然后执行 `node dist/cli/index.js serve --host 127.0.0.1 --port 8799`。不要写入工作区或全局 `.env`。未设置时保持原 CLI；设为空、非法、缺字段、未配置 Redis 或无法连接 Redis 则拒启。专用模式不加载聊天运行时，不提供 `/chat`、本地文件、技能、会话或旧后台接口；模型连接与聊天共用 `AGENTS_API_KEY`、`AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`），缺失或非法即拒启。`--token` 不能代替长任务凭据。对外部署须由可信入口提供 TLS 并限制来源。
+Lens 模式默认开启且零新增必填配置：复用已有 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`）、`AGENTS_REDIS_URL` 或 `REDIS_URL` 和现有 `--token` 后执行 `node dist/cli/index.js serve --host 127.0.0.1 --port 8799`，同一条 HTTP 服务/同一个端口同时提供 chat 路由（`/chat`、`/sessions`、`/collab/status` 等）、旧后台 `/internal/background/runs` 和新长任务 `/internal/background-long/{runId}`（含 `/wake`、`/cancel`、`/replies`、`/reconcile`、`/check-limits`）。长任务 handler 挂在 chat 鉴权之前、与旧后台同层，三路鉴权互不串用。`AGENTS_LONG_TASK_ENABLED` 只接受 `true` / `false`（trim 后不区分大小写，空值按未设置）：不设时默认 true 且仅在既有 Lens 代理与 Redis 地址都配齐时自动启用；设为 `false` 显式关闭，关闭只移除长任务路由，不影响 chat 与旧后台。Lens 代理但未配 Redis 的旧本地/测试脚本保持原 chat，不自动启用长任务；拼写错误或其它值按 INVALID_LONG_TASK_CONFIG 拒启，不静默开启。Lens 模式从 `AGENTS_API_BASE_URL` 去掉 `/api/canvas/agent/llm/v1` 推导宿主根，默认 `providerId=lens`、`tenantId=default`；可信内网 HTTP（如 `172.17.20.188`，复用 trustedHttpHost 范围）允许，其他明文地址与公网仍必须 HTTPS。`AGENTS_LONG_TASK_CONFIG` 保留为可选高级覆盖：显式身份和持久化配置（providerId、tenantId、prefix、buckets、checkpointKey）优先且不得被默认值覆盖。显式启用但缺必填配置、未配置 Redis 或无法连接 Redis 则拒启。启用时 `createRuntime` 保持 privateData / general profile 并禁用本地技能；`/health.capabilities.longTasks=true`。模型连接与聊天共用 `AGENTS_API_KEY`、`AGENTS_API_BASE_URL`。`--token` 是 chat token，也是长任务双向凭据与缺省 checkpoint 密钥的唯一派生源。
 
 配置结构示例（端口、容量和计时值仅演示字段，不是部署建议；占位密钥须由密钥管理服务替换，不要连接付费模型或真实渠道）：
 
 ```json
 {
   "peer": {
-    "providerId": "mock", "tenantId": "demo", "token": "<inbound>",
-    "hostToken": "<outbound>", "baseUrl": "http://127.0.0.1:8100"
+    "providerId": "mock", "tenantId": "demo", "baseUrl": "http://127.0.0.1:8100"
   },
-  "prefix": "agents:long:demo", "buckets": 2, "checkpointKey": "<64位十六进制独立随机密钥>",
+  "prefix": "lens:canvas:agent:long", "buckets": 16, "checkpointKey": "<64位十六进制独立随机密钥，可选>",
   "maxSteps": 60, "maxInputBytes": 500000, "maxCallCostMicros": 1, "maxRunCostMicros": 9600,
-  "tickMs": 1000, "leaseMs": 3000, "retryMs": 1000, "batch": 2, "maxTurns": 60, "timeoutMs": 3000
+  "tickMs": 1000, "leaseMs": 60000, "retryMs": 1000, "batch": 2, "maxTurns": 60, "timeoutMs": 600000
 }
 ```
 
-- 一个进程只绑定一个 `(providerId, tenantId)`，宿主根地址 `baseUrl` 不含 `/api/lens/background-long`，远程须 HTTPS。Lens → CLI 入站运行接口根为 `/internal/background-long`；CLI → Lens 宿主回调根为 `/api/lens/background-long`。`token` 鉴权入站，`hostToken` 仅用于固定宿主；检查点密钥和服务凭据须相互独立。**`AGENTS_LONG_TASK_CONFIG` 已移除 `model` 配置，不包含模型 URL、密钥、模型名、free 或 allowPaid；旧字段会按未知字段拒绝启动。** 模型只经 Lens 当前画布 LLM 计量代理的主数据源，连接用环境 `AGENTS_API_BASE_URL` + `AGENTS_API_KEY`。`AGENTS_API_BASE_URL` 必须是 Lens 根加 `/api/canvas/agent/llm/v1`；缺失或非法拒启。每轮目录 `catalog.model` 是可信主数据源模型名，实际响应模型必须与之相等，完整 usage 仍必填，不能由任务请求覆盖。
+- 默认运行参数集中定义（`LONG_TASK_DEFAULTS`，Lens 模式无显式 JSON 时使用）：`prefix=lens:canvas:agent:long`、`buckets=16`、`maxSteps=60`、`maxTurns=60`、`maxInputBytes=500000`、`maxCallCostMicros=1`、`maxRunCostMicros=9600`、`tickMs=1000`、`leaseMs=60000`、`retryMs=1000`、`batch=2`、`timeoutMs=600000`、`providerId=lens`、`tenantId=default`；显式 JSON 同名项覆盖默认。
+- `checkpointKey` 可省略：显式 JSON 字段优先，其次可选 `AGENTS_LONG_TASK_CHECKPOINT_KEY`；两者都未配时由同一 `--token` 以 `HMAC-SHA256(key=UTF8(trim(token)), message=UTF8("lens-background-long-v1:checkpoint"))` 派生 64 位小写 hex 稳定加密键，检查点加密保持开启。**轮换 internal token 会改变派生的 checkpoint 密钥，导致旧检查点不可解密**：轮换前先将原 checkpointKey 显式固定到 JSON 或 `AGENTS_LONG_TASK_CHECKPOINT_KEY`，已有显式密钥不随 token 轮换变化。
+- 一个进程只绑定一个 `(providerId, tenantId)`，宿主根地址 `baseUrl` 不含 `/api/lens/background-long`，远程默认须 HTTPS；可信内网 HTTP 复用 trustedHttpHost 范围（如 172.17.20.188），公网 HTTP 拒绝。Lens → CLI 入站运行接口根为 `/internal/background-long`；CLI → Lens 宿主回调根为 `/api/lens/background-long`。`--token`（trim 后 UTF8）经 HMAC-SHA256 派生双向凭据：消息 `lens-background-long-v1:service` 得 Lens→CLI 入站 Bearer，消息 `lens-background-long-v1:callback` 得 CLI→Lens 回调 Bearer，输出小写 hex；JSON `peer` 不再接受 `token` / `hostToken` 字段（按未知字段拒启）。检查点密钥独立，且不得与派生凭据、聊天 token 或模型 API key 复用。**`AGENTS_LONG_TASK_CONFIG` 已移除 `model` 配置，不包含模型 URL、密钥、模型名、free 或 allowPaid；旧字段会按未知字段拒绝启动。** 模型只经 Lens 当前画布 LLM 计量代理的主数据源，连接用环境 `AGENTS_API_BASE_URL` + `AGENTS_API_KEY`。`AGENTS_API_BASE_URL` 必须是 Lens 根加 `/api/canvas/agent/llm/v1`；缺失或非法拒启。每轮目录 `catalog.model` 是可信主数据源模型名，实际响应模型必须与之相等，完整 usage 仍必填，不能由任务请求覆盖。
 - 长任务 Redis 与 chat 同约定：优先环境变量 `AGENTS_REDIS_URL`，没有则 `REDIS_URL`（均 trim），把地址原样交给 node-redis `createClient({ url, disableOfflineQueue: true, socket: { reconnectStrategy: false } })`；使用独立客户端和 `prefix`，不复用聊天连接或缓存。兼容 `redis://` / `rediss://` 地址，不读取、不解析也不校验 `seeds` / `tls` / `username` / `password` 等拓扑字段；`AGENTS_LONG_TASK_CONFIG` 的旧 `cluster` 字段按未知字段拒启。两个环境变量都缺失时启动失败，不降级到内存。前缀按宿主和租户自动分区；同一组副本必须共享配置、桶数和稳定密钥。变更前缀、桶数或密钥前须先处理存量数据。
 - `tickMs` 是扫描间隔，单进程上批未结束则跳过本次扫描；`batch` 是单批领取上限；`leaseMs` 是执行租约，`retryMs` 是技术重试间隔，`timeoutMs` 限制单轮执行或一次订阅、验收、封权调用。
 - `PUT /internal/background-long/{runId}` 可带 `"limits":{"maxSteps":80,"maxTurns":65}`。`maxSteps` 是每轮普通模型决策步数（一批工具算一步，末步留给决策），`maxTurns` 是整单累计领取次数。两项分别优先使用启动值，否则使用部署 `maxSteps` / `maxTurns`，部署项未配时各为 60。仅接受 60 到 2147483647 的 JSON 整数，不做类型转换或静默截断；其他 `limits` 业务字段保留但不控制额度。
@@ -378,7 +379,7 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
 - 唯一日志入口是 `POST /api/lens/background-long/session/events`，过程 `role:error` 带独立 `errorCode`。确定停止只投递一次语义的 `events:[{type:"FRAMEWORK_STOP",role:"status",id,at,status,errorCode,...}]`，外层 `{runId,sessionId,attemptId,claimVersion}`；无轮次 `attemptId:null`，取消 `CANCELLED` 的码为 null。错误码包括 `STEP_LIMIT`、`TURN_LIMIT`、`DEADLINE` 等；真实远程调用用 `providerKind:remote`、`tool`、`callId`、`operationId`、`phase`、`taskIds` 或独立 `userTaskId` 定位，非工具错误用 `module/method` 定位。不带原始参数或密钥。GET 可查 `errorCode` 与 `trace`。
 - 终态与加密待发日志在同一哈希标签键内原子写入，独立有界批次补投，收到 `accepted:true` 才确认。`PUT /api/lens/background-long/runs/{runId}/seal` 仅封权（`runId,sealId,reasonCode`），不是日志接口。持续不可达时同步尝试最多三次或至截止，标 `sealPending` 异步补偿；已交付仅核实原 `deliveryId` 及 `accepted:true` 的真实 `receipt.result`，凭证缺失最多查三次，仍不可核实报 `DELIVERY_UNCONFIRMED`，不重新提交。
 - 请求工具前与收到回执后在租约内持久化操作关联；异常、在途失租有待查操作时转 `CHECKING`。只读 `POST /api/lens/background-long/tools/receipts` 按本轮操作号每批最多 128 项核对；有在途任务则等至终态或截止，实际成功、失败、取消结果回灌 `continuation.checkedOperations`，不重派同号操作。无可信回执时有限只读复查，仍不明记 `FAILED/OPERATION_UNCONFIRMED`，只表示长任务停止，不能据此推断外部业务未执行。正常同步结果无需任务编号，`userTaskId` 不当作队列号。
-- `GET /health` 返回专用能力。`PUT /internal/background-long/{runId}` 启动，正文包括 `requestId`、`goal`、`scopeRef`、`toolSetRef`、`deadlineAt`（UTC ISO 时间），可传 `locale` 及 `recoveryOf`（见恢复说明）。同路径 `GET` 查询；追加 `/wake`、`/cancel` 或 `/replies` 后用 `POST` 提交命令。请求须携带 `Authorization: Bearer <inbound>`、`X-Provider-Id`、`X-Tenant-Id`、`X-Run-Id`、`X-Request-Id`；有正文时使用 `Content-Type: application/json`。完成须经过宿主证据验收。
+- `GET /health` 返回 chat 能力，启用长任务时额外含 `capabilities.longTasks:true`。`PUT /internal/background-long/{runId}` 启动，正文包括 `requestId`、`goal`、`scopeRef`、`toolSetRef`、`deadlineAt`（UTC ISO 时间），可传 `locale` 及 `recoveryOf`（见恢复说明）。同路径 `GET` 查询；追加 `/wake`、`/cancel` 或 `/replies` 后用 `POST` 提交命令。请求须携带 `Authorization: Bearer <service 派生凭据>`（`lens-background-long-v1:service`）、`X-Provider-Id`、`X-Tenant-Id`、`X-Run-Id`、`X-Request-Id`；有正文时使用 `Content-Type: application/json`。完成须经过宿主证据验收。
 - 每轮组装模型请求前，CLI 调用宿主 `POST /api/lens/background-long/tools/catalog` 取 `allowedTools`、`rules`、`contextRefs`、`catalogDigest`、`model` 与 `modelMode`（固定 `METERED`）。`model` 只取 Lens 严格主数据源模型名并纳入目录摘要；CLI 不带本地模型名或密钥，缺失/模式不符拒调用。system prompt 与 `tools` 由 agents-cli 自行装配；`catalogDigest` 只是当前模板目录摘要，不是执行权。Lens 侧保存业务幂等台账（reports/submitted/seen、sealed/delivery）与画布工作区快照（claim、closed、flow、deadlineMs 等业务字段）；CLI 的 attempt、租约、执行权与检查点在 agents-cli 的 Redis run 记录。`turns/open` 已删除，`POST /api/lens/background-long/turns/close` 仍用于每轮关轮（只结束当前回合，不是业务终态）。
 - 恢复：`PUT /internal/background-long/{newRunId}` 的 start 可显式带 `recoveryOf`=旧 CLI runId。CLI 校验旧 run 存在且 status=FAILED、scopeRef/goal/inputRefs/entryRef/toolSetRef/locale/limits/expectedDelivery 相同、新 deadline 不晚于旧 deadline；新 runId 必须=sha256(JSON.stringify(["canvas-recovery",providerId,tenantId,oldRunId])).slice(0,32)，requestId 必须="recover-"+newRunId；并继承旧 claim（累计预算不重置）。新 run 的 sessionId 沿用旧逻辑会话（正常首次执行时 sessionId=runId）。旧 run 终态不改，新 state 的 tasks/facts/processed/receipts 为空，不复制旧授权/已处理事件/output。同 newRunId+同 body 重投按 digest 幂等；不同 body 为 CONFLICT。
 - `operationId = SHA-256(JSON.stringify([providerId, tenantId, sessionId, scopeRef, toolName, args]))`（对象键递归排序、数组保序）；使用稳定 sessionId 而不是 runId，恢复后换 runId、同 sessionId+同工具+同参数仍得到同一个 operationId，宿主可依此重放原已受理回执而不重复派发。

@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
-import { startLongTaskService } from "./long-task-service.js";
+import { once } from "node:events";
+import { createLongTaskService, resolveLongTaskConfig, type LongTaskService } from "./long-task-service.js";
+import type { LongTaskRedis } from "./long-task-redis.js";
 import { createBackgroundHandler, hasPrivateBackgroundData } from "./background-runs.js";
 import { longFetch } from "./background-fetch.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -33,6 +35,8 @@ export type AgentsHttpServerOptions = {
   port: number;
   token?: string;
   bodyLimitBytes?: number;
+  /** 仅测试注入长任务 Redis 客户端工厂；缺省使用 createLongTaskRedis。 */
+  longTaskCreateRedis?: (url: string) => LongTaskRedis;
 };
 
 export type AgentsChatRequest = {
@@ -1609,7 +1613,7 @@ function readCollabManager(meta: Record<string, unknown> | undefined): CollabAge
   return raw as CollabAgentManager;
 }
 
-export function startAgentsHttpServer(
+export async function startAgentsHttpServer(
   input: {
     runner: AgentRunner;
     cwd: string;
@@ -1626,9 +1630,9 @@ export function startAgentsHttpServer(
   }
 
   const token = typeof options.token === "string" ? options.token.trim() : "";
-  // 长任务使用专属监听入口，不能将本地聊天工具或文件访问能力带进受信进程。
-  const longTaskConfig = process.env.AGENTS_LONG_TASK_CONFIG;
-  if (longTaskConfig !== undefined) return startLongTaskService(longTaskConfig, host, port, token);
+  // 聊天、旧后台与新长任务共用本进程和端口；三者分别鉴权、在路由层并存挂载。
+  // Lens 模式无需显式 AGENTS_LONG_TASK_CONFIG：从现有 Lens 代理地址派生宿主根与默认运行参数。
+  const longTaskConfig = resolveLongTaskConfig();
   if (!input) throw new Error("INVALID_CHAT_RUNTIME");
   const bodyLimitBytes =
     typeof options.bodyLimitBytes === "number" && Number.isFinite(options.bodyLimitBytes)
@@ -1896,10 +1900,12 @@ export function startAgentsHttpServer(
   const privateData = hasPrivateBackgroundData(process.env, token);
   // 后台拆镜等远程工具可能同步执行数分钟，不能受内置 fetch 的 300 秒响应头超时限制。
   const handleBackground = createBackgroundHandler(process.env, longFetch, token);
+  let longTask: LongTaskService | undefined;
   const server = createServer(async (req, res) => {
     let requestClosedEarly = false;
     try {
       if (await handleBackground(req, res)) return;
+      if (longTask && await longTask.handle(req, res)) return;
       const method = (req.method || "GET").toUpperCase();
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
       const pathname = url.pathname || "/";
@@ -1913,6 +1919,7 @@ export function startAgentsHttpServer(
             skillsEnabled,
             remoteToolHistoryPolicy: true,
             remoteToolTracePolicy: true,
+            ...(longTask ? longTask.capabilities : {}),
           },
         });
       }
@@ -2756,31 +2763,50 @@ export function startAgentsHttpServer(
     }
   });
 
-  return new Promise((resolve, reject) => {
-    server.once("error", (err) => reject(err));
-    server.listen(port, host, () => {
-      const addr = server.address();
-      const actualPort =
-        addr && typeof addr === "object" ? (addr as AddressInfo).port : port;
-      const url = `http://${host}:${actualPort}`;
-      resolve({
-        url,
-        close: () =>
-          new Promise((r) => {
-            const draining = handleBackground.shutdown();
-            server.close(async () => {
-              await draining;
-              if (redisClient && redisClient.isOpen) {
-                try {
-                  await redisClient.quit();
-                } catch {
-                  // ignore close failures
-                }
+  if (longTaskConfig !== undefined) {
+    try {
+      longTask = await createLongTaskService(longTaskConfig, token, options.longTaskCreateRedis);
+    } catch (error) {
+      // 长任务初始化失败时，旧后台 handler 可能已创建扫描定时器/存储，必须先关闭再抛错。
+      await Promise.allSettled([handleBackground.shutdown()]);
+      throw error;
+    }
+  }
+  try {
+    server.listen(port, host);
+    await once(server, "listening");
+  } catch (error) {
+    await Promise.allSettled([longTask?.close(), handleBackground.shutdown()]);
+    throw error;
+  }
+  // 只有监听成功后才开始领取长任务，监听失败不得先跑调度器。
+  longTask?.start();
+  const addr = server.address();
+  const actualPort = addr && typeof addr === "object" ? (addr as AddressInfo).port : port;
+  const url = `http://${host}:${actualPort}`;
+  return {
+    url,
+    close: () =>
+      new Promise((r) => {
+        // 立即停止长任务调度并关闭其 Redis，不等待 chat 的 SSE/keep-alive 连接收尾。
+        const longTaskStopped = longTask ? longTask.close() : Promise.resolve();
+        const draining = handleBackground.shutdown();
+        server.close(async () => {
+          try {
+            await Promise.all([draining, longTaskStopped]);
+          } catch {
+            // 关闭阶段失败不阻塞退出；继续释放 chat Redis 连接。
+          } finally {
+            if (redisClient && redisClient.isOpen) {
+              try {
+                await redisClient.quit();
+              } catch {
+                // ignore close failures
               }
-              r();
-            });
-          }),
-      });
-    });
-  });
+            }
+            r();
+          }
+        });
+      }),
+  };
 }

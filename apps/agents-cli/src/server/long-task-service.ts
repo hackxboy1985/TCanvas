@@ -7,20 +7,54 @@ import { z } from "zod";
 import { CheckpointCipher } from "./background-checkpoint.js";
 import { createLongTaskRedis, type LongTaskRedis } from "./long-task-redis.js";
 import { createTurnExecutor, longTaskModelLimits, withinModelBudget, type LongTaskModelLimits, type LongTaskModelRoute } from "./long-task-executor.js";
-import { sharedModelConnection } from "./background-runs.js";
-import { createRunHandler, hostRequest, HOST_ROOT, type Peer } from "./long-task-http.js";
+import { lensLlmHostRoot, sharedModelConnection } from "./background-runs.js";
+import { createRunHandler, hostRequest, HOST_ROOT, longTaskCheckpointKey, longTaskPeerTokens, type Peer } from "./long-task-http.js";
 import { LongTaskRuntime } from "./long-task-runtime.js";
 import { RedisRunStore } from "./long-task-store.js";
 import { defaultLimit, longTaskLimit } from "./long-task-limits.js";
 import type { HostPort, Json, Scope } from "./long-task-types.js";
 
 const text = z.string().min(1).refine(value => value.trim() === value);
-const token = z.string().regex(/^[!-~]+$/);
 // Node 计时器超出有符号整型会缩短到 1 毫秒，不能允许配置溢出。
 const positive = z.number().int().positive().max(0x7fffffff);
+
+/** Lens 长任务默认运行参数集中定义；显式 AGENTS_LONG_TASK_CONFIG 的字段优先。 */
+export const LONG_TASK_DEFAULTS = {
+  providerId: "lens", tenantId: "default",
+  prefix: "lens:canvas:agent:long", buckets: 16,
+  maxSteps: defaultLimit, maxInputBytes: 500000, maxCallCostMicros: 1, maxRunCostMicros: 9600,
+  tickMs: 1000, leaseMs: 60000, retryMs: 1000, batch: 2, maxTurns: defaultLimit, timeoutMs: 600000,
+} as const;
+
+/** 按环境解析是否启用长任务并返回配置 JSON；false 显式关闭，非 Lens 普通 chat 不自动启用。 */
+export function resolveLongTaskConfig(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const rawEnabled = env.AGENTS_LONG_TASK_ENABLED?.trim().toLowerCase();
+  let enabled: boolean | undefined;
+  if (rawEnabled === undefined || rawEnabled === "") enabled = undefined;
+  else if (rawEnabled === "true") enabled = true;
+  else if (rawEnabled === "false") enabled = false;
+  else throw new Error("INVALID_LONG_TASK_CONFIG");
+  if (enabled === false) return undefined;
+  if (env.AGENTS_LONG_TASK_CONFIG !== undefined) return env.AGENTS_LONG_TASK_CONFIG;
+  const baseUrl = lensLlmHostRoot(env.AGENTS_API_BASE_URL);
+  const hasRedis = Boolean(env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim());
+  // 默认自动启用只在既有 Lens 代理与 Redis 都已配齐时生效，避免影响本地/测试通用 chat。
+  if (baseUrl && hasRedis) {
+    const d = LONG_TASK_DEFAULTS;
+    return JSON.stringify({
+      peer: { providerId: d.providerId, tenantId: d.tenantId, baseUrl },
+      prefix: d.prefix, buckets: d.buckets,
+      maxSteps: d.maxSteps, maxInputBytes: d.maxInputBytes, maxCallCostMicros: d.maxCallCostMicros, maxRunCostMicros: d.maxRunCostMicros,
+      tickMs: d.tickMs, leaseMs: d.leaseMs, retryMs: d.retryMs, batch: d.batch, maxTurns: d.maxTurns, timeoutMs: d.timeoutMs,
+    });
+  }
+  if (enabled === true) throw new Error("INVALID_LONG_TASK_CONFIG");
+  return undefined;
+}
+
 const configSchema = z.object({
-  peer: z.object({ providerId: text, tenantId: text, token, hostToken: token, baseUrl: text }).strict(),
-  prefix: text, buckets: positive, checkpointKey: z.string().regex(/^[a-fA-F0-9]{64}$/),
+  peer: z.object({ providerId: text, tenantId: text, baseUrl: text }).strict(),
+  prefix: text, buckets: positive, checkpointKey: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
   ...longTaskModelLimits.shape,
   tickMs: positive, leaseMs: positive, retryMs: positive, batch: positive, maxTurns: longTaskLimit.default(defaultLimit), timeoutMs: positive,
 }).strict();
@@ -39,9 +73,15 @@ function parseConfig(raw: string, chatToken: string, env: NodeJS.ProcessEnv = pr
   }
   const connection = sharedModelConnection(env, chatToken);
   if (!connection) throw new Error("INVALID_MODEL_CONFIG");
-  const { peer, checkpointKey } = cfg;
+  const { peer: configuredPeer } = cfg;
   if (!withinModelBudget(cfg, cfg.maxTurns)) throw new Error("INVALID_MODEL_BUDGET");
-  const secrets = [peer.token, peer.hostToken, connection.apiKey, checkpointKey].filter(Boolean);
+  // 显式 JSON checkpointKey 优先，其次可选环境变量，最后从同一 internal token 的独立域派生。
+  const envCheckpoint = env.AGENTS_LONG_TASK_CHECKPOINT_KEY?.trim();
+  const checkpointKey = cfg.checkpointKey ?? (envCheckpoint || longTaskCheckpointKey(chatToken));
+  if (!/^[a-fA-F0-9]{64}$/.test(checkpointKey)) throw new Error("INVALID_LONG_TASK_CONFIG");
+  // 三路只配置一个聊天 token；长任务双向凭据从它按用途派生，不再允许 JSON 配置 token/hostToken。
+  const credentials = longTaskPeerTokens(chatToken);
+  const secrets = [credentials.token, credentials.hostToken, connection.apiKey, checkpointKey].filter(Boolean);
   if (new Set(secrets).size !== secrets.length ||
       (chatToken && secrets.some(secret => secret !== connection.apiKey && secret === chatToken))) {
     throw new Error("INVALID_CREDENTIALS");
@@ -49,7 +89,8 @@ function parseConfig(raw: string, chatToken: string, env: NodeJS.ProcessEnv = pr
   // 与 chat 一样只取一个 Redis 地址，优先 AGENTS_REDIS_URL，否则 REDIS_URL。
   const redisUrl = env.AGENTS_REDIS_URL?.trim() || env.REDIS_URL?.trim();
   if (!redisUrl) throw new Error("INVALID_REDIS_CONFIG");
-  return { ...cfg, connection, redisUrl };
+  const peer: Peer = { ...configuredPeer, ...credentials };
+  return { ...cfg, peer, connection, redisUrl, checkpointKey };
 }
 
 type SealingHost = HostPort & Required<Pick<HostPort, "seal" | "outcome">>;
@@ -133,9 +174,17 @@ export function scheduleLongTasks(tick: () => Promise<void>, tickMs: number) {
   };
 }
 
-/** 单实例绑定一个宿主租户。命名空间隔离扫描索引，避免先领取再发现属于其他租户。 */
-export async function startLongTaskService(raw: string, host: string, port: number, chatToken: string,
-  createRedis: (url: string) => LongTaskRedis = createLongTaskRedis, env: NodeJS.ProcessEnv = process.env) {
+/** 可挂载到同实例 HTTP server 的长任务协议服务；start() 必须在监听成功后调用。 */
+export type LongTaskService = {
+  handle: ReturnType<typeof createRunHandler>;
+  start: () => void;
+  close: () => Promise<void>;
+  capabilities: { longTasks: true };
+};
+
+/** 解析配置、连接 Redis 并构造长任务 handler；调度由调用方在监听成功后 start()。 */
+export async function createLongTaskService(raw: string, chatToken: string,
+  createRedis: (url: string) => LongTaskRedis = createLongTaskRedis, env: NodeJS.ProcessEnv = process.env): Promise<LongTaskService> {
   const config = parseConfig(raw, chatToken, env);
   const { peer, leaseMs, retryMs, batch, maxTurns, redisUrl } = config;
   const shutdown = new AbortController();
@@ -148,35 +197,60 @@ export async function startLongTaskService(raw: string, host: string, port: numb
   const runtime = new LongTaskRuntime(store, adapter, { owner: randomUUID(), leaseMs, retryMs, batch, maxTurns,
     maxSteps: config.maxSteps });
   const handle = createRunHandler(runtime, [peer]);
-  // 独立入口不创建后台处理器，不回落到聊天、技能、工作区或会话文件路由。
-  const server = createServer(async (req, res) => {
-    if (req.method === "GET" && req.url === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-        ok: true, capabilities: { longTasks: true, skillsEnabled: false },
-      }));
-      return;
-    }
-    if (!await handle(req, res)) res.writeHead(404).end();
-  });
   try {
     await redis.connect();
-    server.listen(port, host);
-    await once(server, "listening");
   } catch {
     if (redis.isOpen) await redis.disconnect();
     throw new Error("LONG_TASK_START_FAILED");
   }
-  const drain = scheduleLongTasks(() => runtime.tick(), config.tickMs);
-  // 两个调度器各自只允许一个批次在途，共享进程、停止信号、连接池和关闭屏障。
-  const drainOutcomes = scheduleLongTasks(() => runtime.flushOutcomes(), config.tickMs);
+  let stopTick: (() => Promise<void>) | undefined;
+  let stopOutcomes: (() => Promise<void>) | undefined;
+  let started = false;
+  let closed = false;
+  const start = () => {
+    if (started || closed) return;
+    started = true;
+    // 两个调度器各自只允许一个批次在途，共享进程、停止信号、连接池和关闭屏障。
+    stopTick = scheduleLongTasks(() => runtime.tick(), config.tickMs);
+    stopOutcomes = scheduleLongTasks(() => runtime.flushOutcomes(), config.tickMs);
+  };
+  let closing: Promise<void> | undefined;
+  const close = async () => {
+    closed = true;
+    shutdown.abort();
+    try { await Promise.all([stopTick?.(), stopOutcomes?.()]); }
+    finally { if (redis.isOpen) await redis.disconnect(); }
+  };
+  return { handle, start, close: () => closing ??= close(), capabilities: { longTasks: true } };
+}
+
+/** 独立推进入口：与 createLongTaskService 相同，但自带 server 和 health；同实例挂载由 http-server 负责。 */
+export async function startLongTaskService(raw: string, host: string, port: number, chatToken: string,
+  createRedis: (url: string) => LongTaskRedis = createLongTaskRedis, env: NodeJS.ProcessEnv = process.env) {
+  const service = await createLongTaskService(raw, chatToken, createRedis, env);
+  const server = createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+        ok: true, capabilities: { ...service.capabilities, skillsEnabled: false },
+      }));
+      return;
+    }
+    if (!await service.handle(req, res)) res.writeHead(404).end();
+  });
+  try {
+    server.listen(port, host);
+    await once(server, "listening");
+  } catch {
+    await service.close().catch(() => undefined);
+    throw new Error("LONG_TASK_START_FAILED");
+  }
+  service.start();
   const address = server.address();
   const boundPort = address && typeof address === "object" ? address.port : port;
   let closing: Promise<void> | undefined;
   const close = async () => {
-    shutdown.abort();
     const stopped = new Promise<void>(resolve => server.close(() => resolve()));
-    try { await Promise.all([stopped, drain(), drainOutcomes()]); }
-    finally { if (redis.isOpen) await redis.disconnect(); }
+    await Promise.all([stopped, service.close()]);
   };
   return { url: `http://${host}:${boundPort}`, close: () => closing ??= close() };
 }

@@ -88,13 +88,31 @@ async function restore(store: Store, row: StoredReceipt, retentionMs: number,
 type Config = { token: string; url: string; apiKey: string; models?: Set<string>; policy?: ToolPolicy; shared?: boolean };
 
 /** 明文 HTTP 仅允许回环、私网 IP 和部署约定的 Docker、ALB 主机。 */
-function trustedHttpHost(host: string): boolean {
+export function trustedHttpHost(host: string): boolean {
   if (host === "localhost" || host === "[::1]" || host === "host.docker.internal") return true;
   if (host.endsWith(".alb.aliyuncsslbintl.com")) return true;
   if (!isIPv4(host)) return false;
   const [first, second] = host.split(".").map(Number);
   return first === 127 || first === 10 || (first === 192 && second === 168)
     || (first === 172 && second >= 16 && second <= 31);
+}
+
+/** 仅 Lens 画布 LLM 计量代理基址允许把 --token 复用为缺省 API Key；其他地址绝不接收该 token。 */
+export function isLensLlmProxyBase(raw: string | undefined): boolean {
+  const apiBase = raw?.trim().replace(/\/+$/u, "");
+  if (!apiBase || !/^https?:\/\/[^/]+\//iu.test(apiBase) || /[?#@\\\s]/u.test(apiBase) || !URL.canParse(apiBase)) return false;
+  const url = new URL(apiBase);
+  return url.pathname.endsWith("/api/canvas/agent/llm/v1") && !url.username && !url.password
+    && (url.protocol === "https:" || trustedHttpHost(url.hostname));
+}
+
+/** 从 Lens LLM 代理地址推导宿主根（保留反向代理上下文路径）；仅可信 Lens 基址返回，否则 undefined。 */
+export function lensLlmHostRoot(apiBase: string | undefined): string | undefined {
+  const base = apiBase?.trim().replace(/\/+$/u, "");
+  if (!base || !isLensLlmProxyBase(base)) return undefined;
+  const suffix = "/api/canvas/agent/llm/v1";
+  const root = base.slice(0, -suffix.length);
+  return root.endsWith("/") ? root.slice(0, -1) : root;
 }
 
 /** 后台仅连接聊天的 Lens 代理，保留反向代理的上下文路径。 */

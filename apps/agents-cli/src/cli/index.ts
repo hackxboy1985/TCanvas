@@ -6,7 +6,8 @@ import { loadConfig, ensureConfig, getAgentsHomeDir, writeGlobalConfig, resolveW
 import { Message } from "../types/index.js";
 import { listSessionSummaries } from "../core/memory/session.js";
 import { startAgentsHttpServer } from "../server/http-server.js";
-import { hasPrivateBackgroundData } from "../server/background-runs.js";
+import { resolveLongTaskConfig } from "../server/long-task-service.js";
+import { hasPrivateBackgroundData, isLensLlmProxyBase } from "../server/background-runs.js";
 import { ensureDefaultBootstrapFiles } from "../core/workspace-context/bootstrap.js";
 import { SkillLoader } from "../core/skills/loader.js";
 import type { LlmTurnTrace, ToolCallTrace } from "../core/hooks/types.js";
@@ -191,40 +192,40 @@ program
   .option("--body-limit <bytes>", "请求体大小限制（字节）", "8000000")
   .option("--no-stream", "关闭流式输出")
   .action(async (options) => {
-    // 长任务在通用配置、模型密钥检查、技能与本地资源初始化前分流。
-    const runtime = process.env.AGENTS_LONG_TASK_CONFIG === undefined ? createRuntime(options, true, options.token) : null;
+    // chat、旧后台与新长任务同实例同端口并存；createRuntime 的 privateData/general 隔离逻辑保持不变。
+    const runtime = createRuntime(options, true, options.token);
+    const longTaskEnabled = resolveLongTaskConfig() !== undefined;
     const port = Number(options.port);
     const bodyLimitBytes = Number(options.bodyLimit);
 
     const server = await startAgentsHttpServer(
-      runtime ? {
+      {
         runner: runtime.runner,
         cwd: runtime.cwd,
         systemOverride: runtime.systemOverride,
         memoryDir: runtime.config.memoryDir,
         toolContextMeta: runtime.createToolContextMeta(),
-      } : null,
+      },
       {
         host: String(options.host || "127.0.0.1"),
-        port: runtime && !Number.isFinite(port) ? 8799 : port,
+        port: !Number.isFinite(port) ? 8799 : port,
         token: typeof options.token === "string" ? options.token : undefined,
         bodyLimitBytes: Number.isFinite(bodyLimitBytes) ? bodyLimitBytes : undefined,
       }
     );
 
     console.log(`[agents] HTTP server listening: ${server.url}`);
-    if (process.env.AGENTS_LONG_TASK_CONFIG !== undefined) {
+    console.log(`[agents] POST ${server.url}/chat`);
+    console.log(`[agents] GET  ${server.url}/collab/status`);
+    if (longTaskEnabled) {
       console.log(`[agents] PUT  ${server.url}/internal/background-long/{runId}`);
-    } else {
-      console.log(`[agents] POST ${server.url}/chat`);
-      console.log(`[agents] GET  ${server.url}/collab/status`);
     }
 
     const stop = async (signal: string) => {
       try {
         console.log(`\n[agents] received ${signal}, shutting down...`);
         await server.close();
-        await runtime?.shutdown("stopped");
+        await runtime.shutdown("stopped");
       } finally {
         process.exit(0);
       }
@@ -268,7 +269,13 @@ if (process.argv.length <= 2) {
 
 function createRuntime(options: { stream?: boolean, token?: string }, serving = false, chatToken?: string): Runtime {
   const cwd = process.cwd();
-  const config = ensureConfig(cwd);
+  // serve --token 未配 AGENTS_API_KEY 时可复用同一 token，但只限 Lens 的 LLM 代理基址。
+  const config = serving ? loadConfig(cwd) : ensureConfig(cwd);
+  if (serving && !config.apiKey && chatToken?.trim() && isLensLlmProxyBase(config.apiBaseUrl)) {
+    config.apiKey = chatToken.trim();
+    process.env.AGENTS_API_KEY = config.apiKey;
+  }
+  if (!config.apiKey) throw new Error("缺少 API Key，请在 agents.config.json 或 AGENTS_API_KEY 中配置。");
   if (options.stream === false) {
     config.stream = false;
   }
