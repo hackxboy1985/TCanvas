@@ -28,7 +28,8 @@ const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 
 /** 两端都在内存中响应；任何未知路由都使测试失败。 */
 function simulate(t: TestContext, answers: Json[], receipt: (request: Json, signal: AbortSignal) => Json, open: Json = grant, close: Json = { closed: true },
-                  acknowledge: (event: Json) => Response = () => Response.json({ accepted: true }),
+                  acknowledge: (event: Json) => Response = (event: Json) => Response.json({ accepted: true,
+                    recordedEventId: event.id, attemptId: 'a' }),
                    budget: LongTaskModelLimits = model) {
   const events: Json[] = [];
   const order: string[] = [];
@@ -63,7 +64,8 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
     assert.equal(body.catalogDigest, grant.catalogDigest);
     if (path === '/api/lens/background-long/turns/close') return Response.json(close);
     assert.equal(path, '/api/lens/background-long/tools/execute');
-    assert.equal(body.toolName, 'lookup');
+    assert.ok(Array.isArray(open.allowedTools) && (open.allowedTools as Json[]).some(item =>
+      item !== null && typeof item === 'object' && !Array.isArray(item) && item.name === body.toolName));
     assert.deepEqual(body.args, { q: 1 });
     assert.notEqual(body.operationId, body.toolCallId);
     intents.push(body);
@@ -750,4 +752,139 @@ test('catalog 连接失败映射 CATALOG_UNAVAILABLE 且不调用模型', async 
   const run = createTurnExecutor(peer, model, route, async () => { modelCalls++; throw new Error('model should not be called'); });
   await assert.rejects(run(invocation), /CATALOG_UNAVAILABLE/);
   assert.equal(modelCalls, 0);
+});
+
+
+const hostGrant = (allowedTools: Json[] = [tool]) => ({ ...grant, failReviewRequired: true, allowedTools });
+const purposeBatch = (purpose: string, ...calls: Json[]) => metered({ choices: [{ finish_reason: 'tool_calls',
+  message: { content: JSON.stringify({ progress: { purpose } }), tool_calls: calls } }] });
+const hostReview = (blocker: string, source: string, operationId?: string): Json => ({
+  blocker, source, ...(operationId === undefined ? {} : { operationId }),
+  gap: '节点缺少可用的输入图片', evidence: '宿主回执确认当前无法继续', requiredFix: '补齐输入图片后重新提交',
+});
+const taskGetTool = { ...tool, name: 'gycanvas_free_task_get', readOnly: true };
+const taskGetOp = createHash('sha256').update(JSON.stringify(
+  ['p', 't', 's', 'scope', taskGetTool.name, { q: 1 }])).digest('hex');
+const taskFailedReceipt = ({ operationId }: Json) => ({ ok: true,
+  content: JSON.stringify({ taskId: 't1', status: 'FAILED', pending: false }),
+  data: { operationId, kind: 'RESULT', tasks: [{ taskId: 't1', status: 'FAILED' }], failBlocker: 'TASK_FAILED' } });
+const taskFailedReview = hostReview('TASK_FAILED', 'RESULT', taskGetOp);
+
+test('failReviewRequired: 首次 FAIL 即使带 failReview 也退回复审，NO_READ_TOOL 复审后落盘确认才返回', async t => {
+  const review = hostReview('NO_SAFE_ACTION', 'NO_READ_TOOL');
+  const first = { action: 'FAIL', reason: '第一次失败', failReview: review };
+  const last = { action: 'FAIL', reason: '无法安全核实', failReview: review };
+  const sim = simulate(t, [stop(first), stop(last)], () => assert.fail(), hostGrant([]));
+  const result = await sim.execute(invocation);
+  assert.equal(sim.requests.length, 2);
+  assert.equal(sim.intents.length, 0);
+  assert.equal(result.failRetryAttemptId, invocation.attemptId);
+  assert.deepEqual(result.decision, { action: 'FAIL', reason: '无法安全核实', failReview: review });
+  assert.match(String((sim.requests[1].messages as Json[]).at(-1)?.content), /NO_READ_TOOL/u);
+  const emitted = JSON.parse(String(sim.events.at(-1)?.content));
+  assert.equal(emitted.action, 'FAIL');
+  assert.deepEqual(emitted.failReview, review);
+});
+
+test('host-signed FAIL 必须收到 recordedEventId 与 attemptId 的确认，普通 accepted 不算', async t => {
+  const review = hostReview('NO_SAFE_ACTION', 'NO_READ_TOOL');
+  const final = { action: 'FAIL', reason: '无法安全核实', failReview: review };
+  const badReplies: Json[] = [{ accepted: true }, { accepted: true, recordedEventId: 'assistant:2', attemptId: 'other' },
+    { accepted: true, recordedEventId: 'assistant:1', attemptId: 'a' }];
+  for (const reply of badReplies) {
+    const sim = simulate(t, [stop(failed), stop(final)], () => assert.fail(), hostGrant([]), undefined,
+      event => event.role === 'assistant' ? Response.json(reply) : Response.json({ accepted: true }));
+    await assert.rejects(sim.execute(invocation), /SESSION_EVENT_UNCONFIRMED/);
+    t.mock.restoreAll();
+  }
+  const ok = simulate(t, [stop(failed), stop(final)], () => assert.fail(), hostGrant([]), undefined,
+    event => Response.json(event.role === 'assistant'
+      ? { accepted: true, recordedEventId: event.id, attemptId: 'a' } : { accepted: true }));
+  assert.equal((await ok.execute(invocation)).decision.action, 'FAIL');
+  t.mock.restoreAll();
+});
+
+test('host-signed RESULT TASK_FAILED 须本轮 purpose 只读复核；data.failBlocker 给模型且 failReviewBatch 递增', async t => {
+  const sim = simulate(t, [
+    purposeBatch('首次核实任务', call('x', taskGetTool.name)),
+    stop(failed),
+    purposeBatch('复审复查任务', call('y', taskGetTool.name)),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: taskFailedReview }),
+  ], taskFailedReceipt, { ...grant, failReviewRequired: true, allowedTools: [taskGetTool] });
+  const result = await sim.execute(invocation);
+  assert.equal(result.decision.action, 'FAIL');
+  assert.deepEqual((result.decision as Json).failReview, taskFailedReview);
+  assert.equal(sim.intents.length, 2);
+  assert.equal(sim.intents[0].operationId, taskGetOp);
+  assert.equal(sim.intents[0].failReviewBatch, 1);
+  assert.ok((sim.intents[1].failReviewBatch as number) > 1);
+  const toolMessage = JSON.stringify(sim.requests[1].messages);
+  assert.match(toolMessage, /failBlocker/u);
+  assert.match(toolMessage, /TASK_FAILED/u);
+  assert.deepEqual(JSON.parse(String(sim.events.at(-1)?.content)).failReview, taskFailedReview);
+});
+
+test('TASK_FAILED 候选未在 FAIL 后带 purpose 的只读批复核时不能被采纳', async t => {
+  const sim = simulate(t, [
+    purposeBatch('首次核实任务', call('x', taskGetTool.name)),
+    stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: taskFailedReview }),
+    stop(done),
+  ], taskFailedReceipt, { ...grant, failReviewRequired: true, allowedTools: [taskGetTool] });
+  assert.deepEqual(await sim.execute(invocation), { decision: done, taskIds: ['t1'] });
+  assert.equal(sim.requests.length, 4);
+  assert.equal(sim.intents.length, 1);
+});
+
+test('有 readOnly 工具或已派发操作时 NO_READ_TOOL 复审被拒', async t => {
+  const review = hostReview('NO_SAFE_ACTION', 'NO_READ_TOOL');
+  const withRead = simulate(t, [stop(failed),
+    stop({ action: 'FAIL', reason: '无法安全核实', failReview: review }), stop(done)],
+    () => assert.fail(), { ...grant, failReviewRequired: true, allowedTools: [{ ...tool, readOnly: true }] });
+  assert.deepEqual(await withRead.execute(invocation), { decision: done, taskIds: [] });
+  assert.equal(withRead.intents.length, 0);
+  assert.equal(withRead.requests.length, 3);
+
+  const afterDispatch = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '无法安全核实', failReview: review }), stop(done)],
+    ({ operationId }) => ({ ok: true, content: '{}', data: { operationId, kind: 'RESULT', tasks: [] } }),
+    hostGrant([tool]));
+  assert.deepEqual(await afterDispatch.execute(invocation), { decision: done, taskIds: [] });
+  assert.equal(afterDispatch.intents.length, 1);
+  assert.equal(afterDispatch.requests.length, 4);
+});
+
+test('复审只能引用宿主签发的 operationId；伪造回执或擅自改 blocker 被拒', async t => {
+  const fake = hostReview('TASK_FAILED', 'RESULT', 'f'.repeat(64));
+  const sim = simulate(t, [stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: fake }), stop(done)],
+    () => assert.fail(), hostGrant([taskGetTool]));
+  assert.deepEqual(await sim.execute(invocation), { decision: done, taskIds: [] });
+  assert.equal(sim.requests.length, 3);
+  assert.equal(sim.events.filter(event => event.role === 'assistant'
+    && (JSON.parse(String(event.content)) as Json).action === 'FAIL').length, 0);
+});
+
+test('REJECTED 回执只按 data.failBlocker 签发的 blocker 形成候选，不能自行改成 AUTHORIZATION', async t => {
+  const op = createHash('sha256').update(JSON.stringify(
+    ['p', 't', 's', 'scope', 'lookup', { q: 1 }])).digest('hex');
+  const signed = { blocker: 'NO_SAFE_ACTION', source: 'REJECTED', operationId: op,
+    gap: '拆镜所需配置不可用', evidence: '宿主回执确认拆镜配置无效', requiredFix: '修正拆镜配置后再复核' };
+  const receipt = ({ operationId }: Json) => ({ ok: true, content: JSON.stringify({ code: 'SPLIT_CONFIG_INVALID' }),
+    data: { operationId, kind: 'REJECTED', tasks: [], failBlocker: 'NO_SAFE_ACTION' } });
+  const good = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: signed })], receipt, hostGrant([tool]));
+  assert.deepEqual((await good.execute(invocation)).decision, { action: 'FAIL', reason: '复核后仍无法继续', failReview: signed });
+  const wrong = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: { ...signed, blocker: 'AUTHORIZATION' } }),
+    stop(done)], receipt, hostGrant([tool]));
+  assert.deepEqual(await wrong.execute(invocation), { decision: done, taskIds: [] });
+  assert.equal(wrong.requests.length, 4);
+});
+
+test('failReviewRequired 复审一直不合格时纠偏耗尽以 FAIL_REVIEW_INVALID 封权', async t => {
+  const bad = { action: 'FAIL', reason: '复核仍失败' };
+  const sim = simulate(t, [stop(failed), stop(bad), stop(bad), stop(bad)], () => assert.fail(), hostGrant([]));
+  await assert.rejects(sim.execute(invocation), /FAIL_REVIEW_INVALID/);
+  assert.equal(sim.requests.length, 4);
 });

@@ -188,6 +188,8 @@ docker-compose --profile credit-worker up --build
 
 V30 是 V29 的增量技能草稿，不代表已发布。草稿要求 Agent 在有权限且仍有证据缺口时，首次 FAIL 前和复审时实际查询并比较回执，无法复查则说明原因。计划、改写失败原因或填写 `failReview` 不能代替查询。Java 负责权限、校验、事实投影和执行，不自动判断业务修法、换图、重试或创建替代角色。
 
+自由画布 V2 工具回执与失败留证：宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
+
 补充（2026-12-25，Lens V2 一期）：Lens 仅向具备授权的同一恢复链提供拆镜回执 `requestId`，可作为 `splitRequestId` 分页只读复查，不能凭历史文本赋权。任务本人在宿主恢复接口附加的 `resumeInstruction` 经 `contextRefs` 传递，不改变原交付约束，也不启用运行中问答。跨单滚动补位由 CLI 在并发上限内调度，不经过 Hono。工具执行与短请求超时分离的部署记录仅针对 9098/18898。
 
 补充（2026-12-26，Lens V2 开发变更）：提交生图、视频时沿用原始素材引用，不再自动去除 OSS 缩略参数、换图或改写地址。任务列表以字符串无损传递画布编号 `sceneId` 和节点资产编号 `assetId`，拒绝已丢精度的数字，按当前用户及画布、节点归属查询，不依赖剧分镜编号。宿主返回脱敏的远程拒绝、媒体失败与拆镜、查询诊断；CLI 对参数解析错误整批退回重写，首次 FAIL 退回复审。Hono 不选择替代图片，也不接管重试。V29 技能脚本要求保留原角色名、原节点及连线，禁止新建同名角色、改名替代或换类别复制。绑定 `sourceImageIndex` 的原图不能提交生图。普通补丁不能改已锁定的提示词，普通提交工具不能重提已绑定的失败任务；缺少合法原位能力时，记录原节点阻断并失败，不得另建角色绕过。

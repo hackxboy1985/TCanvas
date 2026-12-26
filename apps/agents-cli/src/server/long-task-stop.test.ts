@@ -4,7 +4,7 @@ import { LongTaskRuntime } from './long-task-runtime.js';
 import { MemoryRunStore } from './long-task-test-store.js';
 import { createLongTaskHost } from './long-task-service.js';
 import { hostTransport } from './long-task-http.js';
-import { CommittedDelivery, stopId, type Outcome } from './long-task-stop.js';
+import { CommittedDelivery, outcome, stopId, type Outcome } from './long-task-stop.js';
 import type { HostPort } from './long-task-types.js';
 
 const scope = { providerId: 'p', tenantId: 't', runId: 'r' };
@@ -24,12 +24,24 @@ function fixture(message: string) {
   return { store, stops, unknowns, host, a: worker('A'), b: worker('B') };
 }
 
+test('取消和截止抢占复审时不外发旧诊断，不修改原追踪', async () => {
+  const { a, store } = fixture("DEADLINE");
+  await a.start(scope, args);
+  const row = await store.load(scope);
+  assert.ok(row);
+  row.data.trace = { phase: 'MODEL', taskIds: [], reviewIssue: 'MISSING_FIELDS' };
+  for (const reason of ['CANCELLED', 'DEADLINE', 'SESSION_EVENT_FAILED']) {
+    assert.deepEqual(outcome(scope, row, reason, 1).trace, { phase: 'MODEL', taskIds: [] });
+  }
+  assert.equal(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace?.reviewIssue, 'MISSING_FIELDS');
+});
+
 test('所有明确框架停止码归入 FAILED，取消和未决结果不混入', async () => {
   for (const reason of [
     'STEP_LIMIT', 'TURN_LIMIT', 'DEADLINE', 'MODEL_INPUT_LIMIT',
     'INVALID_MODEL_BUDGET', 'INVALID_LIMITS', 'TOOL_LIMIT', 'TOOL_DENIED',
     'INVALID_TOOL_ARGS', 'INVALID_TOOL_CALL', 'INVALID_TURN', 'INVALID_GRANT',
-    'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION',
+    'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION', 'FAIL_REVIEW_INVALID',
     'INVALID_WAIT', 'INVALID_TIMER', 'INVALID_ENVELOPE', 'INVALID_COMPLETION',
     'RESPONSE_LIMIT', 'TRUNCATED', 'CONTENT_FILTER', 'MODEL_UNAVAILABLE',
   ]) {

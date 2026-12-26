@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { toolHistoryFields } from '../core/tools/remote.js';
 import type { RemoteToolDefinition, ToolCall } from '../types/index.js';
 import { publicText, SessionCallbackError } from './background-events.js';
+import { FailureReview } from './long-task-failure-review.js';
 import { eventErrorCode, longTaskEvents, publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
 import { readEnvelope } from './background-response.js';
 import { modelMessage } from './background-tools.js';
@@ -109,7 +110,7 @@ function operationKey(input: Invocation, name: string, args: Json): string {
 }
 
 /** 仅登记宿主结构化事实；未知或不一致的回执中止整个批次，绝不重发。 */
-function recordReceipt(reply: Json, operation: Operation, taskIds: Set<string>) {
+function recordReceipt(reply: Json, operation: Operation, taskIds: Set<string>, strict: boolean) {
   const { data, content } = reply;
   const { operationId } = operation;
   if (reply.ok !== true || typeof content !== 'string' || !object(data) || data.operationId !== operationId) {
@@ -134,6 +135,9 @@ function recordReceipt(reply: Json, operation: Operation, taskIds: Set<string>) 
     operation.userTaskId = data.userTaskId;
   }
   return { kind, message: JSON.stringify({ content, data: { kind, operationId, tasks: facts,
+    ...(strict && data.replayed === true ? { replayed: true } : {}),
+    ...(strict && !data.replayed && typeof data.failBlocker === 'string' && ['TASK_FAILED', 'AUTHORIZATION', 'NO_SAFE_ACTION'].includes(data.failBlocker)
+      ? { failBlocker: data.failBlocker } : {}),
     ...(operation.userTaskId ? { userTaskId: operation.userTaskId, userTaskStatus: data.userTaskStatus,
       userTaskQueueId: data.userTaskQueueId } : {}) } }) } as const;
 }
@@ -227,6 +231,9 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       if (!id(modelName)) throw new Error('INVALID_CATALOG');
       await input.track?.(tracking);
       const tools = grantedTools(catalog);
+      if ('failReviewRequired' in catalog && typeof catalog.failReviewRequired !== 'boolean') throw new Error('INVALID_CATALOG');
+      const strict = catalog.failReviewRequired ? new FailureReview(tools.some(tool => tool.readOnly)) : undefined;
+      const secrets = [peer.token, peer.hostToken, token, String(catalog.catalogDigest)];
       // 兼容现有后台 Skill 的 continuation 读取方式；只去掉已搬入续轮的重复 flow。
       const grantContexts = catalog.contextRefs as Json;
       const skillContinuation = object(grantContexts.flow)
@@ -295,6 +302,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           if (!(error instanceof InvalidToolArguments) ||
               argumentRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) throw error;
           argumentRetries++;
+          strict?.invalidate();
           newResult = false;
           invalidDecisions++;
           console.error('LONG_TASK_INVALID_TOOL_ARGS', modelNumber, argumentRetries);
@@ -319,7 +327,24 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             messages.push({ role: 'user', content: decisionCorrection });
             continue;
           }
-          if (decision.action === 'FAIL') {
+          if (decision.action === 'FAIL' && strict) {
+            const verified = firstFailure === undefined ? undefined : strict.decision(decision, firstFailure, secrets);
+            if (!verified) {
+              if (failureRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) {
+                await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [], reviewIssue: strict.issue });
+                throw new Error('FAIL_REVIEW_INVALID');
+              }
+              firstFailure ??= decision.reason as string;
+              failureRetries++;
+              invalidDecisions++;
+              if (step + 1 >= maxSteps) toolsAllowed = false;
+              messages.push({ role: 'assistant', content: publicDecision({ action: decision.action, reason: decision.reason })(secrets) });
+              messages.push({ role: 'user', content: strict.instruction() + (toolsAllowed && tools.length ? '' : '本次仅复核已有事实，禁止调用工具。') });
+              continue;
+            }
+            decision = verified;
+          } else if (decision.action === 'FAIL') {
+            // 未启用 failReviewRequired 的旧目录沿用结构校验；宿主签发路径走上面的 strict 分支。
             if (firstFailure === undefined || decision.reason === firstFailure || (!newResult && !reviewed(decision, firstFailure))) {
               if (failureRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) throw new Error('INVALID_DECISION');
               firstFailure ??= decision.reason as string;
@@ -327,7 +352,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               invalidDecisions++;
               // 不把未通过的 FAIL 发布到会话；决策纠错已禁工具时不得重新开启。
               if (step + 1 >= maxSteps) toolsAllowed = false;
-              const summary = publicDecision({ action: decision.action, reason: decision.reason })([peer.token, peer.hostToken, token, String(catalog.catalogDigest)]);
+              const summary = publicDecision({ action: decision.action, reason: decision.reason })(secrets);
               messages.push({ role: 'assistant', content: summary });
               messages.push({ role: 'user', content: reviewFailure + (toolsAllowed && tools.length ? '' : '本次仅复核已有事实，禁止调用工具。') });
               continue;
@@ -348,7 +373,10 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               continue;
             }
           }
-          const event = await report('assistant', modelNumber + toolNumber, publicDecision(decision));
+          // 最终 FAIL 必须由 Lens 按本次尝试、本条事件确认已持久化留证，普通 accepted 不够。
+          const event = await report('assistant', modelNumber + toolNumber, publicDecision(decision), undefined,
+            !!strict && decision.action === 'FAIL');
+          signal.throwIfAborted();
           const visible: unknown = JSON.parse(event!).progress;
           const safeProgress = object(visible) ? visible : typeof visible === 'string' ? { status: visible } : {};
           return { decision, taskIds: [...taskIds], ...('progress' in decision ? { safeProgress } : {}),
@@ -368,6 +396,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         messages.push(modelMessage({ role: 'assistant', content: plan!, toolCalls: batch.toolCalls }));
         // 新一批覆盖旧证据，整批必须都是新确认结果，避免一次查询掩盖之后的未决提交。
         newResult = failureRetries > 0 && id(progress.purpose);
+        strict?.begin(newResult);
         for (const call of batch.toolCalls) {
           currentCall = call;
           const args: Json = JSON.parse(call.arguments);
@@ -386,6 +415,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           const reevaluate = cached?.pendingAt !== undefined && cached.pendingAt < modelNumber;
           const replay = cached && !reevaluate && (cached.kind !== 'RESULT' || argumentRetries || failureRetries) ? cached : undefined;
           if (replay || object(prior)) {
+            strict?.invalidate();
             newResult = false;
             const text = replay?.content ?? JSON.stringify(prior);
             messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content: text }));
@@ -404,17 +434,20 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/execute', {
             runId: scope.runId, attemptId, claimVersion, scopeRef, toolSetRef, ...auth, toolCallId: call.id,
             operationId, toolName: call.name, providerKind: 'remote', args,
+            ...(strict ? { failReviewBatch: modelNumber } : {}),
           }, signal);
-          const { message: content, kind } = recordReceipt(reply, operation, taskIds);
+          const { message: content, kind } = recordReceipt(reply, operation, taskIds, !!strict);
+          strict?.record(reply.content as string, reply.data as Json, call.name, definition?.readOnly === true);
           tracking = trackOperation(tracking, operation, false);
           await input.track?.(tracking);
           messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));
           // 仅历史事件使用占位策略；模型继续读取包括任务事实的原回执。
           const text = reply.content as string;
           const history = toolHistoryFields(call.name, text, definition);
+          const confirmed = confirmedResult(text, reply.data as Json);
           receipts.set(operationId, { content, history: history.persistedContent ?? text, taskIds: operation.taskIds, kind,
             pendingAt: pendingRejection(text, reply.data as Json) ? modelNumber : undefined });
-          newResult &&= confirmedResult(text, reply.data as Json);
+          newResult &&= confirmed;
           await report('result', toolNumber, history.persistedContent ?? text, call);
           await report('assistant', modelNumber + toolNumber, publicReceipt(modelNumber, toolNumber, call.id, operationId, kind, operation.taskIds));
           currentCall = undefined;

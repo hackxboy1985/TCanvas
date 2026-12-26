@@ -51,3 +51,42 @@ test('先移除凭据再限长，保留空待办而不推断任务状态', () =>
   const event = publicDecision({ action: 'COMPLETE', progress: { status, todo: [] } })(['private-key']);
   assert.deepEqual(JSON.parse(event), { action: 'COMPLETE', progress: { status: 'a'.repeat(196) + '…', todo: [] } });
 });
+
+
+test('公开 FAIL 事件按 V33 白名单投影 failReview，文本经 publicFact 限长脱敏，非法结构整项省略', () => {
+  const failReview = { blocker: 'NO_SAFE_ACTION', source: 'NO_READ_TOOL',
+    gap: '节点缺少可用的输入图片', evidence: '授权目录没有只读工具', requiredFix: '补齐输入图片后重新提交' };
+  assert.deepEqual(JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview, secret: '隐私' })([])),
+    { action: 'FAIL', reason: '无法继续', failReview });
+  const extra = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
+    failReview: { ...failReview, extra: '隐私' } })([]));
+  assert.deepEqual(extra.failReview, failReview, '只保留 Java parse 白名单字段');
+
+  const receipt = { blocker: 'TASK_FAILED', source: 'RESULT', operationId: 'a'.repeat(64),
+    gap: '节点缺少可用的输入图片', evidence: '宿主回执确认任务已失败', requiredFix: '补齐输入图片后重新提交' };
+  assert.deepEqual(JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview: receipt })([])).failReview, receipt);
+
+  const long = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
+    failReview: { ...failReview, evidence: 'a'.repeat(250) } })([]));
+  assert.equal(long.failReview, undefined, '超过 publicFact 上限的文本不能截短冒充事实');
+  assert.equal(long.truncated, true);
+
+  const credential = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
+    failReview: { ...failReview, evidence: 'password private-key' } })(['private-key']));
+  assert.equal(credential.failReview, undefined, '含凭据的 evidence 不得进入事件');
+  assert.equal(credential.truncated, true);
+
+  for (const bad of [
+    { ...failReview, blocker: 'OTHER' },
+    { ...failReview, blocker: 'TASK_FAILED' },
+    { ...failReview, operationId: 'a'.repeat(64) },
+    { ...receipt, operationId: undefined },
+    { ...receipt, operationId: 'not-a-receipt' },
+    { ...receipt, blocker: 'AUTHORIZATION' },
+    { ...failReview, gap: failReview.evidence },
+    { ...failReview, requiredFix: '' },
+  ]) {
+    const value = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview: bad })([]));
+    assert.equal(value.failReview, undefined, JSON.stringify(bad));
+  }
+});

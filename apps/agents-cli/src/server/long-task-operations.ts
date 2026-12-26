@@ -1,7 +1,8 @@
 import type { Json } from './long-task-types.js';
 
 export type Phase = 'TOOL_DISPATCH' | 'TOOL_RECEIPT' | 'SESSION_EVENT' | 'MODEL' | 'RUNTIME' | 'CATALOG' | 'DELIVERY' | 'TURN_CLOSE';
-export type Trace = { phase: Phase; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
+export type ReviewIssue = 'MISSING_FIELDS' | 'INVALID_EVIDENCE' | 'UNSAFE_CONTENT' | 'NO_CONFIRMED_FACT';
+export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
 export type Operation = { tool: string; operationId: string; callId: string; taskIds: string[]; userTaskId?: string };
 export type Tracking = { trace: Trace; operations: Operation[] };
 export type TaskState = 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';

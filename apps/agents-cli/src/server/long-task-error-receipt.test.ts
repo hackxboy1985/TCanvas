@@ -97,8 +97,10 @@ for (const { title, tool, view, readOnly } of scenarios) {
         contextRefs: {}, rules: '核实事实', allowedTools: [{ name: tool, description: title, parameters: { type: 'object' },
           readOnly, historyPolicy: 'placeholder', historyPlaceholder: '测试历史占位' }] };
       if (path === HOST_ROOT + '/session/events') {
-        events.push(...body.events as Json[]);
-        return { accepted: true };
+        const sent = body.events as Json[];
+        events.push(...sent);
+        // FAIL 留证要求 Lens 明确回传本条事件与本次尝试的确认，而不只是 accepted。
+        return { accepted: true, recordedEventId: sent[0].id, attemptId: body.attemptId };
       }
       if (path === HOST_ROOT + '/turns/close') return { closed: true };
       assert.equal(path, HOST_ROOT + '/tools/execute');
@@ -200,3 +202,118 @@ test('114 缺图：复审修正依赖后主动同号提交，受理后同批及�
   assert.equal(result.decision.action, 'WAIT');
   assert.deepEqual(result.taskIds, [taskId]);
 });
+
+for (const revise of [false, true]) {
+  test(`原位${revise ? '修改描述并' : '同参'}重试：恢复后只派发一次新操作，只等待新任务`, async t => {
+    const nodeId = '114';
+    const nextId = '9007199254740994';
+    const retryPatch = revise ? { prompt: '修订后的角色描述' } : undefined;
+    const retry = { nodeId, retryOfTaskId: taskId, ...(revise ? { retryPatch } : {}) };
+    const parameters = { type: 'object', required: ['nodeId'], properties: { nodeId: { type: 'string' },
+      retryOfTaskId: { type: 'string' }, retryPatch: { type: 'object', properties: { prompt: { type: 'string' } } } } };
+    const tool = { name: Tool.Submit, description: '提交节点', parameters };
+    const submit = (id: string, args: Json) => ({ finish_reason: 'tool_calls', message: { tool_calls: [
+      { id, type: 'function', function: { name: tool.name, arguments: JSON.stringify(args) } },
+    ] } });
+    const wait = { mode: 'ALL', taskIds: [nextId], timeoutSeconds: 10 };
+    const stop = (id: string) => ({ finish_reason: 'stop', message: { content: JSON.stringify({ action: 'WAIT', wait: { ...wait, taskIds: [id] } }) } });
+    const choices = [submit('initial', { nodeId }), stop(taskId), submit('old', { nodeId }), submit('retry', retry),
+      submit('duplicate', { retryPatch, retryOfTaskId: taskId, nodeId }),
+      stop(nextId)];
+    const calls: Json[] = [];
+    const messages: Json[][] = [];
+    const { execute, input } = await loopback(t, (path, body) => {
+      if (path === '/model') {
+        assert.deepEqual(body.tools, [{ type: 'function', function: tool }]);
+        messages.push(body.messages as Json[]);
+        const choice = choices.shift();
+        assert.ok(choice);
+        return { model, usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 }, choices: [choice] };
+      }
+      if (path === HOST_ROOT + '/tools/catalog') return { model, modelMode: 'METERED', catalogDigest: 'test-digest',
+        contextRefs: {}, rules: '核实事实', allowedTools: [tool] };
+      if (path === HOST_ROOT + '/session/events') return { accepted: true };
+      if (path === HOST_ROOT + '/turns/close') return { closed: true };
+      assert.equal(path, HOST_ROOT + '/tools/execute');
+      calls.push(body);
+      const id = body.toolCallId === 'initial' ? taskId : nextId;
+      const tasks = [{ taskId: id, status: 'RUNNING' }];
+      return { ok: true, content: JSON.stringify({ nodeId, ...tasks[0] }), data: { operationId: body.operationId, kind: 'ACCEPTED', tasks } };
+    });
+    assert.deepEqual((await execute(input)).taskIds, [taskId]);
+    const checked = { operationId: calls[0].operationId, status: 'CONFIRMED', tasks: [{ taskId, status: 'FAILED' }] };
+    const result = await execute({ ...input, attemptId: 'resume', claimVersion: 2, continuation: { checkedOperations: [checked] } });
+    assert.deepEqual(calls.map(call => call.toolCallId), ['initial', 'retry']);
+    assert.deepEqual(calls[1].args, retry);
+    assert.notEqual(calls[0].operationId, calls[1].operationId);
+    assert.deepEqual(JSON.parse(String(messages[3].at(-1)?.content)), checked);
+    assert.equal(messages[4].at(-1)?.content, messages[5].at(-1)?.content);
+    assert.deepEqual(result.taskIds, [nextId]);
+    assert.equal(result.decision.action, 'WAIT');
+    assert.deepEqual(result.decision.wait, wait);
+  });
+}
+
+/** 与真实宿主同结构，验证从工具到模型、诊断落账、执行结果三处事实闭环。 */
+for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成功', '宿主回放', '过期确认', '缺少确认', '伪造来源', '敏感摘要', '取消'] as const) {
+  test(`严格宿主留证：${mode}`, async t => {
+    const rejected = ['权限拒绝', '伪造来源'].includes(mode);
+    const status = mode === '查询不明' ? 'UNKNOWN' : mode === '无关成功' ? 'SUCCESS' : 'FAILED';
+    const source = rejected ? 'REJECTED' : 'RESULT';
+    const blocker = rejected ? 'AUTHORIZATION' : status === 'UNKNOWN' ? 'NO_SAFE_ACTION' : 'TASK_FAILED';
+    const abort = new AbortController();
+    const emitted: Json[] = [];
+    const calls: Json[] = [];
+    let modelCount = 0;
+    const { input, execute } = await loopback(t, (path, body) => {
+      if (path === HOST_ROOT + '/tools/catalog') return { model, modelMode: 'METERED', catalogDigest: 'test-digest',
+        failReviewRequired: true, contextRefs: {}, rules: '核实', allowedTools: [{ name: Tool.Query, readOnly: true,
+          parameters: { type: 'object' }, description: '查询' }] };
+      if (path === HOST_ROOT + '/session/events') {
+        const event = (body.events as Json[])[0];
+        if (event.role !== 'assistant') return { accepted: true };
+        const content: Json = JSON.parse(String(event.content));
+        if (content.action !== 'FAIL') return { accepted: true };
+        emitted.push(content);
+        if (mode === '取消') abort.abort();
+        if (mode === '缺少确认') return { accepted: true };
+        return { accepted: true, recordedEventId: event.id, attemptId: mode === '过期确认' ? 'old' : body.attemptId };
+      }
+      if (path === HOST_ROOT + '/turns/close') return { closed: true };
+      if (path === HOST_ROOT + '/tools/execute') {
+        calls.push(body);
+        const content = rejected ? { code: 'TOOL_ACCESS_DENIED', httpStatus: 403 } : { taskId, status,
+          pending: status === 'UNKNOWN', errorCode: status === 'UNKNOWN' ? 'TASK_QUERY_FAILED' : undefined };
+        return { ok: true, content: JSON.stringify(content), data: { operationId: body.operationId, kind: source,
+          tasks: rejected ? [] : [{ taskId, status }], failBlocker: status === 'SUCCESS' ? undefined : blocker,
+          replayed: mode === '宿主回放' } };
+      }
+      assert.equal(path, '/model');
+      modelCount++;
+      const stop = (payload: Json) => ({ finish_reason: 'stop', message: { content: JSON.stringify(payload) } });
+      const choice = modelCount === 1 ? stop({ action: 'FAIL', reason: '未取得输入' })
+        : modelCount === 2 ? { finish_reason: 'tool_calls', message: { content: JSON.stringify({ progress: { purpose: '检查失败状态' } }),
+          tool_calls: [{ id: 'read', type: 'function', function: { name: Tool.Query, arguments: '{}' } }] } }
+        : stop({ action: 'FAIL', reason: '已核实仍有缺口', privateNote: '不可外发', progress: { status: '文'.repeat(300) },
+          failReview: { blocker, source, operationId: mode === '伪造来源' ? '1'.repeat(64) : calls[0].operationId,
+            gap: '当前节点缺少所需资产', evidence: mode === '敏感摘要' ? 'mock-host' : '宿主未返回成片', requiredFix: '恢复节点输入后重新检查' } });
+      return { model, usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 }, choices: [choice] };
+    });
+    const traces: Json[] = [];
+    const turn = execute({ ...input, signal: abort.signal, track: async tracking => { traces.push(tracking.trace); } });
+    if (['无关成功', '宿主回放', '伪造来源', '敏感摘要'].includes(mode)) {
+      await assert.rejects(turn, /FAIL_REVIEW_INVALID/);
+      assert.equal(traces.at(-1)?.reviewIssue, mode === '敏感摘要' ? 'UNSAFE_CONTENT' : 'NO_CONFIRMED_FACT');
+      assert.deepEqual(emitted, []);
+    } else if (mode === '取消') await assert.rejects(turn, { name: 'AbortError' });
+    else if (mode === '过期确认' || mode === '缺少确认') await assert.rejects(turn, /SESSION_EVENT_UNCONFIRMED/);
+    else {
+      const result = await turn;
+      assert.equal(result.failRetryAttemptId, input.attemptId);
+      assert.deepEqual(emitted, [result.decision]);
+      assert.doesNotMatch(JSON.stringify(result), /不可外发|truncated/);
+      assert.equal((result.decision.failReview as Json).blocker, blocker);
+    }
+    assert.deepEqual(calls.map(item => item.failReviewBatch), [2]);
+  });
+}

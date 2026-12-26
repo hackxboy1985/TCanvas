@@ -14,7 +14,7 @@ const deterministic = new Set([
   'STEP_LIMIT', 'TURN_LIMIT', 'DEADLINE', 'MODEL_INPUT_LIMIT',
   'INVALID_MODEL_BUDGET', 'INVALID_LIMITS', 'TOOL_LIMIT', 'TOOL_DENIED',
   'INVALID_TOOL_ARGS', 'INVALID_TOOL_CALL', 'INVALID_TURN', 'INVALID_GRANT',
-  'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION',
+  'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION', 'FAIL_REVIEW_INVALID',
   'INVALID_WAIT', 'INVALID_TIMER', 'INVALID_ENVELOPE', 'INVALID_COMPLETION',
   'RESPONSE_LIMIT', 'TRUNCATED', 'CONTENT_FILTER', 'MODEL_UNAVAILABLE',
   'CATALOG_UNAVAILABLE',
@@ -46,7 +46,10 @@ export function outcome(scope: Scope, row: Row, reason: string, at: number): Out
   if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(at)) throw new Error('INVALID_STOP');
   const cancelled = reason === 'CANCELLED';
   if (!cancelled && reason !== 'AGENT_FAILED' && !deterministic.has(reason)) throw new Error('INVALID_STOP');
+  // 取消、截止等可能抢占复审停止，须按最终原因投影，不能让旧诊断导致宿主拒收。
+  const trace = row.data.trace ? { ...row.data.trace as Trace } : undefined;
+  if (trace && reason !== 'FAIL_REVIEW_INVALID') delete trace.reviewIssue;
   return { sessionId, attemptId: row.attemptId || null, claimVersion: row.claim, at, runId: scope.runId,
     status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
-    eventId: stopId(scope, reason), trace: row.data.trace as Trace | undefined };
+    eventId: stopId(scope, reason), trace };
 }

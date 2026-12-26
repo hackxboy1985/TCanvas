@@ -2,6 +2,18 @@
 // key = 源码中传入 $()/$t() 的中文原文（含 {{占位符}}），value = 英文翻译。
 // 由 i18n/index.ts 合并进 enTranslations；未列出的中文会原样回退。
 export const nodesEn: Record<string, string> = {
+  '音量': 'Volume',
+  '播放进度': 'Playback position',
+  '音色缺少试听地址': 'Voice preview URL unavailable',
+  '尚未选择音频': 'No audio selected',
+  '音频无法播放，请检查文件或地址': 'Unable to play audio. Check the file or URL.',
+  '请选择非空音频文件': 'Select a non-empty audio file.',
+  '节点已变化，请重新选择音频': 'The node changed. Select the audio again.',
+  '上传音频': 'Upload audio',
+  '音色库': 'Voice library',
+  '搜索音色': 'Search voices',
+  '未找到音色': 'No voices found',
+  '连接到角色图片节点': 'Connect to a character image node',
   ' (主视频: 第 {{v1}} 个)': ' (primary video: #{{v1}})',
   ' 引用及连线': ' reference and link',
   ' 积分': ' credits',

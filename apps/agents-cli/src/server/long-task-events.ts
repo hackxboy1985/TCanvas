@@ -22,7 +22,8 @@ export function longTaskEvents(peer: Peer, scope: Scope, identity: Json, signal:
   const credentials = [peer.hostToken, peer.token, modelToken];
   const secrets = typeof identity.catalogDigest === 'string' && identity.catalogDigest
     ? [...credentials, identity.catalogDigest] : credentials;
-  return async (role: Role, seq: number, text: string | ReturnType<typeof publicDecision>, call?: ToolCall) => {
+  return async (role: Role, seq: number, text: string | ReturnType<typeof publicDecision>, call?: ToolCall,
+                requireRecord = false) => {
     signal.throwIfAborted();
     try {
       const content = typeof text === 'string' ? eventContent(text, secrets, role) : text(secrets);
@@ -36,7 +37,10 @@ export function longTaskEvents(peer: Peer, scope: Scope, identity: Json, signal:
         ...(role === 'error' ? { errorCode: content } : {}),
         ...(call ? { callId: call.id, tool: call.name } : {}) };
       const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/session/events', { ...identity, events: [event] }, signal);
-      if (reply.accepted !== true) throw new SessionCallbackError('SESSION_EVENT_UNCONFIRMED');
+      // 失败证据必须由宿主确认已按本次尝试、本条事件留存；普通接收确认不能替代。
+      if (reply.accepted !== true || (requireRecord && (reply.recordedEventId !== event.id || reply.attemptId !== identity.attemptId))) {
+        throw new SessionCallbackError('SESSION_EVENT_UNCONFIRMED');
+      }
       signal.throwIfAborted();
       return content;
     } catch (error) {
@@ -50,6 +54,11 @@ export function longTaskEvents(peer: Peer, scope: Scope, identity: Json, signal:
 const maxItems = 12;
 const maxText = 200;
 
+/** 严格证据不允许经脱敏或裁剪后变成另一条事实。 */
+export function publicFact(value: unknown, secrets: string[]): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxText && summary(value, secrets) === value;
+}
+
 /** 只允许单行公开摘要，不展开嵌套对象、序列化参数、私有标签、密钥或链接。 */
 function summary(value: unknown, secrets: string[]): string {
   if (typeof value !== 'string') return '';
@@ -61,8 +70,31 @@ function summary(value: unknown, secrets: string[]): string {
   return text.trim();
 }
 
+/** 与 Java LensFailureReview.parse 对齐：只投影宿主签发的六字段 failReview。 */
+const failReviewBlockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
+const failReviewSources: readonly string[] = ['RESULT', 'REJECTED', 'NO_READ_TOOL'];
+
+/** 只投影已核实的 failReview 白名单字段；文本走 publicFact 限长脱敏，不合法整项省略。 */
+function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const review = value as Json;
+  const { blocker, source, gap, evidence, requiredFix, operationId } = review;
+  if (typeof blocker !== 'string' || !failReviewBlockers.includes(blocker)) return undefined;
+  if (typeof source !== 'string' || !failReviewSources.includes(source)) return undefined;
+  if (!publicFact(gap, secrets) || !publicFact(evidence, secrets) || !publicFact(requiredFix, secrets)) return undefined;
+  if (new Set([gap, evidence, requiredFix]).size !== 3) return undefined;
+  if (source === 'NO_READ_TOOL') {
+    if (blocker !== 'NO_SAFE_ACTION' || operationId !== undefined) return undefined;
+    return { blocker, source, gap, evidence, requiredFix };
+  }
+  if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return undefined;
+  if (blocker === 'AUTHORIZATION' && source !== 'REJECTED') return undefined;
+  if (blocker === 'TASK_FAILED' && source !== 'RESULT') return undefined;
+  return { blocker, source, gap, evidence, requiredFix, operationId };
+}
+
 /** 延迟至上报时注入实际凭据，避免先裁剪再脱敏泄露凭据前缀。 */
-export function publicDecision({ action, progress, reason }: Json) {
+export function publicDecision({ action, progress, reason, failReview }: Json) {
   return (secrets: string[]) => {
     if (action !== 'FAIL' && action !== 'WAIT' && action !== 'COMPLETE') throw new Error('INVALID_DECISION');
     const { field, list, truncated } = publicFields(secrets);
@@ -76,7 +108,15 @@ export function publicDecision({ action, progress, reason }: Json) {
       if ('todo' in source) visible.todo = list(source.todo);
       if (Object.keys(visible).length) result.progress = visible;
     }
-    if (action === 'FAIL') result.reason = field(reason);
+    if (action === 'FAIL') {
+      result.reason = field(reason);
+      // 核实后的阻断记录随最终 assistant 事件持久化；按 Java parse 白名单脱敏限长后输出。
+      if (failReview !== undefined) {
+        const visible = publicFailReview(failReview, secrets);
+        if (visible) result.failReview = visible;
+        else field('');
+      }
+    }
     if (truncated()) result.truncated = true;
     // 最多 26 个字段值，每个 UTF-16 单元转义最多占两位（控制字符和孤立代理已拒绝）。
     return JSON.stringify(result);

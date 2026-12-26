@@ -361,7 +361,9 @@ CLI 的 `INVALID_TOOL_ARGS` 表示整批参数解析失败，可按 `position`�
 
 宿主 V30 技能草稿要求有条件时实际复查；这不是 CLI 自动调用查询的保证。公开原因只陈述已核实的业务事实，不输出原始参数、下游错误正文或凭据。
 
-模型工具参数解析报 `INVALID_TOOL_ARGS` 时，整批不执行，保留此前回执并要求模型重写该批；越权、重复调用号等错误不按参数错误放行。首次 `FAIL` 先退回复审，不能原样重复原因。没有新核实结果时，须在 `failReview` 提供独立证据 `evidence` 和 `blocker`（`AUTHORIZATION`、`CONTENT_POLICY` 或 `NO_SAFE_ACTION`）。参数重写和失败复审各最多 3 次，同时受总纠错额度限制；复审不扩大授权，也不自动重派任务。
+模型工具参数解析报 `INVALID_TOOL_ARGS` 时，整批不执行，保留此前回执并要求模型重写该批；越权、重复调用号等错误不按参数错误放行。首次 `FAIL` 先退回复审，不能原样重复原因。未要求宿主签发且没有新核实结果时，须在 `failReview` 提供独立证据 `evidence` 和 `blocker`（`AUTHORIZATION`、`CONTENT_POLICY` 或 `NO_SAFE_ACTION`）。参数重写和失败复审各最多 3 次，同时受总纠错额度限制；复审不扩大授权，也不自动重派任务。
+
+宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
 
 Lens 的远程工具拒绝、媒体终态失败、拆镜回执缺失及查询异常是不同事实；查询成功不代表生成成功。角色图原位限制来自宿主 V29 技能脚本，不是 CLI 新增的重提能力。
 

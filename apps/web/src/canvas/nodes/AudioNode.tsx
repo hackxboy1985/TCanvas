@@ -6,18 +6,21 @@ import { uploadLensCanvasAssetFile } from '../../api/lens'
 import { useUIStore } from '../../ui/uiStore'
 import { toast } from '../../ui/toast'
 import { $ } from '../i18n'
+import { useCanvasLanguage } from '../i18n/useCanvasLanguage'
+import AudioPlayer from './AudioPlayer'
 import { useRFStore } from '../store'
 import VoicePicker from './VoicePicker'
 import './audioNode.css'
 
 /** 音频节点只保存可持久化的资源信息，改绑不改变节点身份和连线。 */
 export default function AudioNode({ id, data, selected, isConnectable }: NodeProps) {
+  useCanvasLanguage()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const viewOnly = useUIStore(state => state.viewOnly)
   const update = useRFStore(state => state.updateNodeData)
   const player = useRef<HTMLAudioElement>(null)
-  const url = typeof data.audioUrl === 'string' ? data.audioUrl : ''
+  const url = typeof data.audioUrl === 'string' ? data.audioUrl.trim() : ''
   const label = String(data.label || $('音频'))
 
   /** 上传完成后核对节点，避免撤销、删除或切换画布后覆盖别的资源。 */
@@ -46,8 +49,8 @@ export default function AudioNode({ id, data, selected, isConnectable }: NodePro
       <IconMusic className="canvas-audio-icon" size={18} />
       <Text className="canvas-audio-name" truncate fw={600} title={label}>{label}</Text>
     </Group>
-    {url && <audio className="canvas-audio-player nodrag nopan" ref={player} src={url} controls preload="none"
-      aria-label={label} onError={() => toast($('音频无法播放，请检查文件或地址'), 'error')} />}
+    <AudioPlayer key={url} url={url} player={player}
+      missing={data.audioId ? $('音色缺少试听地址') : $('尚未选择音频')} />
     {!viewOnly && <Group className="canvas-audio-actions nodrag nopan" gap="xs">
       <FileButton accept="audio/*" onChange={upload}>
         {props => <Button className="canvas-audio-upload" {...props} loading={busy} size="xs" variant="light">{$('上传音频')}</Button>}
