@@ -545,6 +545,25 @@ test('FAILED/DEADLINE 已过期但封权未决，拒绝续期且不创建后继'
   assert.deepEqual(await store.load(scope), old);
 });
 
+test('仅本次执行器确认的纠偏可终止为 AGENT_FAILED，模型伪造或跨轮复用一律拒绝', async () => {
+  for (const proof of ['missing', 'stale', 'current']) {
+    const { host, a, start, deliveries, subscriptions } = fixture({});
+    host.execute = async input => ({
+      decision: { action: 'FAIL', reason: 'blocked', failRetryAttemptId: input.attemptId,
+        failReview: { blocker: 'AUTHORIZATION', evidence: '不可写' } },
+      taskIds: [],
+      ...(proof === 'missing' ? {} : { failRetryAttemptId: proof === 'current' ? input.attemptId : 'old-attempt' }),
+    });
+    await start();
+    await tick(a);
+    const view = await a.get(scope);
+    assert.equal(view.status, 'FAILED');
+    assert.equal(view.errorCode, proof === 'current' ? 'AGENT_FAILED' : 'INVALID_DECISION');
+    assert.deepEqual(deliveries, []);
+    assert.deepEqual(subscriptions, []);
+  }
+});
+
 test('跨执行只接续已脱敏计划，保留累计轮次，不继承旧授权或已消费事实', async () => {
   const { a, b, start, store, host, subscriptions, turns } = fixture(wait, [task]);
   const plan = ['核对任务'], todo = ['核对结果'];
@@ -552,7 +571,7 @@ test('跨执行只接续已脱敏计划，保留累计轮次，不继承旧授�
   host.execute = async input => {
     const result = await execute(input);
     if (turns.length === 1) return { ...result, safeProgress: { plan, todo, authorization: 'private' } };
-    if (turns.length === 2) return { taskIds: [], safeProgress: { status: '已核对', todo: [] },
+    if (turns.length === 2) return { taskIds: [], failRetryAttemptId: input.attemptId, safeProgress: { status: '已核对', todo: [] },
       decision: { action: 'FAIL', reason: 'blocked', progress: { status: 'private-status' }, processedEventIds: input.continuation.deliveredEventIds } };
     return result;
   };
@@ -562,6 +581,7 @@ test('跨执行只接续已脱敏计划，保留累计轮次，不继承旧授�
   await b.tick();
   const old = await store.load(scope);
   assert.ok(old && old.status === 'FAILED' && old.claim === 2);
+  assert.equal(old.data.errorCode, 'AGENT_FAILED');
   assert.deepEqual(old.data.processed, ['1']);
   await a.start(nextScope, { ...old.data.start as Json, recoveryOf: scope.runId, requestId: 'recover-' + recoveredRunId });
   const next = await store.load(nextScope);

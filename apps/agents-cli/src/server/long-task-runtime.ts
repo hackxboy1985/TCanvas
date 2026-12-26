@@ -304,6 +304,10 @@ export class LongTaskRuntime implements RunCommands {
   private async accept(scope:Scope,row:Row,result:TurnResult,delivered:string[]) {
     const d = state(row), out = result.decision;
     const now = await this.store.now(scope);
+    if (now >= row.deadline) return this.stop(scope,row,"DEADLINE");
+    // 纠偏必须在同一次执行的预算内完成；模型自报、旧轮回执均不能授权失败或另起一轮。
+    if (out.action === "FAIL" && (!nonempty(row.attemptId) || result.failRetryAttemptId !== row.attemptId))
+      throw new Error("INVALID_DECISION");
     const ids = out.processedEventIds ?? [];
     if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !delivered.includes(id)))
       throw new Error("INVALID_CONFIRMATION");

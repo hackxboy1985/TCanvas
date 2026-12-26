@@ -17,7 +17,13 @@ export type Invocation={scope:Scope;sessionId:string;attemptId:string;claimVersi
 /** 仅传递运行时确认的等待类别，不暴露订阅标识、任务列表或模型原文。 */
 export type WaitReason = "TASK_ALL" | "TASK_ANY" | "TIMER" | "OPERATION_CHECK";
 /** 安全进度由执行器使用当轮真实凭据脱敏；仅供恢复接续。 */
-export type TurnResult={decision:Json;taskIds:string[];safeProgress?:Json};
+export type TurnResult = {
+  decision: Json;
+  taskIds: string[];
+  safeProgress?: Json;
+  /** 仅执行器在本次 FAIL 实际纠偏重试后写入，禁止从模型决策复制。 */
+  failRetryAttemptId?: string;
+};
 export interface HostPort {
   /** 计量端口在入队之前校验整单额度；执行时仍按冻结值复核。 */
   checkBudget?(limits: RunLimits): void;

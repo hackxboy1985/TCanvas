@@ -3,7 +3,7 @@ import { adoptFreeCanvasResult } from '../utils/adoptFreeCanvasResult'
 import { ActionIcon, Badge, Button, Group, Loader, Pagination, Select, Text } from '@mantine/core'
 import { IconArrowsMaximize, IconRefresh, IconX } from '@tabler/icons-react'
 import { CANVAS_NODE_ASSET_TYPE, LensAssetTaskStatus, listAssetImageTasks, listCanvasFreeNodeTasks, canViewTaskParams, type LensAssetTaskAdoptionTarget, type LensModelOption } from '../../api/lens'
-import { FreeCanvasTaskScope } from '../utils/freeCanvasTaskScope'
+import { FreeCanvasTaskScope, freeCanvasTaskId } from '../utils/freeCanvasTaskScope'
 import { getLensCanvasFlowId, readCanvasNodeAssetId } from '../utils/canvasNodeAssetId'
 import { readLensAssetTaskIdentity } from '../utils/lensAssetTaskIdentity'
 import { useRFStore } from '../store'
@@ -53,7 +53,7 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
   const freeCanvasId = React.useContext(FreeCanvasTaskScope)
   const dramaId = freeCanvasId === undefined ? new URLSearchParams(window.location.search).get('dramaId')?.trim() || '' : ''
   const flowId = freeCanvasId === undefined ? getLensCanvasFlowId() : freeCanvasId ?? undefined
-  const canvasNodeAssetId = readCanvasNodeAssetId(data)
+  const canvasNodeAssetId = freeCanvasId === undefined ? readCanvasNodeAssetId(data) : freeCanvasTaskId(data.canvasNodeAssetId)
   const assetId = identity?.assetId
   const assetType = identity?.assetType
   /**
@@ -171,7 +171,7 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
         const assetRows: PanelTaskRecord[] = Array.isArray(result.rows) ? result.rows : []
         // 本节点衍生出的图片编辑节点任务：业务资产节点要能看到自己衍生的任务，
         // 但每个衍生节点只取「节点入画布之后」的任务，避免数字ID复用带来的串号。
-        const derivedRows: PanelTaskRecord[] = page === 1 && flowId !== undefined
+        const derivedRows: PanelTaskRecord[] = page === 1 && typeof flowId === 'number'
           ? await collectDerivedTaskRows({ dramaId, flowId, nodeId, matchStatus: status })
           : []
         if (disposed) return
@@ -215,7 +215,8 @@ export function AssetTaskPanel({ nodeId, data, onClose, onExpand }: {
           </ActionIcon>
         )}
       </Group>
-      <Select className="lens-asset-task-panel__status" size="xs" aria-label={ $('资产任务状态') } data={STATUS_OPTIONS}
+      <Select className="lens-asset-task-panel__status" size="xs" aria-label={ $('资产任务状态') }
+        data={freeCanvasId ? STATUS_OPTIONS.map(option => option.value === LensAssetTaskStatus.All ? { ...option, label: $('全部') } : option) : STATUS_OPTIONS}
         value={status} allowDeselect={false} onChange={(value) => {
           if (value !== null) { setPage(1); setStatus(value as LensAssetTaskStatus) }
         }} />

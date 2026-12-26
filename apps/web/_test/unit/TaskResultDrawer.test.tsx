@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MantineProvider } from '@mantine/core'
 import { TaskResultDrawer, type TaskResultTarget } from '../../src/canvas/components/TaskResultDrawer'
 import type { LensTaskPage } from '../../src/api/lens'
+import { $ } from '../../src/canvas/i18n'
 
 const api = vi.hoisted(() => ({ listAssetImageTasks: vi.fn(), listShotVideoTasks: vi.fn(), adoptShotResult: vi.fn() }))
 vi.mock('../../src/api/lens', async (importOriginal) => ({ ...await importOriginal<typeof import('../../src/api/lens')>(), ...api }))
@@ -32,7 +33,7 @@ describe('资产生图任务列表', () => {
   })
   it('无资产ID时显式报错且不查询全量任务', async () => {
     render(drawer({ nodeId: 'missing', title: '无ID', kind: 'role', dramaId: '100' }))
-    await screen.findByText('资产节点缺少实体ID，无法查询任务')
+    await screen.findByText($('资产节点缺少实体ID，无法查询任务'))
     expect(api.listAssetImageTasks).not.toHaveBeenCalled()
   })
   it('切换资产后忽略上一个资产的慢响应', async () => {

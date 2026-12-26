@@ -6,6 +6,7 @@ import { FreeCanvasTaskScope, freeCanvasTaskId } from '../../src/canvas/utils/fr
 import { AssetTaskPanel } from '../../src/canvas/components/AssetTaskPanel'
 import { TaskResultDrawer } from '../../src/canvas/components/TaskResultDrawer'
 import { listCanvasFreeNodeTasks } from '../../src/api/lens'
+import { $ } from '../../src/canvas/i18n'
 
 vi.mock('../../src/canvas/utils/lensAssetTaskApplications', () => ({ loadLensAssetTaskApplications: async () => [] }))
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -14,8 +15,13 @@ describe('免剧云画布任务归属', () => {
   it('拒绝缺少节点或无效画布的查询，不退化为全部任务', async () => {
     const request = vi.fn()
     vi.stubGlobal('fetch', request)
-    expect(freeCanvasTaskId('9007199254740993')).toBeNull()
-    await expect(listCanvasFreeNodeTasks({ dramaId: '', sceneId: 7, assetType: 10 })).rejects.toThrow('归属')
+    expect(freeCanvasTaskId('9007199254740993')).toBe('9007199254740993')
+    expect(freeCanvasTaskId(Number('9007199254740993'))).toBeNull()
+    const scope = { dramaId: '', sceneId: 7, assetType: 10 }
+    const message = $('画布节点缺少任务归属信息，无法查询任务')
+    await expect(listCanvasFreeNodeTasks(scope)).rejects.toThrow(message)
+    await expect(listCanvasFreeNodeTasks({ ...scope, assetId: Number('9007199254740993') })).rejects.toThrow(message)
+    await expect(listCanvasFreeNodeTasks({ ...scope, assetId: '9223372036854775808' })).rejects.toThrow(message)
     expect(request).not.toHaveBeenCalled()
   })
 

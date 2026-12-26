@@ -10,12 +10,12 @@
  * 云端模式读写 /api/canvas/freeform/canvases。嵌入态左上角显示「返回列表」回 Lens 画布首页，不显示画布内「返回短剧」。</p>
  */
 import { FreeCanvasTaskScope, freeCanvasTaskId } from '../canvas/utils/freeCanvasTaskScope'
-import { readCanvasNodeAssetId } from '../canvas/utils/canvasNodeAssetId'
 import { adoptFreeCanvasResult } from '../canvas/utils/adoptFreeCanvasResult'
 import { TaskResultDrawer, type TaskResultTarget } from '../canvas/components/TaskResultDrawer'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ReactFlow, Controls, Handle, Position, type NodeProps } from '@xyflow/react'
 import { toOssResponsiveUrl } from '../canvas/utils/ossResponsive'
+import { ShotOrderHeader, freeVideoShotOrder, shotPreviewLabel } from '../canvas/nodes/taskNode/components/ShotOrderHeader'
 import { canvasHref, getCanvas, resolveRunCanvas, type CanvasTask, type CloudCanvas } from './freeformRun'
 import { CloudLibrary, CloudSave } from './FreeformCloudControls'
 import { SessionButton, SessionDrawer } from './FreeformSession'
@@ -78,12 +78,15 @@ export default function FreeformCanvasApp(): JSX.Element {
 /** 快照使用独立节点，避免挂载编辑工具、快捷键和任务执行器。 */
 function PreviewNode({ data, id }: NodeProps): JSX.Element {
   const label = String(data.label || data.kind || id)
+  const order = data.kind === 'video' ? freeVideoShotOrder(data.shotIndex) : undefined
+  const caption = order === undefined ? label : shotPreviewLabel(String(data.label || ''), order)
   const image = data.kind !== 'audio' && typeof data.imageUrl === 'string' ? data.imageUrl : ''
   const video = typeof data.videoUrl === 'string' ? data.videoUrl : ''
   return (
     <Stack className="freeform-preview-node" gap="xs" p="sm" bg="var(--mantine-color-body)" w={320} style={{ borderRadius: 10 }}>
       <Handle type="target" position={Position.Left} />
-      <Text className="freeform-preview-label" fw={600}>{label}</Text>
+      {order !== undefined && <ShotOrderHeader order={order} zoom={1} />}
+      {caption && <Text className="freeform-preview-label" fw={600}>{caption}</Text>}
       {image && <a className="freeform-preview-link" href={image} target="_blank" rel="noreferrer">
         <img className="freeform-preview-image" src={toOssResponsiveUrl(image, 320)} alt={label} width="100%" loading="lazy" />
       </a>}
@@ -270,7 +273,7 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
     const data = useRFStore.getState().nodes.find(node => node.id === nodeId)?.data
     setTaskTarget({
       nodeId, kind: 'canvas', title: String(data?.label || data?.title || $('画布节点')), dramaId: '',
-      canvasFlowId: canvasId ?? undefined, canvasNodeAssetId: readCanvasNodeAssetId(data) ?? undefined,
+      canvasFlowId: canvasId ?? undefined, canvasNodeAssetId: freeCanvasTaskId(data?.canvasNodeAssetId) ?? undefined,
     })
   }, [canvasId])
   const addNode = useRFStore((state) => state.addNode)

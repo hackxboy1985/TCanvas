@@ -7,6 +7,7 @@
  */
 
 import { $, $t } from '../canvas/i18n'
+import { freeCanvasTaskId } from '../canvas/utils/freeCanvasTaskScope'
 
 /** 读 cookie（lens 的 Admin-Token 存在 cookie，同 host 共享） */
 function readCookie(name: string): string | null {
@@ -1518,7 +1519,7 @@ export interface LensTaskQueryParams {
    *
    * <p>后端写入 task_queue.scene_id，用于隔离不同画布。
    */
-  sceneId?: number
+  sceneId?: string | number
   /** 资产类型：10=画布自由节点 */
   assetType?: number
   /**
@@ -1615,9 +1616,9 @@ export async function canViewTaskParams(): Promise<boolean> {
  * @returns 任务列表 + 总数
  */
 export async function listCanvasFreeNodeTasks(params: LensTaskQueryParams): Promise<LensTaskPage> {
-  if (!params.dramaId && (params.assetType !== CANVAS_NODE_ASSET_TYPE || !Number.isSafeInteger(params.sceneId)
-      || !params.sceneId || params.sceneId <= 0 || !Number.isSafeInteger(Number(params.assetId)) || Number(params.assetId) <= 0)) {
-    throw new Error('画布节点缺少任务归属信息，无法查询任务')
+  if (!params.dramaId && (params.assetType !== CANVAS_NODE_ASSET_TYPE || !freeCanvasTaskId(params.sceneId)
+      || !freeCanvasTaskId(params.assetId) || params.assetIds !== undefined)) {
+    throw new Error($('画布节点缺少任务归属信息，无法查询任务'))
   }
   const body: Record<string, unknown> = {
     ...(params.dramaId ? { dramaId: params.dramaId } : { noDramaId: true }),

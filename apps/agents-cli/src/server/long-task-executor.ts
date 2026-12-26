@@ -5,7 +5,8 @@ import type { RemoteToolDefinition, ToolCall } from '../types/index.js';
 import { publicText, SessionCallbackError } from './background-events.js';
 import { eventErrorCode, longTaskEvents, publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
 import { readEnvelope } from './background-response.js';
-import { modelMessage, parseCalls } from './background-tools.js';
+import { modelMessage } from './background-tools.js';
+import { confirmedResult, fixArguments, InvalidToolArguments, parseTurnCalls, pendingRejection, recoveryLimit, reviewed, reviewFailure } from './long-task-recovery.js';
 import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Invocation, Json, TurnResult } from './long-task-types.js';
 import { waitDraftError } from './long-task-wait.js';
@@ -75,7 +76,7 @@ function id(value: unknown): value is string {
 }
 
 /** 授权只取本轮宿主回包；不将路由、凭证、工具实现等额外字段传给模型。 */
-function grantedTools(catalog: Json): RemoteToolDefinition[] {
+function grantedTools(catalog: Json): (RemoteToolDefinition & { readOnly: boolean })[] {
   const { catalogDigest, contextRefs, rules, allowedTools } = catalog;
   if (!id(catalogDigest) || !object(contextRefs) || typeof rules !== 'string' ||
       !Array.isArray(allowedTools) || allowedTools.length > maxTools) {
@@ -94,7 +95,8 @@ function grantedTools(catalog: Json): RemoteToolDefinition[] {
       throw new Error('INVALID_TOOL');
     }
     names.add(name);
-    return { name, description, parameters, historyPolicy, historyPlaceholder: historyPlaceholder?.trim() };
+    return { name, description, parameters, historyPolicy, historyPlaceholder: historyPlaceholder?.trim(),
+      readOnly: Object.hasOwn(tool, 'readOnly') && tool.readOnly === true };
   });
 }
 
@@ -242,6 +244,12 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       const definitions = tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, parameters } }));
       const ids = new Set<string>();
       const taskIds = new Set<string>();
+      const receipts = new Map<string, { content: string; history: string; taskIds: string[];
+        kind: string; pendingAt?: number }>();
+      let argumentRetries = 0;
+      let failureRetries = 0;
+      let firstFailure: string | undefined;
+      let newResult = false;
       let invalidDecisions = 0;
       let toolsAllowed = true;
       let step = 0;
@@ -280,7 +288,20 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         }
         // 先校验整批再逐个执行；最后一步没有继续决策的预算，不能再派发工具。
         await mark({ phase: 'MODEL', module: 'executor', method: 'parseCalls', taskIds: [] });
-        const batch = toolsAllowed ? parseCalls(raw, tools, ids) : undefined;
+        let batch: ReturnType<typeof parseTurnCalls>;
+        try {
+          batch = toolsAllowed ? parseTurnCalls(raw, tools, ids) : undefined;
+        } catch (error) {
+          if (!(error instanceof InvalidToolArguments) ||
+              argumentRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) throw error;
+          argumentRetries++;
+          newResult = false;
+          invalidDecisions++;
+          console.error('LONG_TASK_INVALID_TOOL_ARGS', modelNumber, argumentRetries);
+          const { position, tool } = error;
+          messages.push({ role: 'user', content: fixArguments + '首个错误（position 从 1 开始）：' + JSON.stringify({ position, tool }) });
+          continue;
+        }
         if (!batch) {
           let decision: Json;
           try {
@@ -297,6 +318,21 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             messages.push({ role: 'assistant', content: invalid });
             messages.push({ role: 'user', content: decisionCorrection });
             continue;
+          }
+          if (decision.action === 'FAIL') {
+            if (firstFailure === undefined || decision.reason === firstFailure || (!newResult && !reviewed(decision, firstFailure))) {
+              if (failureRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) throw new Error('INVALID_DECISION');
+              firstFailure ??= decision.reason as string;
+              failureRetries++;
+              invalidDecisions++;
+              // 不把未通过的 FAIL 发布到会话；决策纠错已禁工具时不得重新开启。
+              if (step + 1 >= maxSteps) toolsAllowed = false;
+              const summary = publicDecision({ action: decision.action, reason: decision.reason })([peer.token, peer.hostToken, token, String(catalog.catalogDigest)]);
+              messages.push({ role: 'assistant', content: summary });
+              messages.push({ role: 'user', content: reviewFailure + (toolsAllowed && tools.length ? '' : '本次仅复核已有事实，禁止调用工具。') });
+              continue;
+            }
+            delete decision.failReview;
           }
           if (decision.action === 'WAIT') {
             const known = new Set<string>(taskIds);
@@ -315,7 +351,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           const event = await report('assistant', modelNumber + toolNumber, publicDecision(decision));
           const visible: unknown = JSON.parse(event!).progress;
           const safeProgress = object(visible) ? visible : typeof visible === 'string' ? { status: visible } : {};
-          return { decision, taskIds: [...taskIds], ...('progress' in decision ? { safeProgress } : {}) };
+          return { decision, taskIds: [...taskIds], ...('progress' in decision ? { safeProgress } : {}),
+            ...(decision.action === 'FAIL' ? { failRetryAttemptId: attemptId } : {}) };
         }
         await mark({ phase: 'MODEL', module: 'executor', method: 'createTurnExecutor', taskIds: [] });
         if (step + 1 >= maxSteps) throw new Error('STEP_LIMIT');
@@ -329,6 +366,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           });
         }
         messages.push(modelMessage({ role: 'assistant', content: plan!, toolCalls: batch.toolCalls }));
+        // 新一批覆盖旧证据，整批必须都是新确认结果，避免一次查询掩盖之后的未决提交。
+        newResult = failureRetries > 0 && id(progress.purpose);
         for (const call of batch.toolCalls) {
           currentCall = call;
           const args: Json = JSON.parse(call.arguments);
@@ -339,13 +378,20 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           await mark({ phase: 'SESSION_EVENT', providerKind: 'remote', tool: call.name, callId: call.id, operationId, taskIds: [] });
           await report('call', ++toolNumber, call.arguments, call);
           await report('tool', toolNumber, 'TOOL_START', call);
-          // 已核实的原操作仅回传受信结果，不允许恢复后重复出站。
-          const prior = checked.find(item => object(item) && item.operationId === operationId);
-          if (object(prior)) {
-            const text = JSON.stringify(prior);
+          // 仅本轮宿主明确授予只读的工具可实时回查；模型与续跑数据均不能解除防重。
+          const definition = tools.find(tool => tool.name === call.name);
+          const prior = definition?.readOnly ? undefined : checked.find(item => object(item) && item.operationId === operationId);
+          const cached = definition?.readOnly ? undefined : receipts.get(operationId);
+          // 仅在模型已看到明确未派发回执后，允许新批次主动同号再评；不自动重试或放开同批重复项。
+          const reevaluate = cached?.pendingAt !== undefined && cached.pendingAt < modelNumber;
+          const replay = cached && !reevaluate && (cached.kind !== 'RESULT' || argumentRetries || failureRetries) ? cached : undefined;
+          if (replay || object(prior)) {
+            newResult = false;
+            const text = replay?.content ?? JSON.stringify(prior);
             messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content: text }));
-            await report('result', toolNumber, text, call);
-            const replayIds = Array.isArray(prior.tasks) ? prior.tasks.filter(object).map(task => task.taskId).filter(id) : [];
+            await report('result', toolNumber, replay?.history ?? text, call);
+            const replayIds = replay?.taskIds ?? (object(prior) && Array.isArray(prior.tasks)
+              ? prior.tasks.filter(object).map(task => task.taskId).filter(id) : []);
             await report('assistant', modelNumber + toolNumber, publicReceipt(modelNumber, toolNumber, call.id, operationId, 'REPLAY', replayIds));
             currentCall = undefined;
             continue;
@@ -365,7 +411,10 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));
           // 仅历史事件使用占位策略；模型继续读取包括任务事实的原回执。
           const text = reply.content as string;
-          const history = toolHistoryFields(call.name, text, tools.find(tool => tool.name === call.name));
+          const history = toolHistoryFields(call.name, text, definition);
+          receipts.set(operationId, { content, history: history.persistedContent ?? text, taskIds: operation.taskIds, kind,
+            pendingAt: pendingRejection(text, reply.data as Json) ? modelNumber : undefined });
+          newResult &&= confirmedResult(text, reply.data as Json);
           await report('result', toolNumber, history.persistedContent ?? text, call);
           await report('assistant', modelNumber + toolNumber, publicReceipt(modelNumber, toolNumber, call.id, operationId, kind, operation.taskIds));
           currentCall = undefined;

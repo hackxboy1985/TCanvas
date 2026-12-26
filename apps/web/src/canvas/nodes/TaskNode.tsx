@@ -151,6 +151,7 @@ import { AssetTaskPanel } from '../components/AssetTaskPanel'
 import { ControlChips } from './taskNode/components/ControlChips'
 import { StatusBanner } from './taskNode/components/StatusBanner'
 import { GenerationOverlay } from './taskNode/components/GenerationOverlay'
+import { ShotOrderHeader, freeVideoShotOrder } from './taskNode/components/ShotOrderHeader'
 import { PromptSection, type MentionSuggestionItem } from './taskNode/components/PromptSection'
 import { StructuredPromptSection } from './taskNode/components/StructuredPromptSection'
 import { RoleVoiceBadge, RoleVoiceEditor } from './taskNode/components/RoleVoice'
@@ -1407,6 +1408,7 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
   const isPlainTextNode = coreKind === 'text'
   const isVideoNode = coreKind === 'video'
   const freeVideo = kind === 'video' && isFreeformCanvasMode()
+  const shotOrder = freeVideo ? freeVideoShotOrder(data.shotIndex) : undefined
   const freeImage = data.kind === 'image' && isFreeformCanvasMode() && data.source !== 'lens_projection'
   const freeRole = freeImage ? roleName(data) : ''
   const isStoryboardEditorNode = hasStoryboardEditor
@@ -9120,6 +9122,9 @@ const rewritePromptWithCharacters = React.useCallback(
         progress={(data as any)?.progress}
       />
       {productionMetadata && <ChapterGroundedBadge metadata={productionMetadata} />}
+      {shotOrder !== undefined && (
+        <ShotOrderHeader order={shotOrder} selected={selected} isDark={isDarkUi} zoom={canvasZoomStep} aboveOverlay />
+      )}
       {((!hideImageMeta && !isCanvasMediaNode && !isStoryboardEditorNode && !isCameraRefNode) || isLensProjectionNode || Boolean(derivedSubtitle) || isImageNode) && (
         <TaskNodeHeader
           NodeIcon={NodeIcon}
@@ -9694,7 +9699,7 @@ const rewritePromptWithCharacters = React.useCallback(
                     speakers={speakers}
                     readOnly={viewOnly || freeRun.busy}
                     onToggleSpeaker={freeVideo ? toggleFreeSpeaker : undefined}
-                    shotIndex={typeof data.shotIndex === 'number' ? data.shotIndex : undefined}
+                    shotIndex={shotOrder}
                     headerActions={freeVideo ? (
                       <AssetTaskListButton nodeId={id} data={data as Record<string, unknown>} showLabel onOpen={openAssetTaskPanel} />
                     ) : onOpenTaskResult ? (

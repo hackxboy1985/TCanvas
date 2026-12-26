@@ -37,6 +37,7 @@ import { useUIStore } from '../../ui/uiStore'
 import { collectOrderedUpstreamReferenceItems, pickPrimaryImageFromNode } from './taskNode/upstreamReferences'
 import { VideoFramePreview } from './taskNode/components/VideoFramePreview'
 import { GenerationOverlay } from './taskNode/components/GenerationOverlay'
+import { ShotOrderHeader, SHOT_HEADER_HEIGHT } from './taskNode/components/ShotOrderHeader'
 import { collectUpstreamVideoTextContext } from './taskNode/videoPromptGeneration'
 import {
   findModelOptionByIdentifier,
@@ -1600,11 +1601,8 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
     return Math.max(0.15, Math.round(zoom * 10) / 10)
   })
   const zoomCompensation = canvasZoomStep > 0 && canvasZoomStep < 1 ? Math.min(1 / canvasZoomStep, 3) : 1
-  // 标题反缩放单独限幅：1/zoom 全量会把标题放得过大、压满标题栏，这里封顶 1.6 倍
-  const titleScale = canvasZoomStep > 0 && canvasZoomStep < 1 ? Math.min(1 / canvasZoomStep, 1.6) : 1
 
   // 横屏：宽 800、高按比例（16:9→450）；竖屏：高度限制 720、宽度随高度收窄（9:16→720×405），视频完整不裁切
-  const HEADER_HEIGHT = 44
   const REFS_BAR_HEIGHT = 38
   // 视频内容区在媒体上方还有「标题行 + 抽帧操作行」，计入节点高度避免内容溢出
   const VIDEO_CONTENT_CHROME_HEIGHT = 76
@@ -1627,7 +1625,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
   // 有视频结果时内容区为视频节点同款 VideoContent（含抽帧操作行），高度需把其内部占位计入
   const isVideoResult = hasResult && data.selectFileType === 1
   const contentChromeHeight = isVideoResult ? VIDEO_CONTENT_CHROME_HEIGHT : 0
-  const shellHeight = mediaHeight + contentChromeHeight + HEADER_HEIGHT + (showRefs && refs.length > 0 ? REFS_BAR_HEIGHT : 0)
+  const shellHeight = mediaHeight + contentChromeHeight + SHOT_HEADER_HEIGHT + (showRefs && refs.length > 0 ? REFS_BAR_HEIGHT : 0)
 
   // 选中态：描边与外圈按 1/zoom 反补，缩小画布后视觉粗细恒定；柔光半径封顶避免小比例下散成雾。
   // 未选中节点完全不变，避免干扰其它节点。
@@ -1665,61 +1663,17 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
       <Handle className="lens-shot-handle" type="source" position={Position.Right} />
 
       {/* 顶部栏：分镜号 + 时长（紧跟序号左侧）+ 状态圆点（时长取分镜 time 字段或视频实际时长） */}
-      {/* 标题栏按 1/zoom 反向缩放：画布缩小时标题在屏幕上的字号不变，配合 ban 选中描边便于定位。
-          容器高度同步放大，避免反缩放后盖住下方视频内容。 */}
-      <div
-        className="lens-shot-header-scale-box"
-        style={{
-          height: HEADER_HEIGHT * (titleScale > 1 ? titleScale : 1),
-          flex: '0 0 auto',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
-      <div
-        className="lens-shot-header"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          height: 44,
-          padding: '0 12px',
-          borderBottom: '1px solid rgba(127,127,127,0.18)',
-          // 标题基准字号 22px：与时长胶囊、选中胶囊同一视觉尺度，反缩放后也不至于撑满标题栏
-          fontSize: 22,
-          fontWeight: 600,
-          lineHeight: 1.25,
-          ...(titleScale > 1
-            ? { transform: `scale(${titleScale})`, transformOrigin: 'top left', width: `${100 / titleScale}%` }
-            : null),
-        }}
-      >
-        <span className="lens-shot-order" style={{ display: 'inline-flex', alignItems: 'baseline' }}>
-          {/* 「分镜X」标题本身套胶囊样式（与时长胶囊同构），选中时高亮为品类蓝；不再额外渲染「选中」标签 */}
-          <span
-            className="lens-shot-order-chip"
-            style={selected ? {
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 600,
-              fontSize: 22,
-              color: isDark ? '#EAF2FF' : '#1D4ED8',
-              background: isDark ? 'linear-gradient(135deg,#1B3A6B,#24508C)' : 'rgba(37,99,235,0.12)',
-              border: isDark ? '1px solid rgba(96,165,250,0.62)' : '1px solid rgba(37,99,235,0.32)',
-              padding: '1px 10px',
-              borderRadius: 999,
-              lineHeight: 1.25,
-            } : undefined}
-          >
-            {$('分镜')}{data.storyboardOrder ?? '-'}
+      <ShotOrderHeader
+        order={data.storyboardOrder ?? '-'}
+        selected={selected}
+        isDark={isDark}
+        zoom={canvasZoomStep}
+        duration={mediaSeconds != null && (
+          <span className="lens-shot-duration" style={{ fontWeight: 600, marginLeft: 14, fontSize: 22, color: '#8ab4ff', background: 'rgba(91,141,239,0.16)', padding: '1px 9px', borderRadius: 999, lineHeight: 1.2 }}>
+            {formatSeconds(mediaSeconds)}
           </span>
-          {mediaSeconds != null && (
-            <span className="lens-shot-duration" style={{ fontWeight: 600, marginLeft: 14, fontSize: 22, color: '#8ab4ff', background: 'rgba(91,141,239,0.16)', padding: '1px 9px', borderRadius: 999, lineHeight: 1.2 }}>
-              {formatSeconds(mediaSeconds)}
-            </span>
-          )}
-        </span>
+        )}
+      >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {/* 任务结果入口：只读查看该分镜的历史生视频任务（懒加载，点开才查） */}
           {onOpenTaskResult && (
@@ -1740,8 +1694,7 @@ function LensShotNode({ id, data, selected }: NodeProps<LensShotNodeType>): JSX.
           )}
           <StatusDot data={data} />
         </span>
-      </div>
-      </div>
+      </ShotOrderHeader>
 
       {/* 中间区：视频（复用视频节点 VideoContent）/ 图片 / 脚本 */}
       <div className="lens-shot-body" style={{ flex: 1, minHeight: 0, padding: 8, overflow: 'hidden' }}>

@@ -120,9 +120,9 @@ export interface TaskResultTarget {
   /** 分镜ID（分镜节点必传） */
   storyboardId?: string
   /** 画布编排ID（画布自由节点必传，对应 task_queue.scene_id） */
-  canvasFlowId?: number
+  canvasFlowId?: string | number
   /** 画布节点数字ID（画布自由节点必传，对应 task_queue.asset_id） */
-  canvasNodeAssetId?: number
+  canvasNodeAssetId?: string | number
   /** 节点入画布时间（ISO 字符串，用于过滤节点数字ID 复用产生的历史任务） */
   nodeCreatedAt?: string
 }
@@ -578,7 +578,7 @@ export function TaskResultDrawer({
           // 节点数字ID 曾被复用时，同一 assetId 下会混入旧节点的历史任务，按入画布时间过滤
           const rows = filterTasksAfterNodeCreated(
             Array.isArray(res.rows) ? res.rows : [],
-            target.nodeCreatedAt,
+            target.dramaId ? target.nodeCreatedAt : undefined,
           )
           setRecords(rows)
           // 与内嵌面板一致：过滤后的条数才是该节点真实任务数，不能直接用后端 total
@@ -831,11 +831,11 @@ export function TaskResultDrawer({
             <Text size="sm" c="dimmed">
               {loading ? $('查询中…') : $t('共 {{count}} 条', { count: total })}
             </Text>
-            {target?.kind !== 'storyboard' && target?.kind !== 'canvas' && (
+            {target?.kind !== 'storyboard' && (target?.kind !== 'canvas' || !target.dramaId) && (
               <Select className="lens-asset-task-status" size="xs" w={140} aria-label={ $('资产任务状态') }
                 value={taskStatus} onChange={(value) => setTaskStatus(value as LensAssetTaskStatus)}
                 allowDeselect={false} data={[
-                  { value: LensAssetTaskStatus.All, label: $('默认：隐藏失败') },
+                  { value: LensAssetTaskStatus.All, label: target?.kind === 'canvas' && !target.dramaId ? $('全部') : $('默认：隐藏失败') },
                   { value: LensAssetTaskStatus.Created, label: $('创建') },
                   { value: LensAssetTaskStatus.Queued, label: $('排队') },
                   { value: LensAssetTaskStatus.Running, label: $('生成中') },
