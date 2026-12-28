@@ -85,7 +85,7 @@ export const SKILL_INCOME_PAGE_SIZE = 10;
 export const SKILL_DESCRIPTION_MAX_LENGTH = 500;
 
 /** 正文最大字符数 */
-export const SKILL_CONTENT_MAX_LENGTH = 20000;
+export const SKILL_CONTENT_MAX_LENGTH = 50000;
 
 /** 名称最小/最大字符数 */
 export const SKILL_NAME_MIN_LENGTH = 2;
