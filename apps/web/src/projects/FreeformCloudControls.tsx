@@ -3,6 +3,7 @@ import type { MutableRefObject, RefObject } from 'react'
 import { Alert, Autocomplete, Button, Group, Loader, Modal, NativeSelect, Stack, Text, TextInput } from '@mantine/core'
 import type { CanvasHandle } from '../canvas/Canvas'
 import { bindFreeformVideoCanvas } from '../runner/freeformVideoRunner'
+import { bindFreeformImageCanvas } from '../runner/freeformImageRunner'
 import { useRFStore } from '../canvas/store'
 import { useUIStore } from '../ui/uiStore'
 import { sanitizeFlowValueForPersistence } from '../canvas/utils/persistenceSanitizer'
@@ -134,10 +135,13 @@ export function CloudSave({ initial, editor, saveGuard, onRefresh }: {
     }
     // 视频提交与手动保存共用版本、互斥锁和未保存基线，只有当前可编辑画布可发起。
     const unbindVideo = bindFreeformVideoCanvas(initial, save, useRFStore.getState)
+    // 图片与视频共用同一张云画布的版本锁和未保存基线，刷新后继续查询在途图片任务。
+    const unbindImage = bindFreeformImageCanvas(initial, save, useRFStore.getState)
     window.addEventListener('beforeunload', guard)
     return () => {
       window.clearTimeout(timer)
       unbindVideo()
+      unbindImage()
       if (window.lensFreeCanvas === bridge) delete window.lensFreeCanvas
       if (saveGuard) saveGuard.current = null
       for (const name of interactions) window.removeEventListener(name, finishInitialization, true)

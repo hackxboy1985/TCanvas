@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { listModelCatalogModels, listModelCatalogVendors, type BillingModelKind, type ModelCatalogModelDto } from '../api/server'
-import { getImageModels, getShotVideoModels, type LensModelOption } from '../api/lens'
+import { getImageModels, getImage2ImageModels, getShotVideoModels, type LensModelOption } from '../api/lens'
 import { getDefaultModel } from './models'
 import { $ } from '../canvas/i18n'
 import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
@@ -380,11 +380,11 @@ export function toLensModelOptions(items: LensModelOption[]): ModelOption[] {
 }
 
 /** lens 模式下的模型选项：按节点类型走 lens 现有模型接口（生图 /api/model/image，生视频 /api/model/shot_video） */
-async function getLensModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
+async function getLensModelOptions(kind?: NodeKind, includeImage2Image = false): Promise<ModelOption[]> {
   // image / imageEdit 共用同一个 lens 生图模型接口，缓存 key 必须归一，
   // 否则同一份数据会被请求两次（node 各自挂载时各拉一遍）
   const requestKind = kind === 'image' || kind === 'imageEdit' ? 'image' : (kind || 'default')
-  const cacheKey = `lens:${requestKind}`
+  const cacheKey = `lens:${requestKind}${includeImage2Image ? ':with-image2image' : ''}`
   const cached = catalogOptionsCache.get(cacheKey)
   if (cached) return cached
   const inflight = catalogPromiseCache.get(cacheKey)
@@ -393,7 +393,9 @@ async function getLensModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
     try {
       let rows: LensModelOption[] = []
       if (kind === 'image' || kind === 'imageEdit') {
-        rows = await getImageModels()
+        // 有上游参考图的自由画布图片节点：后端只接受 IMAGE2IMAGE / IMAGE_UNIVERSAL，
+        // 直接用 /api/model/image2image 列表（已含全能生图），不能混入会被拒绝的纯文生图模型。
+        rows = includeImage2Image ? await getImage2ImageModels() : await getImageModels()
       } else if (kind === 'video') {
         // lens 画布的生视频即分镜生视频：使用 /api/model/shot_video 接口
         rows = await getShotVideoModels()
@@ -410,10 +412,10 @@ async function getLensModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
   return promise
 }
 
-async function getCatalogModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
+async function getCatalogModelOptions(kind?: NodeKind, includeImage2Image = false): Promise<ModelOption[]> {
   // lens 画布模式与自由节点画布：模型列表走 lens 后端接口，不调 tapCanvas 的 model-catalog
   // （自由画布部署在 Lens 同源 /canvas/ 下，没有 Hono model-catalog；文本节点无对应模型返回空列表）
-  if (isLensMode() || isFreeformCanvasMode()) return getLensModelOptions(kind)
+  if (isLensMode() || isFreeformCanvasMode()) return getLensModelOptions(kind, includeImage2Image)
   const catalogKind = resolveCatalogKind(kind)
   const cacheKey = catalogKind
   const cached = catalogOptionsCache.get(cacheKey)
@@ -441,8 +443,8 @@ async function getCatalogModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
   return promise
 }
 
-export async function preloadModelOptions(kind?: NodeKind): Promise<ModelOption[]> {
-  const catalogOptions = await getCatalogModelOptions(kind)
+export async function preloadModelOptions(kind?: NodeKind, includeImage2Image = false): Promise<ModelOption[]> {
+  const catalogOptions = await getCatalogModelOptions(kind, includeImage2Image)
   return filterHiddenOptionsByKind(catalogOptions, kind)
 }
 
@@ -506,7 +508,7 @@ export function useLensModelOptions(kind: 'video' | 'image' | 'imageEdit'): Mode
   return options
 }
 
-export function useModelOptions(kind?: NodeKind): ModelOption[] {
+export function useModelOptions(kind?: NodeKind, includeImage2Image = false): ModelOption[] {
   const [options, setOptions] = useState<ModelOption[]>([])
   const [refreshSeq, setRefreshSeq] = useState(0)
 
@@ -525,7 +527,7 @@ export function useModelOptions(kind?: NodeKind): ModelOption[] {
     let canceled = false
     ;(async () => {
       try {
-        const catalogOptions = await preloadModelOptions(kind)
+        const catalogOptions = await preloadModelOptions(kind, includeImage2Image)
         if (!canceled) setOptions(catalogOptions)
       } catch {
         if (!canceled) setOptions([])
@@ -535,7 +537,7 @@ export function useModelOptions(kind?: NodeKind): ModelOption[] {
     return () => {
       canceled = true
     }
-  }, [kind, refreshSeq])
+  }, [kind, includeImage2Image, refreshSeq])
 
   return options
 }

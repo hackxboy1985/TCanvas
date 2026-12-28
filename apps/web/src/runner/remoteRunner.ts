@@ -51,6 +51,7 @@ import {
 import { resolveTaskErrorDisplay } from './taskErrorClassifier'
 import { $, $t } from '../canvas/i18n'
 import { runFreeformVideo } from './freeformVideoRunner'
+import { runFreeformImage } from './freeformImageRunner'
 import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import { mergeExecutionPromptSequence } from './promptAssembly'
 import {
@@ -2963,10 +2964,10 @@ export async function runNodeRemote(id: string, get: Getter, set: Setter) {
   // 自由画布无剧上下文，禁止落入项目模型或通用厂商任务链路。
   if (isFreeformCanvasMode()) {
     const state = get()
-    if (state.nodes.find((node: Node) => node.id === id)?.data.kind === 'video') {
-      return runFreeformVideo(id, get)
-    }
-    const message = $('自由画布暂不支持此类任务，请在项目画布中执行')
+    const kind = state.nodes.find((node: Node) => node.id === id)?.data.kind
+    if (kind === 'video') return runFreeformVideo(id, get)
+    if (kind === 'image') return runFreeformImage(id, get)
+    const message = $('自由画布暂不支持该类型节点的手动生成')
     state.setNodeStatus?.(id, 'error', { progress: 0, lastError: message })
     state.appendLog?.(id, `[${nowLabel()}] error: ${message}`)
     if (!state.isCanceled?.(id)) {

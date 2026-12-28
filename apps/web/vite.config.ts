@@ -12,6 +12,14 @@ function createManualChunks(id: string): string | undefined {
   ) {
     return 'image-view-editor-3d';
   }
+  // app-api 会引用 i18n 与画布工具；这些模块单独成块，避免 app-api → app-canvas → app-api 循环分块。
+  if (
+    id.includes('/src/canvas/i18n/')
+    || id.includes('/src/canvas/utils/freeCanvasTaskScope')
+    || id.includes('/src/canvas/utils/persistenceSanitizer')
+  ) {
+    return 'app-shared';
+  }
   if (id.includes('/src/ui/chat/')) return 'app-chat';
   if (id.includes('/src/ui/stats/')) return 'app-stats';
   if (id.includes('/src/canvas/')) return 'app-canvas';

@@ -3229,7 +3229,20 @@ function TaskNodeInner({ id, data, selected, dragging }: NodeProps<TaskNodeType>
     : coreKind === 'image' || kind === 'imageEdit'
       ? imageModel
       : modelKey
-  const modelList = useModelOptions(kind as NodeKind)
+  // 自由画布图片节点有上游参考图时，提交校验接受 IMAGE2IMAGE，选项必须同时来自 /api/model/image2image。
+  const freeformImageWithReferences = useRFStore(
+    React.useCallback((state) => {
+      if (kind !== 'image' || !isFreeformCanvasMode()) return false
+      return state.edges.some((edge) => {
+        if (edge.target !== id) return false
+        const source = state.nodes.find((node) => node.id === edge.source)
+        const sourceKind = String((source?.data as { kind?: unknown } | undefined)?.kind || '').trim()
+        return sourceKind === 'image' || sourceKind === 'imageEdit' || sourceKind === 'storyboard'
+          || sourceKind === 'video' || sourceKind === 'composeVideo'
+      })
+    }, [id, kind]),
+  )
+  const modelList = useModelOptions(kind as NodeKind, freeformImageWithReferences)
   const freeParams = React.useMemo(() => freeVideo ? resolveFreeformVideo(modelList, data) : null,
     [freeVideo, modelList, data])
   const modelMenuOptions = React.useMemo<ModelOption[]>(() => {
@@ -8674,7 +8687,8 @@ const rewritePromptWithCharacters = React.useCallback(
       orientation={orientation}
       orientationOptions={configuredOrientationOptions.length ? configuredOrientationOptions : undefined}
       onOrientationChange={handleToolbarOrientationChange}
-      showSampleMenu={hasSampleCount}
+      // 自由画布手动图片链路不消费 sampleCount，不能展示可编辑的假能力（媒体焦点工具栏本来即隐藏）。
+      showSampleMenu={hasSampleCount && !(isFreeformCanvasMode() && data.kind === 'image')}
       sampleOptions={SAMPLE_OPTIONS}
       sampleCount={sampleCount}
       onSampleChange={(value) => {
