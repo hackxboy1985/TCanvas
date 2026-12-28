@@ -2,6 +2,7 @@ import { MantineProvider } from '@mantine/core'
 import { act, cleanup, fireEvent, waitFor, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
+import { usePromptEditorAdmin } from '../auth/usePromptEditorAdmin'
 import FreeformCanvasApp from './FreeformCanvasApp'
 import { getCanvas, createCanvas, deleteCanvas, resolveRunCanvas, type CanvasFlow } from './freeformRun'
 import { createCanvas as createLibraryCanvas } from './freeformCloudLibrary'
@@ -23,6 +24,7 @@ vi.mock('../canvas/store', () => ({
   }),
 }))
 vi.mock('../api/lens', () => ({ getLensCurrentUserId: vi.fn(async () => '42') }))
+vi.mock('../auth/usePromptEditorAdmin', () => ({ usePromptEditorAdmin: vi.fn(() => true) }))
 vi.mock('./useFreeformSplit', () => ({ useFreeformSplit: () => ({}) }))
 vi.mock('../canvas/Canvas', async () => ({ default: (await import('react')).forwardRef(() => null) }))
 vi.mock('../ui/ParamModal', () => ({ default: () => null }))
@@ -55,6 +57,7 @@ function renderCanvas(search: string) {
 
 afterEach(() => {
   cleanup()
+  vi.mocked(usePromptEditorAdmin).mockReturnValue(true)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -288,7 +291,7 @@ describe('同一云端画布', () => {
   const ok = (data: unknown) => response({ code: 200, data })
   const taskCanvas = (editable: boolean) => ok({ ...item, editable, flow, task: editable ? { ...task, status: 'SUCCESS', stage: 'SUCCESS' } : task })
 
-  it('普通用户可见取消终态与停止原因，不把取消显示为失败或待核对', async () => {
+  it('管理员在无执行详情权限时可见取消终态与停止原因，不把取消显示为失败或待核对', async () => {
     setupEditor()
     const cancelled = { status: 'CANCELLED', stage: 'CANCELLED', errorCode: 'STALE_ERROR' }
     const fetch = vi.fn()
@@ -559,6 +562,17 @@ describe('同一云端画布', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(8500) })
     expect(screen.getByText('查看结果').getAttribute('href')).toBe('http://example.com/v.mp4')
     expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([true, false])('普通用户在关联任务的画布中看不到会话历史和查看参数，可编辑 %s', async editable => {
+    vi.mocked(usePromptEditorAdmin).mockReturnValue(false)
+    setupEditor()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(taskCanvas(editable)))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    if (editable) await screen.findByText('保存到云端')
+    else fireEvent.click(await screen.findByText('我知道了'))
+    expect(screen.queryByText('会话历史')).toBeNull()
+    expect(screen.queryByText('查看参数')).toBeNull()
   })
 
   it('普通云端画布不显示会话与任务参数', async () => {

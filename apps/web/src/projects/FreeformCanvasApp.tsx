@@ -38,6 +38,7 @@ import { useFreeformSplit } from './useFreeformSplit'
 import { isInHostIframe } from '../utils/iframeHost'
 import CanvasReturnListButton from './CanvasReturnListButton'
 import { getLensCurrentUserId } from '../api/lens'
+import { usePromptEditorAdmin } from '../auth/usePromptEditorAdmin'
 import { persistToLocalStorage, restoreFromLocalStorage, useRFStore } from '../canvas/store'
 import { useUIStore } from '../ui/uiStore'
 import { $, $t } from '../canvas/i18n'
@@ -139,6 +140,7 @@ function CanvasTaskBadge({ task, readOnly = false }: { task: CanvasTask; readOnl
 
 /** 只轮询正在执行的画布。可编辑后立即停止拉取，保护编辑器中的未保存内容。 */
 function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: string | null }): JSX.Element {
+  const isAdmin = usePromptEditorAdmin()
   const [canvas, setCanvas] = useState<CloudCanvas>()
   const [error, setError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -195,7 +197,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   const openHistory = () => setHistoryOpen(true)
   const flow = canvas?.flow
   return <>
-    {canvas?.task && historyOpen && <SessionDrawer key={canvas.task.runId} runId={canvas.task.runId}
+    {isAdmin && canvas?.task && historyOpen && <SessionDrawer key={canvas.task.runId} runId={canvas.task.runId}
       onClose={() => setHistoryOpen(false)} hasChanges={() => !!saveGuard.current?.()}
       onChanged={() => {
         readOnlyNotified.current = canvas.canvasId
@@ -212,8 +214,8 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
           {!canvas?.task && flow && <Text className="freeform-preview-title" fw={600}>{$('只读')}</Text>}
         </Group>
         <Group className="freeform-preview-actions" gap="xs" wrap="nowrap">
-          {canvas?.task && <SessionButton onClick={openHistory} />}
-          {canvas?.task && <FreeformTaskParams task={canvas.task} />}
+          {isAdmin && canvas?.task && <SessionButton onClick={openHistory} />}
+          {isAdmin && canvas?.task && <FreeformTaskParams task={canvas.task} />}
           <Button className="freeform-preview-back" component="a" href={canvasHref()} variant="light" size="xs">{$('本地草稿')}</Button>
         </Group>
       </Group>
@@ -266,6 +268,7 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
   cloud?: CloudCanvas; saveGuard?: React.MutableRefObject<(() => boolean) | null>; onHistory?: () => void
   refreshError?: string; onRetry?: () => void
 }): JSX.Element {
+  const isAdmin = usePromptEditorAdmin()
   const freeformSplit = useFreeformSplit()
   const canvasId = freeCanvasTaskId(cloud?.canvasId)
   const [taskTarget, setTaskTarget] = useState<TaskResultTarget | null>(null)
@@ -467,8 +470,8 @@ function CanvasEditor({ cloud, saveGuard, onHistory, refreshError, onRetry }: {
           </Menu>
         </Group>
         <Group className="freeform-canvas-topbar-right" gap="xs" wrap="nowrap">
-          {cloud?.task && onHistory && <SessionButton onClick={onHistory} />}
-          {cloud?.task && <FreeformTaskParams task={cloud.task} />}
+          {isAdmin && cloud?.task && onHistory && <SessionButton onClick={onHistory} />}
+          {isAdmin && cloud?.task && <FreeformTaskParams task={cloud.task} />}
           {!embeddedInHost && (
             <Button
               className="freeform-canvas-back-button"

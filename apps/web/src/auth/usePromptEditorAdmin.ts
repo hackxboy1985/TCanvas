@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getLensCurrentUserIsAdmin } from '../api/lens'
 import { isLensMode } from '../config/useModelOptions'
+import { isFreeformCanvasMode } from '../utils/freeformCanvasMode'
 import { useAuth } from './store'
 
 // 同一页面的多个节点共用一次身份查询；不使用开发环境“全员管理员”开关。
@@ -10,7 +11,7 @@ let lensAdminRequest: Promise<boolean> | undefined
 export function usePromptEditorAdmin(): boolean {
   const role = useAuth((state) => state.user?.role)
   const [lensAdmin, setLensAdmin] = useState(false)
-  const lensMode = isLensMode()
+  const lensMode = isLensMode() || isFreeformCanvasMode()
   useEffect(() => {
     if (!lensMode) return
     let active = true
