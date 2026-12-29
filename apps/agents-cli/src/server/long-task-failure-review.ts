@@ -14,13 +14,27 @@ const blockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_AC
 const taskGetTool = 'gycanvas_free_task_get';
 const extractAssetsTool = 'gycanvas_free_extract_assets';
 
-const rule = '上次 FAIL 暂未采纳。首次 FAIL 只退回复审，不发布。限原授权，不扩大费用或绕过审核，已受理、未确认或不可重试的操作不得重派。' +
-  '按真实回执修复或复核；复核工具批须给公开 progress.purpose，禁止为了复核重复付费。' +
-  '重新 FAIL 须换用最新事实说明 reason，并给 failReview：{blocker, source, operationId?, gap, evidence, requiredFix}；' +
-  'source、operationId、blocker 必须原样取自本轮最新相关宿主回执的 data.kind、data.operationId、data.failBlocker，不得借用历史号、任务号或重放回执。' +
-  'gap 写哪个镜头或原节点缺什么、影响什么；evidence 写已核实的状态、实际核查与未执行原因；requiredFix 写修复条件与验证办法；' +
-  'gap、evidence、requiredFix 为三项非空、互异、不复述 reason 的公开短句，各不超过 200 个 UTF-16 代码单元；不含原始输入、工具名、链接、凭据或私密推理。' +
-  '仅下列宿主签发的候选可用：';
+const instructionLimit = 2400;
+const rule = '上次 FAIL 暂未采纳。限原授权和费用，不绕过审核，不重派已受理、未确认或不可重试操作，不为复核重复付费。' +
+  '复核批须给公开 progress.purpose。再次 FAIL 据新事实改写 reason，附 failReview：' +
+  '从同一候选复制 source、blocker、operationId（若有），不用历史号、任务号或重放回执；' +
+  'gap 写镜头或节点缺口及影响，evidence 写核实状态与未执行原因，requiredFix 写修复条件与验证办法。' +
+  '三项及 reason 均须非空互异、不同于首次 reason，各限 200 个 UTF-16 代码单元的公开单行短句，不含原始输入、工具名、链接、凭据或私密推理。';
+
+/** 子因仅用于本地诊断和模型纠偏，公开审计仍沿用四类 ReviewIssue。 */
+const rejections = {
+  MISSING_REVIEW: ['MISSING_FIELDS', '缺少 failReview 对象，须按下述字段补齐。'],
+  UNSAFE_REASON: ['UNSAFE_CONTENT', 'reason 不符合公开摘要要求，请改为不超过 200 个 UTF-16 代码单元的脱敏单行短句。'],
+  REPEATED_REASON: ['INVALID_EVIDENCE', 'reason 与首次 FAIL 相同，请根据最新核实结果说明具体阻碍。'],
+  INVALID_CLASSIFICATION: ['MISSING_FIELDS', 'source 或 blocker 缺失或无效，须从同一候选原样复制。'],
+  MISSING_SUMMARY: ['MISSING_FIELDS', 'gap、evidence、requiredFix 必须分别提供字符串。'],
+  UNSAFE_SUMMARY: ['UNSAFE_CONTENT', 'gap、evidence 或 requiredFix 不符合公开摘要要求，改用非空脱敏单行短句，去除链接、参数和私密信息。'],
+  REPEATED_SUMMARY: ['INVALID_EVIDENCE', '三项摘要不能互相重复，也不可与首次或本次 reason 相同，请分别描述缺口、证据与修复条件。'],
+  INVALID_NO_READ_TOOL: ['INVALID_EVIDENCE', '仅候选明确列出 NO_READ_TOOL 时才可使用，须配 NO_SAFE_ACTION 且省略 operationId。'],
+  INVALID_OPERATION_ID: ['MISSING_FIELDS', 'operationId 缺失或格式不符，须原样复制候选中的 64 位小写十六进制操作号。'],
+  EMPTY_CANDIDATES: ['NO_CONFIRMED_FACT', '当前无可用候选，不能据此 FAIL，不得虚构引用。'],
+  REFERENCE_MISMATCH: ['NO_CONFIRMED_FACT', '引用与候选不匹配，请从同一条相关候选原样复制 source、blocker 和对应的 operationId，不得拼接。'],
+} as const satisfies Record<string, readonly [ReviewIssue, string]>;
 
 function object(value: unknown): value is Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -73,8 +87,15 @@ export class FailureReview {
   private invalid = false;
   private rechecked = false;
   private seen = new Set<string>();
-  /** 最近一次复审 FAIL 被拒的原因，供执行器写入公开 trace。 */
-  issue: ReviewIssue | undefined = undefined;
+  private rejection?: keyof typeof rejections;
+
+  /** 首次退回尚未进行证据校验，不向公开 trace 新增枚举。 */
+  get issue(): ReviewIssue | undefined { return this.rejection && rejections[this.rejection][0]; }
+
+  /** 严格限定诊断字段，避免把模型正文、候选明细和操作号写入日志。 */
+  get diagnostic() {
+    return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length };
+  }
 
   constructor(hasReadTool: boolean) {
     this.facts = hasReadTool ? [] : [{ source: 'NO_READ_TOOL', blocker: 'NO_SAFE_ACTION' }];
@@ -86,7 +107,7 @@ export class FailureReview {
     this.invalid = false;
     this.rechecked = rechecked;
     this.seen = new Set();
-    this.issue = undefined;
+    this.rejection = undefined;
   }
 
   /** 未派发、重放、已受理、在途或未知回执都不能计入本轮候选。 */
@@ -109,41 +130,61 @@ export class FailureReview {
     else if (data.replayed === true || !confirmedResult(content, data)) this.invalidate();
   }
 
-  instruction() { return (rule + JSON.stringify(this.facts)).slice(0, 2400); }
+  /** 只在仍有授权时提示只读取证；按完整候选计入预算，展示省略不改变校验集合。 */
+  instruction(canRead = false, toolsAvailable = true) {
+    const { issue, detail } = this.diagnostic;
+    const reason = this.rejection ? rejections[this.rejection][1] : '首次 FAIL 必须退回复核，不发布，即使已附 failReview。';
+    const missing = !this.facts.length ? (canRead && toolsAvailable
+      ? '候选为空。如需核查任务，请在原授权内单独发起带公开 progress.purpose 的只读查询，以最新真实回执为准，不得重提原操作。'
+      : '候选为空，禁止虚构失败证据或重提原操作，请依据已有事实重新决策。') : '';
+    const prefix = `复核退回（${issue}${this.rejection ? '/' + detail : ''}）：${reason}${missing}` + rule +
+      (toolsAvailable ? '' : '本次仅复核已有事实，禁止调用工具。');
+    const label = (omitted: number) => omitted ? `宿主候选（省略末尾 ${omitted} 条）：` : '宿主候选（无省略）：';
+    let entries = '';
+    let omitted = this.facts.length;
+    for (const fact of this.facts) {
+      const entry = (entries ? ',' : '') + JSON.stringify(fact);
+      // 预留数组方括号和省略说明，绝不截断操作号或 JSON。
+      if (prefix.length + label(omitted - 1).length + entries.length + entry.length + '[]'.length > instructionLimit) break;
+      entries += entry;
+      omitted--;
+    }
+    return `${prefix}${label(omitted)}[${entries}]`;
+  }
 
-  private fail(issue: ReviewIssue): undefined {
-    this.issue = issue;
+  private fail(rejection: keyof typeof rejections): undefined {
+    this.rejection = rejection;
     return undefined;
   }
 
   /** 模型只能引用真实候选并补充公开事实，不接受自带的证明、凭据或扩展字段。 */
   decision(raw: Json, first: string, secrets: string[]): Json | undefined {
-    this.issue = undefined;
+    this.rejection = undefined;
     const { failReview, reason, processedEventIds } = raw;
-    if (!object(failReview)) return this.fail('MISSING_FIELDS');
-    if (!publicFact(reason, secrets)) return this.fail('UNSAFE_CONTENT');
-    if (reason === first) return this.fail('INVALID_EVIDENCE');
+    if (!object(failReview)) return this.fail('MISSING_REVIEW');
+    if (!publicFact(reason, secrets)) return this.fail('UNSAFE_REASON');
+    if (reason === first) return this.fail('REPEATED_REASON');
     const { blocker, source, gap, evidence, requiredFix, operationId } = failReview;
     if (!blockerOf(blocker) || (source !== 'RESULT' && source !== 'REJECTED' && source !== 'NO_READ_TOOL')) {
-      return this.fail('MISSING_FIELDS');
+      return this.fail('INVALID_CLASSIFICATION');
     }
     if (typeof gap !== 'string' || typeof evidence !== 'string' || typeof requiredFix !== 'string') {
-      return this.fail('MISSING_FIELDS');
+      return this.fail('MISSING_SUMMARY');
     }
     if (!publicFact(gap, secrets) || !publicFact(evidence, secrets) || !publicFact(requiredFix, secrets)) {
-      return this.fail('UNSAFE_CONTENT');
+      return this.fail('UNSAFE_SUMMARY');
     }
     if (new Set([gap, evidence, requiredFix]).size !== 3 ||
-        new Set([gap, evidence, requiredFix, reason, first]).size !== 5) return this.fail('INVALID_EVIDENCE');
+        new Set([gap, evidence, requiredFix, reason, first]).size !== 5) return this.fail('REPEATED_SUMMARY');
     let fact: Fact | undefined;
     if (source === 'NO_READ_TOOL') {
-      if (blocker !== 'NO_SAFE_ACTION' || operationId !== undefined) return this.fail('INVALID_EVIDENCE');
+      if (blocker !== 'NO_SAFE_ACTION' || operationId !== undefined) return this.fail('INVALID_NO_READ_TOOL');
       fact = this.facts.find(item => item.source === 'NO_READ_TOOL');
     } else {
-      if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return this.fail('MISSING_FIELDS');
+      if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return this.fail('INVALID_OPERATION_ID');
       fact = this.facts.find(item => item.source === source && item.blocker === blocker && item.operationId === operationId);
     }
-    if (!fact) return this.fail('NO_CONFIRMED_FACT');
+    if (!fact) return this.fail(this.facts.length ? 'REFERENCE_MISMATCH' : 'EMPTY_CANDIDATES');
     const visible = JSON.parse(publicDecision(raw)(secrets)) as Json;
     // Java LensFailureReview.parse 只允许 FAIL 事件上的 action/reason/failReview/progress 四键。
     const event: Json = { action: 'FAIL', reason: visible.reason };

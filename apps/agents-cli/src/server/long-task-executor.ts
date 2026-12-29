@@ -387,7 +387,12 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           if (decision.action === 'FAIL' && strict) {
             const verified = firstFailure === undefined ? undefined : strict.decision(decision, firstFailure, secrets);
             if (!verified) {
-              if (failureRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections) {
+              // 次数按已发起的复核计算，首次退回为 0；耗尽也在封权前留痕。
+              const exhausted = failureRetries >= recoveryLimit || invalidDecisions >= maxDecisionCorrections;
+              const runId = diagnosticRunId.safeParse(scope.runId);
+              console.error('LONG_TASK_FAIL_REVIEW_REJECTED', JSON.stringify({ ...(runId.success ? { runId: runId.data } : {}),
+                claimVersion, modelNumber, failureRetries, ...strict.diagnostic, exhausted }));
+              if (exhausted) {
                 await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [], reviewIssue: strict.issue });
                 throw new Error('FAIL_REVIEW_INVALID');
               }
@@ -396,7 +401,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               invalidDecisions++;
               if (step + 1 >= maxSteps) toolsAllowed = false;
               messages.push({ role: 'assistant', content: publicDecision({ action: decision.action, reason: decision.reason })(secrets) });
-              messages.push({ role: 'user', content: strict.instruction() + (toolsAllowed && tools.length ? '' : '本次仅复核已有事实，禁止调用工具。') });
+              const instruction = strict.instruction(toolsAllowed && tools.some(tool => tool.readOnly), toolsAllowed && tools.length > 0);
+              messages.push({ role: 'user', content: instruction });
               continue;
             }
             decision = verified;

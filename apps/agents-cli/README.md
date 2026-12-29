@@ -381,6 +381,8 @@ CLI 的 `INVALID_TOOL_ARGS` 表示整批参数解析失败，可按 `position`�
 
 宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
 
+严格复核每次退回都会写 `LONG_TASK_FAIL_REVIEW_REJECTED`。按 `runId` 和领取版本 `claimVersion` 检索，用 `modelNumber`、已用纠偏次数 `failureRetries`、候选数 `candidateCount`、`issue`、`detail` 和 `exhausted` 还原顺序。`FIRST_FAIL` 是首次例行退回，不等于终态。再次退回会向模型反馈具体校验问题，区分没有可用候选与引用不匹配；不记录模型正文、证据文本或原始回执。仅以宿主终态审计判定整单结果，不从拒绝日志推断业务失败。 超出纠偏提示长度时只省略完整候选并明示数量，不截断操作编号，不修改实际校验集合。
+
 Lens 的远程工具拒绝、媒体终态失败、拆镜回执缺失及查询异常是不同事实；查询成功不代表生成成功。角色图原位限制来自宿主 V29 技能脚本，不是 CLI 新增的重提能力。
 
 ### 运行调度与状态查询

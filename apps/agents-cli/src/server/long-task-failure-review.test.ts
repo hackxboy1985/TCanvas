@@ -75,6 +75,30 @@ test('重放、同批重复操作、已受理和在途回执会清空本批候�
   assert.equal(running.decision(fail(review()), first, []), undefined);
 });
 
+for (const count of [15, 32]) {
+  test(`复核 ${count} 条候选按整条展示，保留前 15 条和完整 JSON，不影响省略项校验`, () => {
+    const fr = new FailureReview(true);
+    fr.begin(true);
+    const facts = Array.from({ length: count }, (_, index) => ({
+      source: 'REJECTED', operationId: index.toString(16).padStart(64, '0'), blocker: 'NO_SAFE_ACTION',
+    }));
+    for (const { source, operationId, blocker } of facts) {
+      fr.record(JSON.stringify({ code: 'CONFIG_INVALID' }),
+        { operationId, kind: source, tasks: [], failBlocker: blocker }, 'lookup', false);
+    }
+    const initial = fr.instruction();
+    assert.equal(fr.decision(fail(review()), first, []), undefined);
+    for (const message of [initial, fr.instruction(false, false)]) {
+      assert.ok(message.length <= 2400);
+      const visible = JSON.parse(message.slice(message.indexOf('[')));
+      assert.deepEqual(visible, facts.slice(0, 15));
+      assert.ok(message.includes(count === 15 ? '无省略' : `省略末尾 ${count - visible.length} 条`));
+    }
+    assert.equal(fr.diagnostic.candidateCount, count);
+    assert.ok(fr.decision(fail(review(facts.at(-1))), first, []));
+  });
+}
+
 test('复审被拒的 issue 分为缺字段、不安全文本、无效证据与无确认事实', () => {
   const fr = new FailureReview(true);
   fr.begin(true);

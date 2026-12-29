@@ -33,7 +33,7 @@ const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 function simulate(t: TestContext, answers: Json[], receipt: (request: Json, signal: AbortSignal) => Json | Response, open: Json = grant, close: Json = { closed: true },
                   acknowledge: (event: Json) => Response = (event: Json) => Response.json({ accepted: true,
                     recordedEventId: event.id, attemptId: 'a' }),
-                   budget: LongTaskModelLimits = model, expectedRunId = invocation.scope.runId) {
+                   budget: LongTaskModelLimits = model, expectedRunId = invocation.scope.runId, expectedClaimVersion = invocation.claimVersion) {
   const events: Json[] = [];
   const order: string[] = [];
   const requests: Json[] = [];
@@ -48,7 +48,7 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
     const body: Json = JSON.parse(String(init?.body));
     if (path === '/api/lens/background-long/session/events') {
       const { events: items, ...identity } = body;
-      assert.deepEqual(identity, { runId: expectedRunId, attemptId: 'a', sessionId: 's', claimVersion: 1, deadlineAt,
+      assert.deepEqual(identity, { runId: expectedRunId, attemptId: 'a', sessionId: 's', claimVersion: expectedClaimVersion, deadlineAt,
         scopeRef: 'scope', toolSetRef: 'catalog', catalogDigest: grant.catalogDigest });
       assert.ok(Array.isArray(items) && items.length === 1);
       const event: Json = items[0];
@@ -1115,6 +1115,57 @@ test('REJECTED 回执只按 data.failBlocker 签发的 blocker 形成候选，�
     stop(done)], receipt, hostGrant([tool]));
   assert.deepEqual(await wrong.execute(invocation), { decision: done, taskIds: [] });
   assert.equal(wrong.requests.length, 4);
+});
+
+test('严格复核首次退回、缺字段、不安全摘要到空候选耗尽逐轮留痕，不暴露内容或改变审计协议', async t => {
+  const runId = '7619bf64-ed0c-4cf1-8e6a-55cc0e83fbfe';
+  const claimVersion = 2;
+  const log = t.mock.method(console, 'error', () => {});
+  const secret = '用户隐私 model-token host-token cli-token private-ref';
+  const retry = { action: 'FAIL', reason: '已核实仍然失败', privateNote: secret };
+  const sim = simulate(t, [stop({ action: 'FAIL', reason: secret }), stop(retry),
+    stop({ ...retry, failReview: { ...taskFailedReview, gap: secret } }), stop({ ...retry, failReview: taskFailedReview })],
+    () => assert.fail(), hostGrant([taskGetTool]), undefined, undefined, model, runId, claimVersion);
+  const traces: Json[] = [];
+  await assert.rejects(sim.execute({ ...invocation, claimVersion, scope: { ...invocation.scope, runId },
+    track: async tracking => { traces.push(tracking.trace); } }), /FAIL_REVIEW_INVALID/);
+  assert.equal(traces.at(-1)?.reviewIssue, 'NO_CONFIRMED_FACT');
+  assert.equal(sim.intents.length, 0);
+  assert.equal(sim.events.some(event => event.role === 'assistant'), false);
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => {
+    assert.equal(args.length, 2);
+    assert.equal(args[0], 'LONG_TASK_FAIL_REVIEW_REJECTED');
+    return JSON.parse(String(args[1]));
+  }), [
+    ['FIRST_FAIL', 'FIRST_FAIL'], ['MISSING_FIELDS', 'MISSING_REVIEW'],
+    ['UNSAFE_CONTENT', 'UNSAFE_SUMMARY'], ['NO_CONFIRMED_FACT', 'EMPTY_CANDIDATES'],
+  ].map(([issue, detail], i) => ({ runId, claimVersion, modelNumber: i + 1, failureRetries: i, candidateCount: 0, issue, detail, exhausted: i === 3 })));
+  const prompts = sim.requests.slice(1).map(request => String((request.messages as Json[]).at(-1)?.content));
+  assert.match(prompts[0], /FIRST_FAIL.*候选为空.*progress[.]purpose.*只读查询/u);
+  assert.match(prompts[1], /MISSING_FIELDS.*缺少 failReview 对象/u);
+  assert.match(prompts[2], /UNSAFE_CONTENT.*脱敏单行短句/u);
+  assert.doesNotMatch(JSON.stringify(prompts), /用户隐私|model-token|host-token|cli-token|private-ref/u);
+});
+
+test('严格复核区分空候选与引用不匹配，改正后仅确认一次，不重派工具或记录操作号', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const final = { action: 'FAIL', reason: '只读复核确认任务已失败', failReview: taskFailedReview };
+  const wrong = { ...taskFailedReview, operationId: 'b'.repeat(64) };
+  const sim = simulate(t, [stop(failed), stop(final), purposeBatch('核实当前任务状态', call('read', taskGetTool.name)),
+    stop({ ...final, failReview: wrong }), stop(final)], taskFailedReceipt, hostGrant([taskGetTool]));
+  assert.deepEqual((await sim.execute(invocation)).decision, final);
+  assert.equal(sim.intents.length, 1);
+  assert.equal(sim.events.filter(event => event.role === 'assistant' && JSON.parse(String(event.content)).action === 'FAIL').length, 1);
+  assert.match(String((sim.requests[2].messages as Json[]).at(-1)?.content), /EMPTY_CANDIDATES.*只读查询/u);
+  const feedback = String((sim.requests[4].messages as Json[]).at(-1)?.content);
+  assert.match(feedback, /REFERENCE_MISMATCH.*同一条相关候选/u);
+  assert.ok(feedback.includes(taskGetOp) && !feedback.includes(String(wrong.operationId)));
+  // 模拟运行号不是合规的 UUID 或恢复单号，日志不应包含该字段。
+  assert.deepEqual(log.mock.calls.map(call => JSON.parse(String(call.arguments[1]))), [
+    { claimVersion: 1, modelNumber: 1, failureRetries: 0, candidateCount: 0, issue: 'FIRST_FAIL', detail: 'FIRST_FAIL', exhausted: false },
+    { claimVersion: 1, modelNumber: 2, failureRetries: 1, candidateCount: 0, issue: 'NO_CONFIRMED_FACT', detail: 'EMPTY_CANDIDATES', exhausted: false },
+    { claimVersion: 1, modelNumber: 4, failureRetries: 2, candidateCount: 1, issue: 'NO_CONFIRMED_FACT', detail: 'REFERENCE_MISMATCH', exhausted: false },
+  ]);
 });
 
 test('failReviewRequired 复审一直不合格时纠偏耗尽以 FAIL_REVIEW_INVALID 封权', async t => {
