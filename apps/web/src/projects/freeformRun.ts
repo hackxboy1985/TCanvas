@@ -34,7 +34,8 @@ const task = z.object({
   errorCode: id.nullish(),
   stage: z.string().min(1),
   entryKey: z.string().min(1),
-  skillKey: z.string().min(1),
+  // 未绑定技能的长任务仅使用公共提示词，后端显式返回空串。
+  skillKey: z.string(),
 })
 const sessionEvent = z.object({
   id, attemptId: id, at: z.number().int(), content: z.string(),
@@ -50,6 +51,8 @@ const sessionEvent = z.object({
   eventType: z.string().nullish(), taskId: id.nullish(), taskType: z.string().nullish(),
 })
 const session = z.object({
+  // 仅跨用户查看时由服务端返回真实归属；不读取地址栏中的用户编号。
+  ownerId: z.string().regex(/^[1-9][0-9]*$/).optional(),
   sessionId: z.string().nullish(), status: taskStatus, stage: z.string(), events: sessionEvent.array(),
   errorCode: id.nullish(),
   canViewDetails: z.boolean(), canCancel: z.boolean(), canRestart: z.boolean(), revision: z.number().int().nonnegative(),
@@ -60,12 +63,12 @@ const summary = z.object({
   canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish(),
   projectName: z.string().trim().nullish(), projectGroupName: z.string().trim().nullish(), projectGroupId: id.nullish(),
 })
-const detail = summary.extend({ flow: snapshot, editable: z.boolean() })
+const detail = summary.extend({ flow: snapshot, editable: z.boolean(), readOnlyView: z.boolean().optional() })
 export type CanvasTaskStatus = z.infer<typeof taskStatus>
 export type CanvasTask = z.infer<typeof task>
 export type CanvasSummary = z.infer<typeof summary>
 export type CanvasFlow = { nodes: Node[]; edges: Edge[]; viewport: Viewport }
-export type CloudCanvas = CanvasSummary & { editable: boolean; flow: CanvasFlow }
+export type CloudCanvas = CanvasSummary & { editable: boolean; readOnlyView?: boolean; flow: CanvasFlow }
 
 export class CanvasConflict extends Error {
   constructor() { super($('版本冲突，当前修改已保留。请另开标签页查看最新版本。')) }
@@ -117,9 +120,15 @@ export function getRunSession(runId: string, signal: AbortSignal): Promise<RunSe
   return request('/api/canvas/freeform/runs/' + encodeURIComponent(runId) + '/session', session, { signal })
 }
 
+/** 会话中的完整结果按任务及服务端确认的归属读取。 */
+export type ResultScope = { runId: string; ownerId?: string }
+
 /** 仅在展开时读取本次调用的完整文本，授权沿用画布请求。 */
-export function getRunResult(runId: string, attemptId: string, callId: string | null | undefined, signal: AbortSignal, eventId: string) {
+export function getRunResult({ runId, ownerId }: ResultScope,
+  event: Pick<RunSession['events'][number], 'attemptId' | 'callId' | 'id'>, signal: AbortSignal) {
+  const { attemptId, callId, id: eventId } = event
   const query = new URLSearchParams(callId ? { attemptId, callId } : { attemptId, eventId })
+  if (ownerId) query.set('ownerId', ownerId)
   return request('/api/lens/background-agent/results/' + encodeURIComponent(runId) + '?' + query,
     z.object({ content: z.string() }), { signal })
 }

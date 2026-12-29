@@ -564,6 +564,59 @@ describe('同一云端画布', () => {
     expect(fetch).toHaveBeenCalledTimes(3)
   })
 
+  it.each([false, true])('管理员从监控打开他人画布，仅按会话返回的归属读取完整结果，执行详情 %s', async details => {
+    const ownerId = '9123456789012345677'
+    const event = { id: 'r', role: 'result', attemptId: 'a', callId: 'c', at: 10, content: '他人任务摘要', resultType: 'OBJECT_STORAGE' }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(ok({ ...item, editable: false, readOnlyView: true, flow, task: { ...task, status: 'SUCCESS', stage: 'SUCCESS' } }))
+      .mockResolvedValueOnce(ok({ ...finished, ownerId, events: [event] }))
+      .mockResolvedValueOnce(ok({ content: '他人任务结果' }))
+    vi.stubGlobal('fetch', fetch)
+    renderCanvas('?free=1&canvasId=' + item.canvasId + '&ownerId=123')
+    fireEvent.click(await screen.findByText('查看参数'))
+    await screen.findByText(task.entryKey)
+    expect(screen.getByText(task.skillKey)).toBeDefined()
+    expect(screen.getByText(task.runId)).toBeDefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('会话历史'))
+    await screen.findByText('他人任务摘要')
+    if (details) fireEvent.click(screen.getByText('执行详情'))
+    expect(screen.queryByText('重新发起')).toBeNull()
+    expect(screen.queryByText('保存到云端')).toBeNull()
+    fireEvent.click(screen.getByText('展开查看完整结果'))
+    await screen.findByText('他人任务结果')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([path, sessionPath + '/session',
+      '/api/lens/background-agent/results/' + runId + '?attemptId=a&callId=c&ownerId=' + ownerId])
+    expect(fetch.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true)
+  })
+
+  it('管理员查看未绑定技能的他人画布，保留会话入口，参数面板显示空技能', async () => {
+    const unbound = { ...task, skillKey: '' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok({ ...item, editable: false, readOnlyView: true, flow, task: unbound })))
+    renderCanvas('?free=1&canvasId=' + item.canvasId)
+    fireEvent.click(await screen.findByText('查看参数'))
+    await screen.findByText('—')
+    expect(screen.getByText('会话历史')).toBeDefined()
+    expect(screen.getByText(task.entryKey)).toBeDefined()
+  })
+
+  it('管理员按任务进入他人画布，运行时不承诺解锁，完成后仍只读并停止轮询', async () => {
+    vi.useFakeTimers()
+    const preview = { ...item, editable: false, readOnlyView: true, flow }
+    const fetch = vi.fn().mockResolvedValueOnce(ok({ canvasId: item.canvasId }))
+      .mockResolvedValueOnce(ok({ ...preview, task }))
+      .mockResolvedValueOnce(ok({ ...preview, task: { ...task, status: 'SUCCESS', stage: 'SUCCESS' } }))
+    vi.stubGlobal('fetch', fetch)
+    await act(async () => { renderCanvas('?free=1&runId=' + runId) })
+    expect(screen.queryByText('我知道了')).toBeNull()
+    expect(screen.getByText('会话历史')).toBeDefined()
+    expect(screen.getByText('查看参数')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    expect(screen.getByText(/成片任务已完成.*只读/)).toBeDefined()
+    expect(screen.queryByText('保存到云端')).toBeNull()
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([sessionPath, path, path])
+  })
+
   it.each([true, false])('普通用户在关联任务的画布中看不到会话历史和查看参数，可编辑 %s', async editable => {
     vi.mocked(usePromptEditorAdmin).mockReturnValue(false)
     setupEditor()

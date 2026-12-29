@@ -16,8 +16,8 @@ export function SessionButton({ onClick }: { onClick: () => void }) {
 }
 
 /** 抽屉独立于预览/编辑分支，后台任务结束时保留历史和展开状态。 */
-export function SessionDrawer({ runId, hasChanges, onChanged, onClose }: {
-  runId: string; hasChanges: () => boolean; onChanged: () => void; onClose: () => void
+export function SessionDrawer({ runId, readOnlyView, hasChanges, onChanged, onClose }: {
+  runId: string; readOnlyView?: boolean; hasChanges: () => boolean; onChanged: () => void; onClose: () => void
 }) {
   const [session, setSession] = useState<RunSession>()
   const [details, setDetails] = useState(false)
@@ -49,8 +49,10 @@ export function SessionDrawer({ runId, hasChanges, onChanged, onClose }: {
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [runId, tick, confirm, busy])
 
+  // 跨用户只开放查看，执行详情权限不等同于干预权限。
+  const canControl = !readOnlyView && session?.canViewDetails
   const submit = async () => {
-    if (!session?.canViewDetails || !confirm || busy) return
+    if (!canControl || !confirm || busy) return
     setActionError('')
     try {
       if (hasChanges()) throw new Error($('请先将画布修改保存到云端，再操作任务。'))
@@ -76,9 +78,9 @@ export function SessionDrawer({ runId, hasChanges, onChanged, onClose }: {
         <ActionIcon className="freeform-session-refresh" variant="subtle" aria-label={$('刷新会话')} onClick={refresh} disabled={busy}>
           <IconRefresh className="freeform-session-refresh-icon" size={16} />
         </ActionIcon>
-        {session?.canViewDetails && session.canCancel && <Button className="freeform-session-stop" size="xs" variant="light" color="red"
+        {canControl && session.canCancel && <Button className="freeform-session-stop" size="xs" variant="light" color="red"
           disabled={!!error || busy} onClick={() => setConfirm('cancel')}>{$('停止任务')}</Button>}
-        {session?.canViewDetails && session.canRestart && <Button className="freeform-session-restart" size="xs"
+        {canControl && session.canRestart && <Button className="freeform-session-restart" size="xs"
           disabled={!!error || busy} onClick={() => setConfirm('restart')}>{$('重新发起')}</Button>}
       </Group>
       {session && <ErrorCode code={session.errorCode} status={session.status} />}
