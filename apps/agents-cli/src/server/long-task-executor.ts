@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { toolHistoryFields } from '../core/tools/remote.js';
@@ -35,9 +36,9 @@ export function withinModelBudget(limits: LongTaskModelLimits, turns: number, st
       <= BigInt(limits.maxRunCostMicros));
 }
 
-/** 计量代理必须返回本轮目录指定的模型及完整用量；缺失或不一致时冻结，不继续派发工具。 */
-function checkUsage(expectedModel: string, { model: actual, usage }: Json): void {
-  if (actual !== expectedModel || !object(usage)) throw new Error('INVALID_ENVELOPE');
+/** 实际模型由宿主选择；计量用量缺失或不一致时仍冻结，不继续派发工具。 */
+function checkUsage({ usage }: Json): void {
+  if (!object(usage)) throw new Error('INVALID_ENVELOPE');
   const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage;
   if (typeof input !== 'number' || !Number.isSafeInteger(input) || input <= 0 ||
       typeof output !== 'number' || !Number.isSafeInteger(output) || output <= 0 ||
@@ -71,6 +72,31 @@ const protocol = [
 
 function object(value: unknown): value is Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 日志只关联标准 UUID 或恢复执行的固定长度小写十六进制标识。 */
+const diagnosticRunId = z.string().uuid().or(z.string().regex(/^[0-9a-f]{32}$/u));
+
+/** 只接受已知协议枚举，不将代理返回的任意短字符串、正文或响应头写入日志。 */
+const modelErrorKinds = new Set(['invalid_request_error', 'authentication_error', 'permission_error',
+  'rate_limit_error', 'rate_limit_exceeded', 'insufficient_quota', 'context_length_exceeded', 'model_not_found',
+  'server_error', 'api_error', 'overloaded_error', 'timeout_error', 'invalid_api_key', 'content_filter',
+  'canvas_agent_llm_proxy_error']);
+
+/** 诊断沿用响应字节上限，并单独限制等待时间；错误正文不可读不改变原有终态。 */
+async function modelErrorReason(response: Response, parent: AbortSignal): Promise<string> {
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(1000)]);
+  try {
+    const body = await readEnvelope(response, signal, () => signal.throwIfAborted());
+    if (!object(body)) return 'UNKNOWN_ERROR';
+    const error = object(body.error) ? body.error : body;
+    for (const value of [error.code, error.type, body.error]) {
+      if (typeof value === 'string' && modelErrorKinds.has(value)) return value;
+    }
+    return 'UNKNOWN_ERROR';
+  } catch {
+    return 'UNREADABLE_ERROR_BODY';
+  }
 }
 
 function id(value: unknown): value is string {
@@ -288,13 +314,19 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         if (Buffer.byteLength(body) > budget.maxInputBytes) throw new Error('MODEL_INPUT_LIMIT');
         await report('model', ++modelNumber, modelName);
         const modelSignal = requestSignal(signal);
+        const requestId = randomUUID();
+        const startedAt = performance.now();
         const response = await fetcher(url, {
           method: 'POST', redirect: 'error', signal: modelSignal, body,
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Request-Id': randomUUID(),
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Request-Id': requestId,
             'X-Long-Task-Mode': metered },
         });
         if (!response.ok) {
-          await response.body?.cancel();
+          const elapsedMs = Math.round(performance.now() - startedAt);
+          const runId = diagnosticRunId.safeParse(scope.runId);
+          console.error('LONG_TASK_MODEL_HTTP_ERROR', JSON.stringify({ requestId, httpStatus: response.status,
+            httpReason: STATUS_CODES[response.status], ...(runId.success ? { runId: runId.data } : {}),
+            elapsedMs, reason: await modelErrorReason(response, modelSignal) }));
           throw new Error('MODEL_UNAVAILABLE');
         }
         await mark({ phase: 'MODEL', module: 'executor', method: 'readEnvelope', taskIds: [] });
@@ -302,7 +334,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         if (!object(raw) || raw.error != null || !Array.isArray(raw.choices) || raw.choices.length !== 1 ||
             !object(raw.choices[0])) throw new Error('INVALID_ENVELOPE');
         await mark({ phase: 'MODEL', module: 'executor', method: 'checkUsage', taskIds: [] });
-        checkUsage(modelName, raw);
+        checkUsage(raw);
         // 纠错轮不再下发工具；模型仍输出 tool_calls 时也按非法决策回灌，绝不派发。
         const message = object(raw.choices[0]) ? raw.choices[0].message : undefined;
         const hasToolCalls = object(message) && Array.isArray(message.tool_calls) && message.tool_calls.length > 0;

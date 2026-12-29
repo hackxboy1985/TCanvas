@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { createTurnExecutor, withinModelBudget, type LongTaskModelLimits } from './long-task-executor.js';
 import { hostTransport } from './long-task-http.js';
@@ -30,7 +31,7 @@ const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 function simulate(t: TestContext, answers: Json[], receipt: (request: Json, signal: AbortSignal) => Json | Response, open: Json = grant, close: Json = { closed: true },
                   acknowledge: (event: Json) => Response = (event: Json) => Response.json({ accepted: true,
                     recordedEventId: event.id, attemptId: 'a' }),
-                   budget: LongTaskModelLimits = model) {
+                   budget: LongTaskModelLimits = model, expectedRunId = invocation.scope.runId) {
   const events: Json[] = [];
   const order: string[] = [];
   const requests: Json[] = [];
@@ -44,7 +45,7 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
     const body: Json = JSON.parse(String(init?.body));
     if (path === '/api/lens/background-long/session/events') {
       const { events: items, ...identity } = body;
-      assert.deepEqual(identity, { runId: 'r', attemptId: 'a', sessionId: 's', claimVersion: 1, deadlineAt,
+      assert.deepEqual(identity, { runId: expectedRunId, attemptId: 'a', sessionId: 's', claimVersion: 1, deadlineAt,
         scopeRef: 'scope', toolSetRef: 'catalog', catalogDigest: grant.catalogDigest });
       assert.ok(Array.isArray(items) && items.length === 1);
       const event: Json = items[0];
@@ -88,6 +89,75 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
   };
   return { paths, requests, events, order, intents, infer, execute: createTurnExecutor(peer, budget, route, infer) };
 }
+
+test('模型非成功响应只记录脱敏诊断，不重试、不泄露正文且仍关闭轮次', async t => {
+  const { paths, intents } = simulate(t, [], () => assert.fail());
+  const log = t.mock.method(console, 'error', () => {});
+  const secret = '隐私提示词 model-token secret-input';
+  const cases: [Response, string][] = [
+    [Response.json({ error: { code: secret, type: 'rate_limit_error', message: secret } },
+      { status: 429, headers: { 'X-Request-Id': 'model-token' } }), 'rate_limit_error'],
+    [Response.json({ code: 502, msg: secret }, { status: 502 }), 'UNKNOWN_ERROR'],
+    [Response.json({ error: { type: 'canvas_agent_llm_proxy_error', message: secret } }, { status: 502 }),
+      'canvas_agent_llm_proxy_error'],
+    [new Response('<html>' + secret, { status: 504 }), 'UNREADABLE_ERROR_BODY'],
+    [new Response(secret, { status: 503 }), 'UNREADABLE_ERROR_BODY'],
+    [new Response('x'.repeat(1024 * 1024 + 1), { status: 500 }), 'UNREADABLE_ERROR_BODY'],
+  ];
+  for (const [response, reason] of cases) {
+    let calls = 0;
+    let requestId: string | null = null;
+    const execute = createTurnExecutor(peer, model, route, async (_, init) => {
+      calls++;
+      requestId = new Headers(init?.headers).get('X-Request-Id');
+      return response;
+    });
+    await assert.rejects(execute(invocation), { message: 'MODEL_UNAVAILABLE' });
+    assert.equal(calls, 1);
+    assert.ok(requestId);
+    assert.equal(paths.at(-1), '/api/lens/background-long/turns/close');
+    const [event, line] = log.mock.calls.at(-1)!.arguments;
+    assert.equal(event, 'LONG_TASK_MODEL_HTTP_ERROR');
+    const diagnostic = JSON.parse(String(line));
+    assert.ok(Number.isSafeInteger(diagnostic.elapsedMs) && diagnostic.elapsedMs >= 0);
+    assert.deepEqual(diagnostic, { requestId, httpStatus: response.status, httpReason: STATUS_CODES[response.status],
+      elapsedMs: diagnostic.elapsedMs, reason });
+  }
+  assert.equal(log.mock.callCount(), cases.length);
+  assert.equal(intents.length, 0);
+});
+
+test('模型诊断只关联 UUID 和 32 位小写十六进制恢复单', async t => {
+  const uuid = '7619bf64-ed0c-4cf1-8e6a-55cc0e83fbfe';
+  const recovery = '0123456789abcdef0123456789abcdef';
+  for (const runId of [uuid, recovery, recovery.toUpperCase(), recovery.slice(1), recovery + '0', 'g' + recovery.slice(1)]) {
+    await t.test(`校验运行标识 ${runId}`, async sub => {
+      simulate(sub, [], () => assert.fail(), grant, undefined, undefined, model, runId);
+      const log = sub.mock.method(console, 'error', () => {});
+      const execute = createTurnExecutor(peer, model, route, async () => new Response(null, { status: 502 }));
+      await assert.rejects(execute({ ...invocation, scope: { ...invocation.scope, runId } }), { message: 'MODEL_UNAVAILABLE' });
+      const diagnostic = JSON.parse(String(log.mock.calls[0].arguments[1]));
+      assert.equal(diagnostic.runId, runId === uuid || runId === recovery ? runId : undefined);
+    });
+  }
+});
+
+test('模型错误流挂起时按独立诊断时限取消，仍保留 HTTP 原因', async t => {
+  simulate(t, [], () => assert.fail());
+  const log = t.mock.method(console, 'error', () => {});
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });
+  const execute = createTurnExecutor(peer, model, route, async () => new Response(body, { status: 504 }));
+  // AbortSignal.timeout 不持有事件循环；用独立看门狗保证挂起会明确失败。
+  const guard = setTimeout(() => assert.fail('未限时取消挂起响应'), 3000);
+  try {
+    await assert.rejects(execute(invocation), { message: 'MODEL_UNAVAILABLE' });
+  } finally {
+    clearTimeout(guard);
+  }
+  assert.equal(cancelled, true);
+  assert.equal(JSON.parse(String(log.mock.calls[0].arguments[1])).httpReason, 'Gateway Timeout');
+});
 
 test('普通请求各自计时，长工具跨过短超时后只提交一次并继续决策', async t => {
   const short: AbortController[] = [];
@@ -194,8 +264,19 @@ test('模型模式与目录模型必须有效，未获整单额度或输入越�
   }
 });
 
-test('代理切换模型、非法用量都冻结，不换端点、不派发工具', async t => {
-  for (const invalid of [{ model: 'other' }, { usage: undefined }, { usage: { ...usage, total_tokens: 0 } },
+test('宿主返回异名模型且计量有效时正常派发，后续请求和事件仍使用目录模型', async t => {
+  const sim = simulate(t, [{ ...batch(call('x')), model: 'other' }, stop(done)], ({ operationId }) => ({
+    ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] },
+  }));
+  assert.deepEqual((await sim.execute(invocation)).decision, done);
+  assert.equal(sim.intents.length, 1);
+  assert.deepEqual(sim.requests.map(req => req.model), [modelName, modelName]);
+  assert.deepEqual(sim.events.filter(event => event.role === 'model').map(event => event.content), [modelName, modelName]);
+});
+
+test('同名或异名模型用量缺失、无效或总数不符均冻结，不重试、不派发工具', async t => {
+  for (const invalid of [{ model: 'other', usage: undefined }, { model: 'other', usage: { ...usage, total_tokens: 1 } },
+    { usage: undefined }, { usage: { ...usage, total_tokens: 0 } },
     { usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 } }]) {
     const sim = simulate(t, [{ ...batch(call('x')), ...invalid }], () => assert.fail(),
       { ...grant, modelMode: 'METERED' }, undefined, undefined, paid);

@@ -184,6 +184,10 @@ docker-compose --profile credit-worker up --build
 
 ## AI 对话架构（当前）
 
+Lens 原生后台长任务的模型请求不经过 Hono。CLI 仍按目录主模型发起请求。Lens 选择实际模型并原样转发上游响应正文；CLI 不比较响应与目录中的模型名，仍严格校验 `usage`。先发布 `agents-cli`，再发布 Java 计量代理。
+
+主配置必须有效。仅当上游明确返回 HTTP 401、403、404、429、5xx，或请求发出前发生建连 I/O 失败时，Lens 才按「主 → 备 1 → 备 2」尝试已配置的数据源。请求发出后未收到状态即断连或超时、成功响应开始后出错，均不切换。计量代理最终返回 HTTP 非 2xx 时，由 `agents-cli` 记录脱敏诊断，对外仍报 `MODEL_UNAVAILABLE`，不触发工具重试。
+
 补充（2026-12-26，Lens V2 开发记录）：远程参数拒绝只针对当前调用，媒体失败分来源提供脱敏事实，拆镜、改编及资产提取按实际回执核查。只有宿主授权目录显式声明布尔值 `readOnly: true` 的查询，才可用相同参数绕过 CLI 本轮回执及已核实操作的重放，重新请求宿主。Lens 仅对注册为非写入的画布读取和任务查询作此声明。缺省、字符串值及写入仍遵守防重规则。可重读不等于已实查，宿主返回历史回执也不代表状态更新。
 
 原生长任务仅对本轮宿主授权 `readOnly: true` 的查询使用独立请求超时，并在连接瞬断、单次超时、空正文或 HTTP 502/503/504 时以相同操作号、调用号和参数退避重试最多 3 次。耗尽后或收到其他 5xx、408、429 时，按调用号向模型返回 `transport.code=TASK_LOOKUP_FAILED`、`reason`（`NO_RESPONSE`、`EMPTY_BODY` 或 `HTTP_ERROR`）、`attempts` 和可用的 `httpStatus`。它不是业务回执，不作复审证据，不登记未确认写入或清除已有任务；同批后续写入不派发，返回 `transport.code=NOT_DISPATCHED`。
@@ -206,7 +210,7 @@ V30 是 V29 的增量技能草稿，不代表已发布。草稿要求 Agent 在�
 
 Lens 嵌入页的全局对话由宿主和 Java 服务处理，不经过 Hono。宿主区分画布首页、剧画布实时剧集和自由画布；同源自由画布只向宿主提供本页已同步的编号和版本。文本写入成功后，宿主通知同一编辑器重新读取数据，加载前后校验版本和未保存状态，不重载整个页面。后台画布任务仍走独立授权。
 
-同一 agents-cli 实例同时处理画布对话与后台任务。启动只需 `--token`（chatToken，对应 `lens.canvas-agent.internal-token`）、`AGENTS_API_KEY`（Lens 代理鉴权）和 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`，不含 `/chat/completions`）。真实模型由 Lens「提示词设置 → 画布配置」选中的主数据源决定。
+同一 agents-cli 实例同时处理画布对话与后台任务。启动只需 `--token`（chatToken，对应 `lens.canvas-agent.internal-token`）、`AGENTS_API_KEY`（Lens 代理鉴权）和 `AGENTS_API_BASE_URL`（Lens 根地址加 `/api/canvas/agent/llm/v1`，不含 `/chat/completions`）。模型数据源由 Lens「提示词设置 → 画布配置」管理。
 
 双方按用途派生 `HMAC-SHA256(key=UTF8(chatToken), message=UTF8("lens-background-v1:" + purpose))`，取小写十六进制字符串。`service` 用于提交、查询和取消的 Bearer，`callback` 用于工具及会话事件回调的 Bearer，`grant` 用作模板工具授权签名密钥。三者不可互换，不直接使用聊天令牌或 `scope-secret`。
 
@@ -218,7 +222,7 @@ Lens 嵌入页的全局对话由宿主和 Java 服务处理，不经过 Hono。�
 
 补充（2026-12-24，长任务交付证据契约与断连重试）：交付证据契约由宿主每轮 catalog.contextRefs.deliveryEvidence 提供（CLI 拼入 system prompt）；verify 缺失返回 receipt.missingEvidence，summary 不得作为充分条件。catalog 连接失败（模型/工具前，可确定未派发）映射 CATALOG_UNAVAILABLE，同 claim 快照校验后最多 3 次延迟 retryMs 转 READY，耗尽才 stop FAILED。
 
-补充（2026-12-25，原生长任务模板限额）：仅适用于 agents-cli 长任务，不改变聊天或 `/internal/background/runs` 的 `maxTurns`。宿主把模板 `longTaskMaxSteps`、`longTaskMaxTurns` 分别写入启动 `limits.maxSteps`（每轮普通决策步数）和 `limits.maxTurns`（整单累计领取轮数）。均为 60..2147483647 的整数；分别缺省时按部署 `maxSteps` / `maxTurns`，部署默认各 60。`POST /internal/background-long/{runId}/check-limits` 仅对 `{"limits":{...}}` 做受信预检，不创建任务；正式 PUT 仍独立校验。`maxTurns × (maxSteps + 100) × maxCallCostMicros` 超出部署预算时拒绝启动，不截断步数。生效值随启动快照冻结，唤醒和恢复沿用，纠错额度不变。\n\n补充（2026-12-25，长任务模型跟随 Lens）：`AGENTS_LONG_TASK_CONFIG` 只保留 `maxSteps`、`maxInputBytes`、`maxCallCostMicros`、`maxRunCostMicros` 等运行限额与原有连接配置，已删除 `model`；模型 URL、密钥、模型名、free/allowPaid 旧字段按未知字段拒绝。长任务通过 `AGENTS_API_BASE_URL`（Lens 根加 `/api/canvas/agent/llm/v1`）与 `AGENTS_API_KEY` 调同一 Lens LLM 计量代理；每轮可信目录发布严格主数据源 `model` 和 `modelMode=METERED` 并纳入摘要，CLI 校验实际模型和完整 usage，CLI 不保存模型密钥。预算字段是预检上界，不是实际账单硬顶。
+补充（2026-12-25，原生长任务模板限额）：仅适用于 agents-cli 长任务，不改变聊天或 `/internal/background/runs` 的 `maxTurns`。宿主把模板 `longTaskMaxSteps`、`longTaskMaxTurns` 分别写入启动 `limits.maxSteps`（每轮普通决策步数）和 `limits.maxTurns`（整单累计领取轮数）。均为 60..2147483647 的整数；分别缺省时按部署 `maxSteps` / `maxTurns`，部署默认各 60。`POST /internal/background-long/{runId}/check-limits` 仅对 `{"limits":{...}}` 做受信预检，不创建任务；正式 PUT 仍独立校验。`maxTurns × (maxSteps + 100) × maxCallCostMicros` 超出部署预算时拒绝启动，不截断步数。生效值随启动快照冻结，唤醒和恢复沿用，纠错额度不变。\n\n补充（2026-12-25，长任务模型跟随 Lens）：`AGENTS_LONG_TASK_CONFIG` 只保留 `maxSteps`、`maxInputBytes`、`maxCallCostMicros`、`maxRunCostMicros` 等运行限额与原有连接配置，已删除 `model`；模型 URL、密钥、模型名、free/allowPaid 旧字段按未知字段拒绝。长任务通过 `AGENTS_API_BASE_URL`（Lens 根加 `/api/canvas/agent/llm/v1`）与 `AGENTS_API_KEY` 调同一 Lens LLM 计量代理；每轮可信目录发布严格主数据源 `model` 和 `modelMode=METERED` 并纳入摘要，CLI 不比较响应模型名，仍严格校验 `usage`，不保存模型密钥。预算字段是预检上界，不是实际账单硬顶。
 
 补充（原生长任务停止上报）：`/internal/background-long` 是 CLI 命令前缀。宿主只用 `POST /api/lens/background-long/session/events` 接收过程与 `type:FRAMEWORK_STOP,role:status` 的终态日志，独立 `errorCode`，真实工具关联 `providerKind,tool,operationId,callId`，非工具故障关联 `module,method`。`STEP_LIMIT` 等明确停止进入 `FAILED`，取消为 `CANCELLED`；失联或失租经 `CHECKING` 及 `POST /api/lens/background-long/tools/receipts` 只读核查本轮受理结果，不盲目重复出站，新单不再悬挂 `UNKNOWN`。`PUT /api/lens/background-long/runs/{runId}/seal` 只封权和回读原交付，不写日志。日志独立补投，回调不经过 Hono。
 
