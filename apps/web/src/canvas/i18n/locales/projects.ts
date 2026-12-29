@@ -1102,6 +1102,7 @@ export const projectsEn: Record<string, string> = {
   '生成图片/视频（剧画布）': 'Generate images/videos (drama canvas)',
   '拆分镜（剧画布）': 'Split storyboards (drama canvas)',
   '小说转剧本（自由节点）': 'Novel to screenplay (free nodes)',
+  '生成台本（自由节点）': 'Generate shooting script (free nodes)',
   '生成图片/视频（自由节点）': 'Generate images/videos (free nodes)',
   '用本节点正文生成剧本节点（仅落画布，不写入剧集剧本表）': "Generate a screenplay node from this node's text (canvas only; does not write to the episode screenplay table)",
   '节点正文为空，无法转剧本': 'Node text is empty; cannot convert to screenplay',

@@ -1270,6 +1270,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   gycanvas_executions_list: $('查询任务进度'),
   gycanvas_split_storyboard: $('拆分镜（剧画布）'),
   gycanvas_novel_to_script: $('小说转剧本（自由节点）'),
+  gycanvas_free_script_generate: $('生成台本（自由节点）'),
   gycanvas_split_storyboard_freeform: $('拆分镜（自由节点）'),
   gycanvas_run_canvas_nodes: $('生成图片/视频（剧画布）'),
   gycanvas_skill_load: $('加载技能'),
