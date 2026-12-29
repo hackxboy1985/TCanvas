@@ -41,6 +41,7 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
   const paths: string[] = [];
   const host: typeof fetch = async (url, init) => {
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer host-token');
+    assert.equal(new Headers(init?.headers).has('X-Long-Task-Route'), false);
     assert.equal(init?.signal?.aborted, false);
     const path = new URL(String(url)).pathname;
     assert.equal(init?.method, 'POST');
@@ -278,6 +279,44 @@ test('宿主返回异名模型且计量有效时正常派发，后续请求和�
   assert.equal(sim.intents.length, 1);
   assert.deepEqual(sim.requests.map(req => req.model), [modelName, modelName]);
   assert.deepEqual(sim.events.filter(event => event.role === 'model').map(event => event.content), [modelName, modelName]);
+});
+
+test('计量路由只取本轮模型响应，成功切换更新指纹，缺失或非法清空，新执行不继承', async t => {
+  const header = 'X-Long-Task-Route';
+  const first = 'a'.repeat(64);
+  const second = 'b'.repeat(64);
+  const replies = [first, second, undefined, first, second.toUpperCase(), second, undefined];
+  const sent: (string | null)[] = [];
+  const sim = simulate(t, [batch(call('x')), batch(call('y')), batch(call('z')), batch(call('w')), batch(call('v')),
+    stop(done), stop(done)], ({ operationId }) => ({
+    ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] },
+  }));
+  const execute = createTurnExecutor(peer, model, route, async (url, init) => {
+    const headers = new Headers(init.headers);
+    sent.push(headers.get(header));
+    assert.equal(headers.has('X-Other'), false);
+    const response = await sim.infer(url, init);
+    const value = replies.shift();
+    if (value) response.headers.set(header, value);
+    response.headers.set('X-Other', 'secret');
+    return response;
+  });
+  const forged = { [header]: 'c'.repeat(64) };
+  await execute({ ...invocation, start: { ...invocation.start, ...forged, headers: forged }, continuation: forged });
+  await execute(invocation);
+  assert.deepEqual(sent, [null, first, second, null, first, null, null]);
+  for (const value of [first, second]) assert.ok(!JSON.stringify([sim.requests, sim.events, sim.intents]).includes(value));
+});
+
+test('计量或响应结构错误时不读取路由指纹', async t => {
+  simulate(t, [], () => assert.fail());
+  for (const invalid of [{ ...stop(done), usage: undefined }, { ...stop(done), choices: [] }]) {
+    const response = Response.json(invalid, { headers: { 'X-Long-Task-Route': 'a'.repeat(64) } });
+    const get = t.mock.method(response.headers, 'get');
+    const execute = createTurnExecutor(peer, model, route, async () => response);
+    await assert.rejects(execute(invocation), /INVALID_ENVELOPE/);
+    assert.equal(get.mock.callCount(), 0);
+  }
 });
 
 test('同名或异名模型用量缺失、无效或总数不符均冻结，不重试、不派发工具', async t => {

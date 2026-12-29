@@ -8,7 +8,7 @@ import { publicText, SessionCallbackError } from './background-events.js';
 import { FailureReview } from './long-task-failure-review.js';
 import { eventErrorCode, longTaskEvents, publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
 import { readEnvelope } from './background-response.js';
-import { modelTransport } from './long-task-model-http.js';
+import { modelRouteHeader, modelTransport, validModelRoute } from './long-task-model-http.js';
 import { modelMessage } from './background-tools.js';
 import { confirmedResult, fixArguments, InvalidToolArguments, parseTurnCalls, pendingRejection, recoveryLimit, reviewed, reviewFailure } from './long-task-recovery.js';
 import { hostRequest, HOST_ROOT, TransientHostError, type Peer } from './long-task-http.js';
@@ -307,6 +307,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       let newResult = false;
       let invalidDecisions = 0;
       let toolsAllowed = true;
+      // 只在本轮内沿用代理最近一次成功的路由，不从请求或续轮上下文恢复。
+      let modelRoute: string | undefined;
       let step = 0;
       for (;;) {
         signal.throwIfAborted();
@@ -321,7 +323,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         const response = await fetcher(url, {
           method: 'POST', redirect: 'error', signal: modelSignal, body,
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Request-Id': requestId,
-            'X-Long-Task-Mode': metered },
+            'X-Long-Task-Mode': metered, ...(modelRoute ? { [modelRouteHeader]: modelRoute } : {}) },
         });
         if (!response.ok) {
           const elapsedMs = Math.round(performance.now() - startedAt);
@@ -337,6 +339,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             !object(raw.choices[0])) throw new Error('INVALID_ENVELOPE');
         await mark({ phase: 'MODEL', module: 'executor', method: 'checkUsage', taskIds: [] });
         checkUsage(raw);
+        modelRoute = validModelRoute(response.headers.get(modelRouteHeader));
         // 纠错轮不再下发工具；模型仍输出 tool_calls 时也按非法决策回灌，绝不派发。
         const message = object(raw.choices[0]) ? raw.choices[0].message : undefined;
         const hasToolCalls = object(message) && Array.isArray(message.tool_calls) && message.tool_calls.length > 0;

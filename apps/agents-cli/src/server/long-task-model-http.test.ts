@@ -21,16 +21,34 @@ async function loop(t: TestContext, listener: RequestListener) {
 }
 
 test('正常 200 分块 JSON 响应可由原读取器完整消费', { timeout: 5000 }, async t => {
+  const route = '0123456789abcdef'.repeat(4);
   const { controller, response } = await loop(t, (req, res) => {
     assert.equal(req.method, 'POST');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'x-long-task-route': route, 'X-Other': 'secret' });
     res.write('{"message":');
     res.end('"已完成"}');
   });
   const reply = await response;
   assert.equal(reply.status, 200);
+  assert.deepEqual([...reply.headers], [['x-long-task-route', route]]);
   assert.deepEqual(await readEnvelope(reply, controller.signal, () => controller.signal.throwIfAborted()),
     { message: '已完成' });
+});
+
+test('不复制重复、非法或错误响应的路由头', { timeout: 5000 }, async t => {
+  const valid = 'a'.repeat(64);
+  const cases: [number, string | string[]][] = [
+    [200, [valid, valid]], [200, valid.toUpperCase()], [200, valid.slice(1)],
+    [200, valid + 'a'], [200, 'g' + valid.slice(1)], [502, valid],
+  ];
+  for (const [status, route] of cases) {
+    await t.test(`${status} ${route}`, async sub => {
+      const { response } = await loop(sub, (_, res) => res.writeHead(status, { 'X-Long-Task-Route': route }).end('{}'));
+      const reply = await response;
+      assert.equal(reply.headers.has('X-Long-Task-Route'), false);
+      assert.equal(await reply.text(), '{}');
+    });
+  }
 });
 
 test('101 协议升级立即拒绝并关闭连接，不等待外部中止', { timeout: 5000 }, async t => {
