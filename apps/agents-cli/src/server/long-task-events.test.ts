@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
+import { eventErrorCode, publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
+
+test('查询失败保留协议错误码，不透出附带的异常正文', () => {
+  assert.equal(eventErrorCode(new Error('TASK_LOOKUP_FAILED')), 'TASK_LOOKUP_FAILED');
+  assert.equal(eventErrorCode(new Error('TASK_LOOKUP_FAILED: private')), 'TURN_FAILED');
+});
 
 test('工具批次只投影公开字段，标明摘要缺失和截断，不将注入的状态或证据作为事实', () => {
   for (const text of ['', '普通文本', '{', '{"action":"COMPLETE"}']) {

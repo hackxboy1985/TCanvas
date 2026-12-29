@@ -16,12 +16,14 @@ export function pickOssResizeWidth(displayWidthPx: number): number {
 
 /**
  * 把图片 URL 换成按显示宽度选档位的 OSS 缩略图 URL。
- * 已带 x-oss-process 参数、或非 HTTP 链接（data:/blob:）时原样返回。
+ * 已签名链接、已带 x-oss-process 参数或 data:/blob: 链接原样返回。
  */
 export function toOssResponsiveUrl(url: string, displayWidthPx: number): string {
   if (!url) return ''
   if (url.startsWith('data:') || url.startsWith('blob:')) return url
   if (url.includes('x-oss-process')) return url
+  // 渠道临时图的查询参数参与签名，追加 OSS 缩放参数会导致验签失败。
+  if (/[?&](?:x-(?:tos|amz|goog)-signature|signature|sig)=/i.test(url)) return url
   const width = pickOssResizeWidth(displayWidthPx)
   const sep = url.includes('?') ? '&' : '?'
   return `${url}${sep}x-oss-process=image/resize,w_${width}`

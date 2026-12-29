@@ -14,6 +14,7 @@ export default defineConfig({
   },
   test: {
     include: ['_test/unit/**/*.test.ts', '_test/unit/**/*.test.tsx', 'src/projects/freeformRun.test.tsx', 'src/projects/freeformAudio.test.tsx',
+      'src/canvas/utils/ossResponsive.test.ts',
       'src/runner/freeformVideoRunner.test.ts', 'src/runner/freeformImageRunner.test.ts', 'src/runner/freeformImageRouting.test.ts', 'src/config/useModelOptions.refs.test.ts'],
     environment: 'jsdom',
     setupFiles: [resolve(__dirname, './vitest.setup.ts')],

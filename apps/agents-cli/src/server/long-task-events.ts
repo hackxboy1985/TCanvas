@@ -178,6 +178,6 @@ export function publicReceipt(batch: number, step: number, callId: string, opera
 /** 只传递协议错误码，异常正文、响应体和模型原文不进入日志。 */
 export function eventErrorCode(error: unknown): string {
   const code = error instanceof Error ? error.message : '';
-  return /^(?:INVALID_(?:ENVELOPE|COMPLETION|DECISION|TOOL_CALL|TOOL_ARGS|RECEIPT)|TRUNCATED|CONTENT_FILTER|RESPONSE_LIMIT|STEP_LIMIT|TOOL_DENIED|TOOL_LIMIT|MODEL_UNAVAILABLE|OPERATION_UNKNOWN|UNAVAILABLE)$/u.test(code)
+  return /^(?:INVALID_(?:ENVELOPE|COMPLETION|DECISION|TOOL_CALL|TOOL_ARGS|RECEIPT)|TRUNCATED|CONTENT_FILTER|RESPONSE_LIMIT|STEP_LIMIT|TOOL_DENIED|TOOL_LIMIT|MODEL_UNAVAILABLE|OPERATION_UNKNOWN|TASK_LOOKUP_FAILED|UNAVAILABLE)$/u.test(code)
     ? code : 'TURN_FAILED';
 }

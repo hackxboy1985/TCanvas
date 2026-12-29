@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { toolHistoryFields } from '../core/tools/remote.js';
 import type { RemoteToolDefinition, ToolCall } from '../types/index.js';
@@ -8,7 +9,7 @@ import { eventErrorCode, longTaskEvents, publicDecision, publicPlan, publicRecei
 import { readEnvelope } from './background-response.js';
 import { modelMessage } from './background-tools.js';
 import { confirmedResult, fixArguments, InvalidToolArguments, parseTurnCalls, pendingRejection, recoveryLimit, reviewed, reviewFailure } from './long-task-recovery.js';
-import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
+import { hostRequest, HOST_ROOT, TransientHostError, type Peer } from './long-task-http.js';
 import type { Invocation, Json, TurnResult } from './long-task-types.js';
 import { waitDraftError } from './long-task-wait.js';
 import { defaultLimit, longTaskLimit, runLimits } from './long-task-limits.js';
@@ -168,6 +169,25 @@ function parseDecision(choice: Json): Json {
   }
   logInvalidDecision('INVALID_SHAPE', message.content);
   throw new Error('INVALID_DECISION');
+}
+
+/** 原地重试单次受信查询，不重新执行模型、整批工具或历史写入。 */
+async function dispatchTool(request: () => Promise<Json>, readOnly: boolean, signal: AbortSignal):
+  Promise<{ reply: Json } | { transport: Json }> {
+  const backoffMs = [200, 400, 800];
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return { reply: await request() };
+    } catch (error) {
+      if (!readOnly || !(error instanceof TransientHostError)) throw error;
+      signal.throwIfAborted();
+      if (!error.fastRetry || attempt >= backoffMs.length) {
+        return { transport: { code: 'TASK_LOOKUP_FAILED', reason: error.reason, httpStatus: error.httpStatus, attempts: attempt + 1 } };
+      }
+      await delay(backoffMs[attempt], undefined, { signal });
+    }
+  }
 }
 
 /** 创建单轮执行器。模型名仅取本轮受信目录，连接只用部署级聊天代理地址，不允许请求覆盖模型。 */
@@ -397,6 +417,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         // 新一批覆盖旧证据，整批必须都是新确认结果，避免一次查询掩盖之后的未决提交。
         newResult = failureRetries > 0 && id(progress.purpose);
         strict?.begin(newResult);
+        let lookupFailed = false;
         for (const call of batch.toolCalls) {
           currentCall = call;
           const args: Json = JSON.parse(call.arguments);
@@ -409,6 +430,14 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           await report('tool', toolNumber, 'TOOL_START', call);
           // 仅本轮宿主明确授予只读的工具可实时回查；模型与续跑数据均不能解除防重。
           const definition = tools.find(tool => tool.name === call.name);
+          // 同批后续写入缺少查询依据，不派发，也不把跳过当成业务拒绝。
+          if (lookupFailed && !definition?.readOnly) {
+            const content = JSON.stringify({ transport: { code: 'NOT_DISPATCHED' } });
+            messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));
+            await report('result', toolNumber, content, call);
+            currentCall = undefined;
+            continue;
+          }
           const prior = definition?.readOnly ? undefined : checked.find(item => object(item) && item.operationId === operationId);
           const cached = definition?.readOnly ? undefined : receipts.get(operationId);
           // 仅在模型已看到明确未派发回执后，允许新批次主动同号再评；不自动重试或放开同批重复项。
@@ -427,17 +456,32 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             continue;
           }
           const operation: Operation = { tool: call.name, callId: call.id, operationId, taskIds: [] };
-          tracking = trackOperation(tracking, operation, true);
-          await input.track?.(tracking);
-          // 仅已授权并登记在途的工具使用剩余整单预算，不按工具名猜测耗时，也不重试。
-          signal.throwIfAborted();
-          const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/execute', {
+          const readOnly = definition?.readOnly === true;
+          // 只读派发不登记未知写入；收到有效回执后仍保留真实任务，供后续核验。
+          if (readOnly) await mark({ ...operation, providerKind: 'remote', phase: 'TOOL_DISPATCH' });
+          else {
+            tracking = trackOperation(tracking, operation, true);
+            await input.track?.(tracking);
+          }
+          const outcome = await dispatchTool(() => hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/execute', {
             runId: scope.runId, attemptId, claimVersion, scopeRef, toolSetRef, ...auth, toolCallId: call.id,
             operationId, toolName: call.name, providerKind: 'remote', args,
             ...(strict ? { failReviewBatch: modelNumber } : {}),
-          }, signal);
+          }, readOnly ? requestSignal(signal) : signal), readOnly, signal);
+          if ('transport' in outcome) {
+            // 只配对工具消息与事件；通信事实不是业务回执，不得缓存、登记或用于复审。
+            lookupFailed = true;
+            strict?.invalidate();
+            newResult = false;
+            const content = JSON.stringify(outcome);
+            messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));
+            await report('result', toolNumber, content, call);
+            currentCall = undefined;
+            continue;
+          }
+          const { reply } = outcome;
           const { message: content, kind } = recordReceipt(reply, operation, taskIds, !!strict);
-          strict?.record(reply.content as string, reply.data as Json, call.name, definition?.readOnly === true);
+          strict?.record(reply.content as string, reply.data as Json, call.name, readOnly);
           tracking = trackOperation(tracking, operation, false);
           await input.track?.(tracking);
           messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));

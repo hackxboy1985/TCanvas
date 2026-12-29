@@ -186,6 +186,10 @@ docker-compose --profile credit-worker up --build
 
 补充（2026-12-26，Lens V2 开发记录）：远程参数拒绝只针对当前调用，媒体失败分来源提供脱敏事实，拆镜、改编及资产提取按实际回执核查。只有宿主授权目录显式声明布尔值 `readOnly: true` 的查询，才可用相同参数绕过 CLI 本轮回执及已核实操作的重放，重新请求宿主。Lens 仅对注册为非写入的画布读取和任务查询作此声明。缺省、字符串值及写入仍遵守防重规则。可重读不等于已实查，宿主返回历史回执也不代表状态更新。
 
+原生长任务仅对本轮宿主授权 `readOnly: true` 的查询使用独立请求超时，并在连接瞬断、单次超时、空正文或 HTTP 502/503/504 时以相同操作号、调用号和参数退避重试最多 3 次。耗尽后或收到其他 5xx、408、429 时，按调用号向模型返回 `transport.code=TASK_LOOKUP_FAILED`、`reason`（`NO_RESPONSE`、`EMPTY_BODY` 或 `HTTP_ERROR`）、`attempts` 和可用的 `httpStatus`。它不是业务回执，不作复审证据，不登记未确认写入或清除已有任务；同批后续写入不派发，返回 `transport.code=NOT_DISPATCHED`。
+
+模型根据模板决定是否用 `WAIT` 和 `wait: {"mode":"TIMER","timeoutSeconds":30}` 定时续查，查询目标写入 `progress`。有效宿主回执按原协议传递，不把业务终态视为通信异常。其他 4xx、非法回执、取消、整单截止和写入失败均不走查询重试；会话事件及关权仍须宿主明确确认，宿主持续不可用时不能跳过确认提交等待。
+
 V30 是 V29 的增量技能草稿，不代表已发布。草稿要求 Agent 在有权限且仍有证据缺口时，首次 FAIL 前和复审时实际查询并比较回执，无法复查则说明原因。计划、改写失败原因或填写 `failReview` 不能代替查询。Java 负责权限、校验、事实投影和执行，不自动判断业务修法、换图、重试或创建替代角色。
 
 自由画布 V2 工具回执与失败留证：宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。

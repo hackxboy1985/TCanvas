@@ -27,7 +27,7 @@ const stop = (decision: Json, finish = 'stop') => metered({ choices: [{ finish_r
 const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 
 /** 两端都在内存中响应；任何未知路由都使测试失败。 */
-function simulate(t: TestContext, answers: Json[], receipt: (request: Json, signal: AbortSignal) => Json, open: Json = grant, close: Json = { closed: true },
+function simulate(t: TestContext, answers: Json[], receipt: (request: Json, signal: AbortSignal) => Json | Response, open: Json = grant, close: Json = { closed: true },
                   acknowledge: (event: Json) => Response = (event: Json) => Response.json({ accepted: true,
                     recordedEventId: event.id, attemptId: 'a' }),
                    budget: LongTaskModelLimits = model) {
@@ -70,7 +70,8 @@ function simulate(t: TestContext, answers: Json[], receipt: (request: Json, sign
     assert.notEqual(body.operationId, body.toolCallId);
     intents.push(body);
     assert.ok(init?.signal);
-    return Response.json(receipt(body, init.signal));
+    const reply = receipt(body, init.signal);
+    return reply instanceof Response ? reply : Response.json(reply);
   };
   t.mock.method(hostTransport, 'fetch', host);
   const infer: typeof fetch = async (url, init) => {
@@ -265,6 +266,114 @@ test('单份受理回执不得为空、重复编号或以数字冒充字符串�
     assert.deepEqual(sim.paths, ['/api/lens/background-long/tools/catalog', '/api/lens/background-long/tools/execute', '/api/lens/background-long/turns/close']);
     t.mock.restoreAll();
   }
+});
+
+const queryGrant = { ...grant, allowedTools: [{ ...tool, readOnly: true }] };
+
+test('成功只读回执的真实任务可用于 WAIT 并保留核验，派发时不登记未决写入', async t => {
+  const decision = { action: 'WAIT', wait: { mode: 'ANY', taskIds: ['a'], timeoutSeconds: 10 } };
+  const sim = simulate(t, [batch(call('q')), stop(decision)], ({ operationId }) => ({
+    ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [{ taskId: 'a', status: 'RUNNING' }] },
+  }), queryGrant);
+  const snapshots: string[][] = [];
+  const result = await sim.execute({ ...invocation, track: async state => {
+    if (state.trace.phase === 'TOOL_DISPATCH') assert.deepEqual(state.operations, []);
+    snapshots.push(state.operations.flatMap(op => op.taskIds));
+  } });
+  assert.deepEqual(result, { decision, taskIds: ['a'] });
+  assert.deepEqual(snapshots.at(-1), ['a']);
+});
+
+test('查询瞬断与 503 后同号重试，不重发同批写入或登记查询为写入', async t => {
+  const write = { ...tool, name: 'write' };
+  let reads = 0;
+  const sim = simulate(t, [batch(call('w', write.name), call('q')), stop(done)], ({ operationId, toolCallId }) => {
+    if (toolCallId === 'w') return { ok: true, content: 'ok', data: { operationId, kind: 'ACCEPTED', tasks: [{ taskId: 'a', status: 'RUNNING' }] } };
+    if (++reads === 1) throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+    if (reads === 2) return new Response(null, { status: 503 });
+    return { ok: true, content: 'ok', data: { operationId, kind: 'RESULT', tasks: [] } };
+  }, { ...grant, allowedTools: [write, ...queryGrant.allowedTools] });
+  const snapshots: string[][] = [];
+  await sim.execute({ ...invocation, track: async state => { snapshots.push(state.operations.map(op => op.callId)); } });
+  assert.deepEqual(sim.intents.map(i => i.toolCallId), ['w', 'q', 'q', 'q']);
+  assert.deepEqual(sim.intents.slice(1), Array(3).fill(sim.intents[1]));
+  assert.deepEqual(snapshots.at(-1), ['w']);
+  assert.ok(snapshots.every(ids => !ids.includes('q')));
+  assert.equal(sim.requests.length, 2);
+});
+
+const timer = { action: 'WAIT', wait: { mode: 'TIMER', timeoutSeconds: 30 }, processedEventIds: [], progress: { todo: ['重新查询'] } };
+
+test('只读查询耗尽只回传通信事实，严格复审下模型仍可选择定时 30 秒', async t => {
+  for (const [reason, httpStatus] of [['HTTP_ERROR', 504], ['EMPTY_BODY', 200], ['NO_RESPONSE', undefined]] as const) {
+    const sim = simulate(t, [batch(call('q')), stop(timer)], () => {
+      if (reason === 'NO_RESPONSE') throw Object.assign(new Error('隐私'), { code: 'ECONNREFUSED' });
+      return new Response(httpStatus === 200 ? '  ' : '隐私', { status: httpStatus });
+    }, { ...queryGrant, failReviewRequired: true });
+    const result = await sim.execute({ ...invocation, track: async state => { assert.deepEqual(state.operations, []); } });
+    assert.deepEqual(result, { decision: timer, taskIds: [], safeProgress: timer.progress });
+    assert.equal(sim.intents.length, 4);
+    assert.equal(sim.requests.length, 2);
+    const message = (sim.requests[1].messages as Json[]).at(-1)!;
+    assert.equal(message.tool_call_id, 'q');
+    assert.deepEqual(JSON.parse(String(message.content)), { transport: { code: 'TASK_LOOKUP_FAILED', reason,
+      ...(httpStatus ? { httpStatus } : {}), attempts: 4 } });
+    assert.deepEqual(sim.events.map(e => e.role), ['model', 'assistant', 'call', 'tool', 'result', 'model', 'assistant']);
+    assert.equal(sim.events[4].content, message.content);
+    assert.equal(sim.paths.at(-1), '/api/lens/background-long/turns/close');
+    t.mock.restoreAll();
+  }
+});
+
+test('混批只保留已派发任务，后续写不派发，所有工具消息配对，模型可重新查询', async t => {
+  const calls = [call('w', 'write'), call('q'), call('skip', 'otherWrite'), call('read', 'anotherRead')];
+  const sim = simulate(t, [batch(...calls), batch(call('again')), stop(done)], ({ operationId, toolCallId }) => {
+    if (toolCallId === 'q') return new Response('隐私', { status: 500 });
+    if (toolCallId === 'read') return new Response(null, { status: 429 });
+    return { ok: true, content: 'ok', data: { operationId, kind: toolCallId === 'w' ? 'ACCEPTED' : 'RESULT',
+      tasks: [{ taskId: 'a', status: toolCallId === 'w' ? 'RUNNING' : 'SUCCESS' }] } };
+  }, { ...grant, allowedTools: [...queryGrant.allowedTools, { ...tool, name: 'anotherRead', readOnly: true },
+    { ...tool, name: 'write' }, { ...tool, name: 'otherWrite' }] });
+  const result = await sim.execute({ ...invocation, track: async state => {
+    assert.ok(state.operations.every(op => op.callId === 'w' || op.callId === 'again'));
+  } });
+  assert.deepEqual(result, { decision: done, taskIds: ['a'] });
+  assert.deepEqual(sim.intents.map(x => x.toolCallId), ['w', 'q', 'read', 'again']);
+  const messages = (sim.requests[1].messages as Json[]).filter(m => m.role === 'tool');
+  assert.deepEqual(messages.map(m => m.tool_call_id), calls.map(c => c.id));
+  assert.deepEqual(JSON.parse(String(messages[2].content)), { transport: { code: 'NOT_DISPATCHED' } });
+  assert.equal(sim.events.filter(e => e.role === 'result').length, 5);
+});
+
+test('空正文可快速恢复，损坏正文或回执仍冻结，写操作空响应不重发', async t => {
+  const responses = [new Response(null, { status: 204 }), new Response(''), new Response(null, { status: 502 })];
+  const sim = simulate(t, [batch(call('q')), stop(done)], ({ operationId }) => responses.shift() ??
+    { ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] } }, queryGrant);
+  assert.deepEqual((await sim.execute(invocation)).decision, done);
+  assert.equal(sim.intents.length, 4);
+  t.mock.restoreAll();
+  for (const [catalog, body] of [[queryGrant, '{'], [queryGrant, '{}'], [grant, '']] as const) {
+    const bad = simulate(t, [batch(call('x'))], () => new Response(body), catalog);
+    await assert.rejects(bad.execute(invocation), /UNAVAILABLE|INVALID_RECEIPT/);
+    assert.equal(bad.intents.length, 1);
+    t.mock.restoreAll();
+  }
+});
+
+test('权限拒绝、取消、未明确授权只读均不重试', async t => {
+  for (const [readOnly, status] of [[true, 401], [true, 403], [true, 400], [false, 503], ['true', 503], [undefined, 503]] as const) {
+    const sim = simulate(t, [batch(call('q'))], () => new Response(null, { status }), { ...grant, allowedTools: [{ ...tool, readOnly }] });
+    await assert.rejects(sim.execute(invocation), /UNAVAILABLE/);
+    assert.equal(sim.intents.length, 1);
+    t.mock.restoreAll();
+  }
+  const cancel = new AbortController();
+  const sim = simulate(t, [batch(call('q'))], () => {
+    cancel.abort();
+    return new Response(null, { status: 503 });
+  }, queryGrant);
+  await assert.rejects(sim.execute({ ...invocation, signal: cancel.signal }), { name: 'AbortError' });
+  assert.equal(sim.intents.length, 1);
 });
 
 test('未知、超时或错配的回执均冻结后续工具，不请求模型重试', async t => {

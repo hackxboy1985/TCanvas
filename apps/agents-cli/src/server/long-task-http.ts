@@ -60,7 +60,7 @@ function bindings(peers: Peer[]) {
 }
 
 /** 按读取的字节数限制分块请求和解压后的响应，拒绝非对象及损坏的 UTF-8。 */
-async function readObject(stream: AsyncIterable<Uint8Array>, inspectLimits = false): Promise<Json> {
+async function readObject(stream: AsyncIterable<Uint8Array>, inspectLimits = false, httpStatus?: number): Promise<Json> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -70,6 +70,7 @@ async function readObject(stream: AsyncIterable<Uint8Array>, inspectLimits = fal
   }
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+    if (httpStatus !== undefined && !text.trim()) throw new TransientHostError("EMPTY_BODY", httpStatus);
     // 仅标记启动对象的两项限制，避免 JSON.parse 将 60.0、6e1 等浮点字面量折叠成整数。
     const fractional = new WeakSet<object>();
     const value: unknown = JSON.parse(text, inspectLimits ? function(this: object, key: string, field: unknown,
@@ -84,6 +85,7 @@ async function readObject(stream: AsyncIterable<Uint8Array>, inspectLimits = fal
       return body;
     }
   } catch (error) {
+    if (error instanceof TransientHostError) throw error;
     if (error instanceof Error && error.message === "INVALID_LIMITS") throw error;
     throw new Error("INVALID_BODY");
   }
@@ -229,6 +231,19 @@ export function createRunHandler(commands: RunCommands, peers: Peer[]) {
   };
 }
 
+/** 保留可恢复的传输分类，不暴露宿主响应或底层错误正文。 */
+export class TransientHostError extends Error {
+  constructor(readonly reason: "NO_RESPONSE" | "EMPTY_BODY" | "HTTP_ERROR" = "NO_RESPONSE",
+              readonly httpStatus?: number) { super("UNAVAILABLE"); }
+
+  /** 只在明确的瞬断场景快速重试，其他服务错误仅提供通信事实。 */
+  get fastRetry(): boolean {
+    return this.reason !== "HTTP_ERROR" || [502, 503, 504].includes(this.httpStatus!);
+  }
+}
+
+const transientNetworkCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
+
 /** 目标必须在受信前缀下；请求不跟随跳转，不重试副作用操作。 */
 export async function hostRequest(peer: Peer, scope: Scope, method: string, path: string, body: Json, signal: AbortSignal): Promise<Json> {
   const base = hostBase(peer);
@@ -265,14 +280,22 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
         throw new Error("INVALID_WAIT");
       }
       await response.body?.cancel();
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        throw new TransientHostError("HTTP_ERROR", response.status);
+      }
       throw new Error("UNAVAILABLE");
     }
     if (response.status === 204 && method === "DELETE") return {};
-    if (!response.body) throw new Error("UNAVAILABLE");
-    const reply = await readObject(response.body);
+    if (!response.body) throw new TransientHostError("EMPTY_BODY", response.status);
+    const reply = await readObject(response.body, false, response.status);
     checkScope(scope, reply);
     return reply;
   } catch (error) {
+    if (error instanceof TransientHostError) throw error;
+    if (signal.aborted && signal.reason?.name === "TimeoutError") throw new TransientHostError();
+    if (error instanceof Error && "code" in error && typeof error.code === "string" && transientNetworkCodes.has(error.code)) {
+      throw new TransientHostError();
+    }
     if (error instanceof Error && ["NO_WAITABLE_TASK", "INVALID_WAIT"].includes(error.message)) throw error;
     throw new Error("UNAVAILABLE");
   }
