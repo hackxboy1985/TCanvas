@@ -1265,7 +1265,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   gycanvas_free_voices_list: $('查询系统音色'),
   gycanvas_free_flow_patch: $('修改自由画布'),
   gycanvas_free_node_submit: $('生成图片/视频（自由节点）'),
-  gycanvas_free_task_get: $('查询自由画布节点任务'),
+  gycanvas_free_task_get: $('查询自由画布异步任务'),
   gycanvas_project_context_get: $('查看项目资料'),
   gycanvas_executions_list: $('查询任务进度'),
   gycanvas_split_storyboard: $('拆分镜（剧画布）'),
