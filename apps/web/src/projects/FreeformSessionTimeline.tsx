@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Anchor, Group, Stack, Text, UnstyledButton } from '@mantine/core'
 import { $, $t } from '../canvas/i18n'
-import type { RunSession } from './freeformRun'
+import type { ResultScope, RunSession } from './freeformRun'
 import { ErrorCode, STATUS_LABELS } from './FreeformTaskParams'
 import { StoredResult } from './StoredResult'
 import { isPlanResult, parsePlan, isStoredResult, conversation, durations, phases, taskResult, userText, type SessionEvent } from './freeformSessionEvents'
@@ -76,7 +76,7 @@ function TaskResult({ event }: { event: SessionEvent }) {
 }
 
 /** 会话中不渲染系统提示词、模型与原始调用参数。任务结果在卡片折叠时仍可访问。 */
-function Conversation({ runId, events, fullInput }: { runId: string; events: SessionEvent[]; fullInput: boolean }) {
+function Conversation({ scope, events, fullInput }: { scope: ResultScope; events: SessionEvent[]; fullInput: boolean }) {
   return <>{conversation(events).map(({ event, call }) => {
     if (isPlanResult(event)) return <Plan key="plan" event={event} expanded />
     if (!call) return <Stack className="freeform-session-message" key={event.id} gap={4}
@@ -101,18 +101,18 @@ function Conversation({ runId, events, fullInput }: { runId: string; events: Ses
       {call.output && !output && <ErrorCode code={call.output.errorCode} />}
       {call.output && isStoredResult(call.output) && <>
         <Content text={call.output.content} />
-        <StoredResult runId={runId} event={call.output} />
+        <StoredResult scope={scope} event={call.output} />
       </>}
       {Array.from(call.tasks.values(), task => <Stack className="freeform-session-task-result" key={task.id} gap={4}>
         <TaskResult event={task} />
-        {isStoredResult(task) && <StoredResult runId={runId} event={task} />}
+        {isStoredResult(task) && <StoredResult scope={scope} event={task} />}
       </Stack>)}
       {call.output && output && <TaskResult event={call.output} />}
     </Stack>
   })}</>
 }
 
-function EventRow({ runId, event, elapsed }: { runId: string; event: SessionEvent; elapsed?: number }) {
+function EventRow({ scope, event, elapsed }: { scope: ResultScope; event: SessionEvent; elapsed?: number }) {
   const phase = phases.get(event.eventType ?? '')
   return <Stack className="freeform-session-event" gap={4} pl={12} style={{ overflowWrap: 'anywhere', borderLeft: '1px solid var(--mantine-color-default-border)' }}>
     <Group className="freeform-session-meta" justify="space-between" gap={4}>
@@ -138,12 +138,13 @@ function EventRow({ runId, event, elapsed }: { runId: string; event: SessionEven
     {event.taskId && !isStoredResult(event) && taskResult(event.content)
       ? <TaskResult event={event} /> : <ErrorCode code={event.errorCode} />}
     {isPlanResult(event) ? <Plan event={event} /> : (!event.errorCode || event.content !== event.errorCode) && <Content text={event.content} />}
-    {isStoredResult(event) && <StoredResult runId={runId} event={event} />}
+    {isStoredResult(event) && <StoredResult scope={scope} event={event} />}
   </Stack>
 }
 
 /** 历史轮次仅采用实际记录的状态，不用当前状态反推历史结果。 */
 export function Timeline({ runId, session, details }: { runId: string; session: RunSession; details: boolean }) {
+  const scope = { runId, ownerId: session.ownerId }
   const groups = new Map<string, SessionEvent[]>()
   for (const event of session.events) {
     const events = groups.get(event.attemptId)
@@ -161,8 +162,8 @@ export function Timeline({ runId, session, details }: { runId: string; session: 
       <Text className="freeform-session-heading" size="sm" fw={600} lineClamp={2} style={{ overflowWrap: 'anywhere' }}>
         {title} · {new Date(events[0].at).toLocaleString()} · {status}
       </Text>
-      {session.canViewDetails && elapsed ? events.map(event => <EventRow runId={runId} key={event.id} event={event} elapsed={elapsed.get(event.id)} />)
-        : <Conversation runId={runId} events={events} fullInput={session.canViewDetails} />}
+      {session.canViewDetails && elapsed ? events.map(event => <EventRow scope={scope} key={event.id} event={event} elapsed={elapsed.get(event.id)} />)
+        : <Conversation scope={scope} events={events} fullInput={session.canViewDetails} />}
     </Stack>
   })}</>
 }

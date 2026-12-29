@@ -173,7 +173,10 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
           return
         }
         setCanvas(result)
-        if (!result.editable) timer = window.setTimeout(() => refresh(id), 5000)
+        // 他人画布始终只读，任务结束后无需再轮询等待编辑器解锁。
+        if (!result.editable && (!result.readOnlyView || result.task?.status === 'RUNNING')) {
+          timer = window.setTimeout(() => refresh(id), 5000)
+        }
       } catch (reason) {
         if (!signal.aborted) setError(reason instanceof Error ? reason.message : $('无法读取画布'))
       }
@@ -186,7 +189,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   }, [runId, canvasId, attempt])
   // 成片任务执行中首次加载只读画布时弹出说明；轮询刷新不重复弹窗，任务结束后随只读分支一起卸载
   useEffect(() => {
-    if (!canvas || canvas.editable || canvas.task?.status !== 'RUNNING') {
+    if (!canvas || canvas.editable || canvas.readOnlyView || canvas.task?.status !== 'RUNNING') {
       setReadOnlyNoticeOpen(false)
       return
     }
@@ -198,12 +201,13 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
   const flow = canvas?.flow
   return <>
     {isAdmin && canvas?.task && historyOpen && <SessionDrawer key={canvas.task.runId} runId={canvas.task.runId}
+      readOnlyView={canvas.readOnlyView}
       onClose={() => setHistoryOpen(false)} hasChanges={() => !!saveGuard.current?.()}
       onChanged={() => {
         readOnlyNotified.current = canvas.canvasId
         setAttempt(value => value + 1)
       }} />}
-    {canvas?.editable ? <CanvasEditor key={canvas.canvasId} cloud={canvas} saveGuard={saveGuard}
+    {canvas?.editable && !canvas.readOnlyView ? <CanvasEditor key={canvas.canvasId} cloud={canvas} saveGuard={saveGuard}
       onHistory={openHistory} refreshError={error} onRetry={reloadCanvas} /> : (
     <div className="freeform-canvas-app">
       <Group className="freeform-canvas-topbar" p="xs" justify="space-between" h={56}>
