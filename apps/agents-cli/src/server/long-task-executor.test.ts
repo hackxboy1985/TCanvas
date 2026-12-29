@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { STATUS_CODES } from 'node:http';
+import { once } from 'node:events';
+import { createServer, STATUS_CODES } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { createTurnExecutor, withinModelBudget, type LongTaskModelLimits } from './long-task-executor.js';
 import { hostTransport } from './long-task-http.js';
+import { modelTransport } from './long-task-model-http.js';
 import { createLongTaskHost } from './long-task-service.js';
 import type { Invocation, Json } from './long-task-types.js';
 
@@ -142,20 +144,24 @@ test('模型诊断只关联 UUID 和 32 位小写十六进制恢复单', async t
   }
 });
 
-test('模型错误流挂起时按独立诊断时限取消，仍保留 HTTP 原因', async t => {
+test('模型错误流挂起时按独立诊断时限取消，仍保留 HTTP 原因', { timeout: 5000 }, async t => {
   simulate(t, [], () => assert.fail());
   const log = t.mock.method(console, 'error', () => {});
-  let cancelled = false;
-  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });
-  const execute = createTurnExecutor(peer, model, route, async () => new Response(body, { status: 504 }));
-  // AbortSignal.timeout 不持有事件循环；用独立看门狗保证挂起会明确失败。
-  const guard = setTimeout(() => assert.fail('未限时取消挂起响应'), 3000);
-  try {
-    await assert.rejects(execute(invocation), { message: 'MODEL_UNAVAILABLE' });
-  } finally {
-    clearTimeout(guard);
-  }
-  assert.equal(cancelled, true);
+  t.mock.method(globalThis, 'fetch', () => assert.fail('不能经过全局 fetch'));
+  let closed: Promise<unknown> | undefined;
+  const server = createServer((_, res) => {
+    closed = once(res, 'close');
+    res.writeHead(504).flushHeaders();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const host = createLongTaskHost(peer, model, { ...route, url: `http://127.0.0.1:${address.port}/model` }, 600000);
+  await assert.rejects(host.execute(invocation), { message: 'MODEL_UNAVAILABLE' });
+  assert.ok(closed);
+  await closed;
   assert.equal(JSON.parse(String(log.mock.calls[0].arguments[1])).httpReason, 'Gateway Timeout');
 });
 
@@ -174,7 +180,7 @@ test('普通请求各自计时，长工具跨过短超时后只提交一次并�
     short.forEach(timer => timer.abort());
     return { ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] } };
   });
-  t.mock.method(globalThis, 'fetch', sim.infer);
+  t.mock.method(modelTransport, 'fetch', sim.infer);
   const host = createLongTaskHost(peer, model, route, timeoutMs);
   assert.deepEqual((await host.execute(invocation)).decision, done);
   assert.equal(sim.intents.length, 1);
@@ -189,7 +195,7 @@ test('普通事件超时立即停止，不重报错误或继续计费', async t 
     timer.abort();
     return Response.json({ accepted: true });
   });
-  t.mock.method(globalThis, 'fetch', sim.infer);
+  t.mock.method(modelTransport, 'fetch', sim.infer);
   const host = createLongTaskHost(peer, model, route, 100);
   await assert.rejects(host.execute(invocation), /SESSION_EVENT_FAILED/);
   assert.equal(sim.events.length, 1);
@@ -210,7 +216,7 @@ for (const reason of ['deadline', 'shutdown', 'lease'] as const) {
       signal.throwIfAborted();
       return assert.fail();
     });
-    t.mock.method(globalThis, 'fetch', sim.infer);
+    t.mock.method(modelTransport, 'fetch', sim.infer);
     const host = createLongTaskHost(peer, model, route, 100, shutdown.signal);
     await assert.rejects(host.execute({ ...invocation, signal: lease.signal }), /UNAVAILABLE/);
     assert.equal(aborted, true);

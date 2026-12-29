@@ -8,6 +8,7 @@ import { publicText, SessionCallbackError } from './background-events.js';
 import { FailureReview } from './long-task-failure-review.js';
 import { eventErrorCode, longTaskEvents, publicDecision, publicPlan, publicReceipt } from './long-task-events.js';
 import { readEnvelope } from './background-response.js';
+import { modelTransport } from './long-task-model-http.js';
 import { modelMessage } from './background-tools.js';
 import { confirmedResult, fixArguments, InvalidToolArguments, parseTurnCalls, pendingRejection, recoveryLimit, reviewed, reviewFailure } from './long-task-recovery.js';
 import { hostRequest, HOST_ROOT, TransientHostError, type Peer } from './long-task-http.js';
@@ -218,7 +219,8 @@ async function dispatchTool(request: () => Promise<Json>, readOnly: boolean, sig
 
 /** 创建单轮执行器。模型名仅取本轮受信目录，连接只用部署级聊天代理地址，不允许请求覆盖模型。 */
 export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, route: LongTaskModelRoute,
-  fetcher: typeof fetch = fetch, requestSignal: (turn: AbortSignal) => AbortSignal = turn => turn): (input: Invocation) => Promise<TurnResult> {
+  fetcher: typeof modelTransport.fetch = modelTransport.fetch,
+  requestSignal: (turn: AbortSignal) => AbortSignal = turn => turn): (input: Invocation) => Promise<TurnResult> {
   const parsed = longTaskModelLimits.safeParse(config);
   if (!parsed.success || !id(route?.url) || !id(route?.token) || route.token === peer.hostToken || route.token === peer.token) {
     throw new Error('INVALID_MODEL');

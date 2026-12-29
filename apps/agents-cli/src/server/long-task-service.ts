@@ -102,7 +102,7 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
   const signal = (parent = shutdown) => AbortSignal.any([
     AbortSignal.timeout(timeoutMs), ...(parent ? [parent] : []),
   ]);
-  const execute = createTurnExecutor(peer, limits, route, fetch, signal);
+  const execute = createTurnExecutor(peer, limits, route, undefined, signal);
   const request = (scope: Scope, method: "PUT" | "DELETE", path: string, body: Json) =>
     hostRequest(peer, scope, method, `${HOST_ROOT}/${path}`, body, signal());
   return {
