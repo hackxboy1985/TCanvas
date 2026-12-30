@@ -173,7 +173,7 @@ function CloudEntry({ runId, canvasId }: { runId: string | null; canvasId: strin
           return
         }
         setCanvas(result)
-        // 他人画布始终只读，任务结束后无需再轮询等待编辑器解锁。
+        // 只读画布在执行中继续轮询等待归属人任务结束后解锁；纯 readOnlyView 无需轮询。
         if (!result.editable && (!result.readOnlyView || result.task?.status === 'RUNNING')) {
           timer = window.setTimeout(() => refresh(id), 5000)
         }
