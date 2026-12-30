@@ -42,6 +42,7 @@ function simulate(t: TestContext, answers: (Json | Response)[], receipt: (reques
   const requests: Json[] = [];
   const intents: Json[] = [];
   const paths: string[] = [];
+  const closeBodies: Json[] = [];
   const host: typeof fetch = async (url, init) => {
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer host-token');
     assert.equal(new Headers(init?.headers).has('X-Long-Task-Route'), false);
@@ -69,7 +70,7 @@ function simulate(t: TestContext, answers: (Json | Response)[], receipt: (reques
       return Response.json(open);
     }
     assert.equal(body.catalogDigest, grant.catalogDigest);
-    if (path === '/api/lens/background-long/turns/close') return Response.json(close);
+    if (path === '/api/lens/background-long/turns/close') { closeBodies.push(body); return Response.json(close); }
     assert.equal(path, '/api/lens/background-long/tools/execute');
     assert.ok(Array.isArray(open.allowedTools) && (open.allowedTools as Json[]).some(item =>
       item !== null && typeof item === 'object' && !Array.isArray(item) && item.name === body.toolName));
@@ -94,7 +95,7 @@ function simulate(t: TestContext, answers: (Json | Response)[], receipt: (reques
     const answer = answers.shift();
     return answer instanceof Response ? answer : Response.json(answer);
   };
-  return { paths, requests, events, order, intents, infer, execute: createTurnExecutor(peer, budget, route, infer) };
+  return { paths, requests, events, order, intents, closeBodies, infer, execute: createTurnExecutor(peer, budget, route, infer) };
 }
 
 test('模型非成功响应只记录脱敏诊断，不重试、不泄露正文且仍关闭轮次', async t => {
@@ -1905,8 +1906,28 @@ test('严格复核区分空候选与引用不匹配，改正后仅确认一次�
 });
 
 test('failReviewRequired 复审一直不合格时纠偏耗尽以 FAIL_REVIEW_INVALID 封权', async t => {
-  const bad = { action: 'FAIL', reason: '复核仍失败' };
+  const bad = { action: 'FAIL', reason: '复核仍失败', errMsg: '拆镜只返回1个5秒镜头，不满足约15秒多分镜目标' };
   const sim = simulate(t, [stop(failed), stop(bad), stop(bad), stop(bad)], () => assert.fail(), hostGrant([]));
-  await assert.rejects(sim.execute(invocation), /FAIL_REVIEW_INVALID/);
+  let tracked: { errMsg?: string; trace?: unknown } | undefined;
+  await assert.rejects(sim.execute({ ...invocation, track: async value => { tracked = value; } }), /FAIL_REVIEW_INVALID/);
   assert.equal(sim.requests.length, 4);
+  assert.equal(tracked?.errMsg, '拆镜只返回1个5秒镜头，不满足约15秒多分镜目标');
+});
+
+test('FAIL_REVIEW_INVALID 耗尽时原样保留 Agent errMsg（不脱敏、不单行化、不截断）', async t => {
+  const raw = '  调 gycanvas_split_storyboard_freeform_v2，参数 {"splitValue":5}，结果 https://example.org/a.png\n第二行  ';
+  const bad = { action: 'FAIL', reason: '复核仍失败', errMsg: raw };
+  const sim = simulate(t, [stop(failed), stop(bad), stop(bad), stop(bad)], () => assert.fail(), hostGrant([]));
+  let tracked: { errMsg?: string } | undefined;
+  await assert.rejects(sim.execute({ ...invocation, track: async value => { tracked = value; } }), /FAIL_REVIEW_INVALID/);
+  assert.equal(tracked?.errMsg, raw);
+});
+
+test('COMPLETE 成功决策的 errMsg 原样随 turns/close 送 Lens', async t => {
+  const raw = '  成功交付 3 个镜头：调 gycanvas_split_storyboard_freeform_v2，参数 {"splitValue":5}\n地址 https://example.org/a.png  ';
+  const sim = simulate(t, [stop({ ...done, errMsg: raw })], () => assert.fail());
+  const result = await sim.execute(invocation);
+  assert.equal(result.decision.errMsg, raw);
+  assert.equal(sim.closeBodies.length, 1);
+  assert.equal(sim.closeBodies[0].errMsg, raw);
 });

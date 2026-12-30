@@ -23,7 +23,7 @@ export const LONG_TASK_DEFAULTS = {
   providerId: "lens", tenantId: "default",
   prefix: "lens:canvas:agent:long", buckets: 16,
   maxSteps: defaultLimit, maxInputBytes: 500000, maxCallCostMicros: 1, maxRunCostMicros: 9600,
-  tickMs: 1000, leaseMs: 60000, retryMs: 1000, batch: 2, maxTurns: defaultLimit, timeoutMs: 600000,
+  tickMs: 1000, leaseMs: 60000, retryMs: 1000, batch: 500, maxTurns: defaultLimit, timeoutMs: 600000,
 } as const;
 
 /** 按环境解析是否启用长任务并返回配置 JSON；false 显式关闭，非 Lens 普通 chat 不自动启用。 */
@@ -148,11 +148,12 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
       const trace = stopTrace(event.trace, event.errorCode);
       await reportFrameworkStop(peer, scope, { ...event, trace }, signal());
     },
-    async seal(scope, reasonCode) {
+    async seal(scope, reasonCode, errMsg) {
       // 同一作用域和原因重试时，宿主看到的封权键和正文必须相同。
       const { runId } = scope;
       const sealId = stopId(scope, reasonCode);
-      const receipt = await request(scope, "PUT", `runs/${encodeURIComponent(runId)}/seal`, { runId, sealId, reasonCode });
+      const receipt = await request(scope, "PUT", `runs/${encodeURIComponent(runId)}/seal`, { runId, sealId, reasonCode,
+        ...(errMsg !== undefined ? { errMsg } : {}) });
       if (receipt.delivered === true) {
         if (receipt.sealed !== false) throw new CommittedDelivery(undefined, undefined);
         throw new CommittedDelivery(receipt.deliveryId, receipt.receipt);

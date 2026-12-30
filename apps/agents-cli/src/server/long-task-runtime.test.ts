@@ -224,6 +224,17 @@ test('验收已接受但缺结果时保持 VERIFYING，跨节点只核对原交�
   assert.deepEqual(deliveries, [deliveries[0], deliveries[0]]);
 });
 
+test('成功 COMPLETE 的 errMsg 原样保存在 CLI 运行状态，不在验收时丢失', async () => {
+  const raw = '  成功交付，工具 gycanvas_split_storyboard_freeform_v2，地址 https://example.org/a.png\n第二行 ';
+  const { a, start, store } = fixture({ ...{ action: 'COMPLETE', evidence }, errMsg: raw });
+  await start();
+  await a.tick();
+  await tick(a);
+  assert.equal((await a.get(scope)).status, 'SUCCESS');
+  const row = await store.load(scope);
+  assert.equal(row?.data.errMsg, raw);
+});
+
 test('交付回包丢失且封权返回已提交时，只凭原交付号恢复成功', async () => {
   const { a, b, c, start, store, turns, host, deliveries } = fixture({ action: 'COMPLETE', evidence });
   const verify = host.verify;

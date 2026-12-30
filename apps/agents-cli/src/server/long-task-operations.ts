@@ -9,7 +9,7 @@ export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; reviewDetail?: Re
   reviewField?: ReviewField; reviewRule?: ReviewRule;
   reviewContext?: ReviewContext; reviewContextSource?: ContextSource; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
 export type Operation = { tool: string; operationId: string; callId: string; taskIds: string[]; userTaskId?: string };
-export type Tracking = { trace: Trace; operations: Operation[] };
+export type Tracking = { trace: Trace; operations: Operation[]; errMsg?: string };
 export type TaskState = 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
 type Confirmation = { operationId: string; status: 'CONFIRMED'; tasks: { taskId: string; status: TaskState }[];
   userTaskId?: string; userTaskStatus?: TaskState; userTaskQueueId?: string };

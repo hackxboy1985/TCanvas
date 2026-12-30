@@ -35,7 +35,7 @@ export function failureCode(error: unknown): string | undefined {
 }
 
 export type Outcome = { sessionId: string; attemptId: string | null; claimVersion: number; at: number;
-  runId: string; status: 'FAILED' | 'CANCELLED'; errorCode: string | null; eventId: string; trace?: Trace;
+  runId: string; status: 'FAILED' | 'CANCELLED'; errorCode: string | null; errMsg?: string; eventId: string; trace?: Trace;
   sealPending?: boolean; verifySealFirst?: boolean; waitId?: string; receiptChecks?: number };
 export type PendingOutcome = { scope: Scope; event: Outcome; key: string };
 
@@ -71,7 +71,9 @@ export function outcome(scope: Scope, row: Row, reason: string, at: number): Out
   const cancelled = reason === 'CANCELLED';
   if (!cancelled && reason !== 'AGENT_FAILED' && !deterministic.has(reason)) throw new Error('INVALID_STOP');
   const trace = stopTrace(row.data.trace as Trace | undefined, reason);
+  // Agent 返回的 errMsg 原样随停止结果提交；不限制只在 FAIL_REVIEW_INVALID 出现。
+  const errMsg = typeof row.data.errMsg === 'string' ? row.data.errMsg : undefined;
   return { sessionId, attemptId: row.attemptId || null, claimVersion: row.claim, at, runId: scope.runId,
     status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
-    eventId: stopId(scope, reason), trace };
+    ...(errMsg !== undefined ? { errMsg } : {}), eventId: stopId(scope, reason), trace };
 }

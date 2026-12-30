@@ -283,11 +283,13 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
     let currentCall: ToolCall | undefined;
     let failed = false;
     let tracking: Tracking = { trace: { phase: 'CATALOG', module: 'executor', method: 'grantedTools', taskIds: [] }, operations: [] };
-    const mark = async (trace: Tracking["trace"], safeProgress?: Json) => {
-      tracking = { ...tracking, trace };
+    const mark = async (trace: Tracking["trace"], safeProgress?: Json, errMsg?: string) => {
+      tracking = { ...tracking, trace, ...(errMsg !== undefined ? { errMsg } : {}) };
       await input.track?.(tracking, safeProgress);
     };
     const checked = Array.isArray(continuation.checkedOperations) ? continuation.checkedOperations : [];
+    // Agent 返回的原始 errMsg；先在 try 外声明，finally 才能随 turns/close 原样送达 Lens。
+    let decisionErrMsg: string | undefined;
     try {
       // 模型模式与模型名只能来自本轮宿主目录；不能回退到本地部署配置。
       if (catalog.modelMode !== metered) throw new Error('INVALID_GRANT');
@@ -469,6 +471,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           try {
             await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [] });
             decision = parseDecision(raw.choices[0], strict !== undefined);
+            if (typeof decision.errMsg === 'string') decisionErrMsg = decision.errMsg;
           } catch (error) {
             // 非法决策只回灌协议错误并让模型改写，不能把整单直接变成 FAILED。
             const choice = raw.choices[0];
@@ -496,7 +499,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               if (exhausted) {
                 // 只认本轮宿主目录显式声明的能力；旧宿主仍然只接收原有的四类复核诊断。
                 await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [], reviewIssue: strict.issue, ...strict.location,
-                  ...(catalog.reviewDetailSupported === true && strict.detail ? { reviewDetail: strict.detail, ...strict.format } : {}) });
+                  ...(catalog.reviewDetailSupported === true && strict.detail ? { reviewDetail: strict.detail, ...strict.format } : {}) }, undefined, decisionErrMsg);
                 throw new Error(failReviewInvalid);
               }
               firstFailure ??= typeof decision.reason === 'string' ? decision.reason : '';
@@ -510,6 +513,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               continue;
             }
             decision = verified;
+            // 复核返回的新对象不含原始 errMsg；把 Agent 原值附回，供 accept/close 原样携带。
+            if (decisionErrMsg !== undefined) decision.errMsg = decisionErrMsg;
           } else if (decision.action === 'FAIL') {
             // 未启用 failReviewRequired 的旧目录沿用结构校验；宿主签发路径走上面的 strict 分支。
             if (firstFailure === undefined || retryableBatch || decision.reason === firstFailure || (!newResult && !reviewed(decision, firstFailure))) {
@@ -671,7 +676,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
     } finally {
       // 已取消的执行信号不得阻止撤权；关闭失败同样不能提交本轮结果。
       try {
-        const receipt = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/turns/close', { ...turn, ...auth }, AbortSignal.timeout(closeTimeoutMs));
+        const receipt = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/turns/close',
+          { ...turn, ...auth, ...(decisionErrMsg !== undefined ? { errMsg: decisionErrMsg } : {}) }, AbortSignal.timeout(closeTimeoutMs));
         if (receipt.closed !== true) throw new Error('TURN_CLOSE_UNCONFIRMED');
       } catch (closeError) {
         if (!failed) throw new Error('TURN_CLOSE_UNCONFIRMED');

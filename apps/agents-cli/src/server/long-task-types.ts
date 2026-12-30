@@ -31,7 +31,7 @@ export interface HostPort {
   register(scope: Scope, spec: Json): Promise<void>;
   revoke(scope: Scope, waitId: string): Promise<void>;
   verify(scope: Scope, deliveryId: string, evidence: Json): Promise<Json>;
-  seal?(scope: Scope, reasonCode: string): Promise<void>;
+  seal?(scope: Scope, reasonCode: string, errMsg?: string): Promise<void>;
   inspect?(scope: Scope, body: Json): Promise<Json>;
   outcome?(scope: Scope, event: Outcome): Promise<void>;
 }

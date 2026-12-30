@@ -7,7 +7,7 @@ import { inspectOperations, type Trace, type Tracking, type Operation } from "./
 
 type Config = { owner: string; leaseMs: number; retryMs: number; batch: number; maxTurns?: number; maxSteps?: number };
 type Fact = { taskId: string; factId: string; eventId: string; fact: Json };
-type State = Json & { start: Json; sessionId: string; tasks: string[]; facts: Fact[]; processed: string[];
+type State = Json & { start: Json; sessionId: string; tasks: string[]; facts: Fact[]; processed: string[]; errMsg?: string;
   receipts: {id: string; digest: string}[]; progress?: Json; safeProgress?: Json; wait?: Json; pending?: string[];
   trace?: Trace; checking?: Tracking; checkedOperations?: Json[]; stopRetries?: number;
   evidence?: Json; deliveryId?: string; errorCode?: string; result?: Json };
@@ -258,7 +258,7 @@ export class LongTaskRuntime implements RunCommands {
     // 旧 STOPPING 尚无 stopAt，首次补发沿用原调度时刻，之后重试不得漂移。
     const at = typeof d.stopAt === "number" ? d.stopAt : row.dueAt;
     try {
-      await this.host.seal?.(scope,reason);
+      await this.host.seal?.(scope,reason,typeof d.errMsg === 'string' ? d.errMsg : undefined);
       if (nonempty(d.wait?.waitId)) await this.host.revoke(scope,d.wait.waitId);
     } catch (error) {
       if (error instanceof Error && error.message === "ALREADY_COMMITTED") {
@@ -324,7 +324,10 @@ export class LongTaskRuntime implements RunCommands {
       ? { ...(safeProgress.plan ? { plan: safeProgress.plan } : {}), ...(safeProgress.todo ? { todo: safeProgress.todo } : {}),
           ...(out.progress == null ? { ...current, ...checkpoint } : current) }
       : current;
-    const work = {tasks,progress,safeProgress,processed,userReply:undefined,wakeReason:undefined,output:out};
+    // Agent 返回的 errMsg 原样接收（任何决策/终止原因都可用），不脱敏、不改写、不截断。
+    const errMsg = typeof out.errMsg === 'string' ? out.errMsg : undefined;
+    const work = {tasks,progress,safeProgress,processed,userReply:undefined,wakeReason:undefined,output:out,
+      ...(errMsg !== undefined ? {errMsg} : {})};
     if (out.action === "WAIT" && obj(out.wait)) {
       const wait = out.wait;
       const draftError = waitDraftError(wait, tasks);
@@ -439,8 +442,9 @@ export class LongTaskRuntime implements RunCommands {
       if (!fresh || fresh.status !== 'RUNNING' || fresh.inFlight !== true ||
           fresh.revision !== row.revision || fresh.claim !== row.claim ||
           fresh.owner !== row.owner || fresh.attemptId !== row.attemptId) return;
+      const errMsg = fresh.tracking?.errMsg;
       if (fresh.tracking?.operations.length) {
-        if (await this.beginCheck(scope,fresh,code)) return;
+        if (await this.beginCheck(scope,fresh,code,errMsg)) return;
         continue;
       }
       if (code === 'CATALOG_UNAVAILABLE') {
@@ -454,7 +458,7 @@ export class LongTaskRuntime implements RunCommands {
       const trace: Trace | undefined = code === 'CATALOG_UNAVAILABLE' ? { module: 'executor', method: 'createTurnExecutor', phase: 'CATALOG', taskIds: [] }
         : code === 'TURN_CLOSE_UNCONFIRMED' ? { module: 'executor', method: 'createTurnExecutor', phase: 'TURN_CLOSE', taskIds: [] }
         : fresh.tracking?.trace ?? { module: 'runtime', method: 'execute', phase: 'RUNTIME', taskIds: [] };
-      try { await this.stop(scope,fresh,code,{trace}); return; }
+      try { await this.stop(scope,fresh,code,{trace, ...(errMsg !== undefined ? {errMsg} : {})}); return; }
       catch (error) {
         if (!(error instanceof Error) || error.message !== 'UNAVAILABLE') throw error;
       }
@@ -463,10 +467,11 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   /** 冻结同一轮次的原操作集合，仅查宿主，不再派发原操作。 */
-  private async beginCheck(scope: Scope, row: Row, code: string) {
+  private async beginCheck(scope: Scope, row: Row, code: string, errMsg?: string) {
     const now = await this.store.now(scope);
     const checking = row.tracking!;
-    return this.move(scope,row,"CHECKING",now,{checking,trace:checking.trace,checkReason:code,lookupErrors:0});
+    return this.move(scope,row,"CHECKING",now,{checking,trace:checking.trace,checkReason:code,lookupErrors:0,
+      ...(errMsg !== undefined ? {errMsg} : {})});
   }
 
   /** 仅回灌逐项验证的终态事实；未受理、查无任务和未确认操作不冒充执行成功。 */
@@ -528,7 +533,7 @@ export class LongTaskRuntime implements RunCommands {
       try {
         const { event, scope } = entry;
         const retrySeal = async () => {
-          await this.host.seal?.(scope,event.errorCode ?? "CANCELLED");
+          await this.host.seal?.(scope,event.errorCode ?? "CANCELLED", event.errMsg);
           if (event.waitId) await this.host.revoke(scope,event.waitId);
         };
         if (event.verifySealFirst) await retrySeal();
