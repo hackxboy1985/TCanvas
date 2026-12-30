@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Json } from './long-task-types.js';
+import { withoutPreviousConfirmation } from './long-task-confirmation.js';
 
 /** 仅接收计量代理签发的单源请求错误；额外诊断、供应商文案和未知参数不进入模型。 */
 const rejection = z.object({
@@ -26,7 +27,8 @@ const resume = '模型输入超限不代表业务失败，不新增授权或计�
 /** 只去掉画布正文，原有用户约束、后续助手消息及配对回执不变。 */
 export function withoutFlow(messages: Json[], task: Json, contextRefs: Json, source: Json, errors: ModelErrors, progress: Json): Json[] {
   const { flow, ...continuation } = source;
-  return [messages[0], { role: 'user', content: JSON.stringify({ ...task, contextRefs, continuation }) }, ...messages.slice(2),
+  return [messages[0], { role: 'user', content: JSON.stringify({ ...task, contextRefs,
+    continuation: withoutPreviousConfirmation(continuation) }) }, ...messages.slice(2),
     { role: 'user', content: JSON.stringify({ ...errors, progress, instruction: '已省略 continuation.flow 画布正文。' + resume }) }];
 }
 

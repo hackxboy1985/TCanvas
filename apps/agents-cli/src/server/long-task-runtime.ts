@@ -4,6 +4,7 @@ import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
 import { CommittedDelivery, failureCode, outcome, stopTrace, type Outcome } from "./long-task-stop.js";
 import { inspectOperations, type Trace, type Tracking, type Operation } from "./long-task-operations.js";
+import { confirmationIssue, confirmationLog } from "./long-task-confirmation.js";
 
 type Config = { owner: string; leaseMs: number; retryMs: number; batch: number; maxTurns?: number; maxSteps?: number };
 type Fact = { taskId: string; factId: string; eventId: string; fact: Json };
@@ -311,9 +312,13 @@ export class LongTaskRuntime implements RunCommands {
     // 纠偏必须在同一次执行的预算内完成；模型自报、旧轮回执均不能授权失败或另起一轮。
     if (out.action === "FAIL" && (!nonempty(row.attemptId) || result.failRetryAttemptId !== row.attemptId))
       throw new Error("INVALID_DECISION");
-    const ids = out.processedEventIds ?? [];
-    if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !delivered.includes(id)))
+    const confirmation = confirmationIssue(out.processedEventIds, delivered);
+    if (confirmation) {
+      console.error("LONG_TASK_INVALID_CONFIRMATION", confirmationLog(scope.runId, out.action,
+        delivered, out.processedEventIds, confirmation));
       throw new Error("INVALID_CONFIRMATION");
+    }
+    const ids = Array.isArray(out.processedEventIds) ? out.processedEventIds as string[] : [];
     const processed = [...d.processed,...ids];
     const tasks = [...new Set([...d.tasks,...result.taskIds])];
     const checkpoint = row.tracking?.safeProgress;
