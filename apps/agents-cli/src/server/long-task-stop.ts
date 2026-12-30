@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { Row, Scope } from './long-task-types.js';
 import type { Trace } from './long-task-operations.js';
+import { safeContext, failureContext } from './long-task-review-context.js';
+import { matchesReviewDetail, validIssue, validReviewFormat } from './long-task-failure-review.js';
+
+/** 复核纠偏额度耗尽时的统一停止码。 */
+export const failReviewInvalid = 'FAIL_REVIEW_INVALID';
 
 /** 封权回包已明确交付；只允许据同号、已验收的真实结果恢复成功。 */
 export class CommittedDelivery extends Error {
@@ -14,7 +19,7 @@ const deterministic = new Set([
   'STEP_LIMIT', 'TURN_LIMIT', 'DEADLINE', 'MODEL_INPUT_LIMIT',
   'INVALID_MODEL_BUDGET', 'INVALID_LIMITS', 'TOOL_LIMIT', 'TOOL_DENIED',
   'INVALID_TOOL_ARGS', 'INVALID_TOOL_CALL', 'INVALID_TURN', 'INVALID_GRANT',
-  'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION', 'FAIL_REVIEW_INVALID',
+  'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION', failReviewInvalid,
   'INVALID_WAIT', 'INVALID_TIMER', 'INVALID_ENVELOPE', 'INVALID_COMPLETION',
   'RESPONSE_LIMIT', 'TRUNCATED', 'CONTENT_FILTER', 'MODEL_UNAVAILABLE',
   'CATALOG_UNAVAILABLE',
@@ -40,15 +45,32 @@ export function stopId(scope: Scope, reason: string) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
+/** 对状态查询和停止回调按最终原因做相同投影，不修改原始追踪或待核对记录。 */
+export function stopTrace(trace: Trace | undefined, reason: unknown): Trace | undefined {
+  if (!trace) return;
+  const visible = { ...trace };
+  if (reason !== failReviewInvalid || !validIssue(visible.reviewIssue)) delete visible.reviewIssue;
+  const context = visible.reviewIssue && safeContext(visible.reviewContext);
+  if (!context || !(visible.reviewContextSource === 'LAST_RECEIPT' ||
+      (visible.reviewContextSource === 'MATCHED' && failureContext(context)))) {
+    delete visible.reviewContext;
+    delete visible.reviewContextSource;
+  } else visible.reviewContext = context;
+  if (!matchesReviewDetail(visible.reviewIssue, visible.reviewDetail)) delete visible.reviewDetail;
+  if (!validReviewFormat(visible.reviewDetail, visible.reviewField, visible.reviewRule)) {
+    delete visible.reviewField;
+    delete visible.reviewRule;
+  }
+  return visible;
+}
+
 /** 仅投影安全的运行身份和枚举码；取消不是错误，未决操作须保留真实尝试身份。 */
 export function outcome(scope: Scope, row: Row, reason: string, at: number): Outcome {
   const { sessionId } = row.data;
   if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(at)) throw new Error('INVALID_STOP');
   const cancelled = reason === 'CANCELLED';
   if (!cancelled && reason !== 'AGENT_FAILED' && !deterministic.has(reason)) throw new Error('INVALID_STOP');
-  // 取消、截止等可能抢占复审停止，须按最终原因投影，不能让旧诊断导致宿主拒收。
-  const trace = row.data.trace ? { ...row.data.trace as Trace } : undefined;
-  if (trace && reason !== 'FAIL_REVIEW_INVALID') delete trace.reviewIssue;
+  const trace = stopTrace(row.data.trace as Trace | undefined, reason);
   return { sessionId, attemptId: row.attemptId || null, claimVersion: row.claim, at, runId: scope.runId,
     status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
     eventId: stopId(scope, reason), trace };

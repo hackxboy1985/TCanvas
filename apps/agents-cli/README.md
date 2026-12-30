@@ -353,7 +353,7 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
 
 ## 原生长任务 HTTP 路由（同实例，Lens 默认开启）
 
-**Lens 计量模型（未发布）**：CLI 仍按目录主模型发起请求。Lens 选择实际模型并原样转发上游响应正文；CLI 不比较响应与目录中的模型名，仍严格校验 `usage`。CLI 不重放模型请求。
+**Lens 计量模型（未发布）**：CLI 仍按目录主模型发起请求。Lens 选择实际模型并原样转发上游成功响应正文；CLI 不比较响应与目录中的模型名，仍严格校验 `usage`。CLI 不原样重发被拒绝的模型请求。
 
 先部署新版 `agents-cli` 镜像，再发布 Java 计量代理。旧镜像的 `fetch` 默认只等 300 秒响应头，可能在最后一个候选源返回前中断请求。新版调整模型请求的传输方式，CLI 单次请求的显式总时限（`timeoutMs`，默认 600 秒）不变。
 
@@ -363,7 +363,14 @@ Java 每次成功返回 `X-Long-Task-Route`（64 位小写十六进制指纹，�
 
 仅建连 I/O 失败、等待响应头或读取正文超时、上游返回 HTTP 401、403、404、429、5xx，或 HTTP 400 明确表明模型或工具协议不兼容时才切换。普通参数错误和未知 400 不切换。代理仅记录脱敏分类，不记录上游错误原文。Java 计量代理为非流式后台长任务的每个源独立计时（`LENS_LONG_TASK_SOURCE_TIMEOUT_MS`，默认 `120000` 毫秒），完整缓冲成功响应后才交给 CLI。超时切源可能重复计费；请求发出后非超时断连、正文截断或超限不重发。
 
-计量代理最终返回 HTTP 非 2xx 时，CLI 应在日志中记录脱敏诊断，对外仍报 `MODEL_UNAVAILABLE`。这是模型请求失败，不触发下述只读工具查询重试。
+### 计量模型拒绝后的同轮决策（未发布）
+
+- 仅接受代理 HTTP 502 中 `error.type=canvas_agent_llm_proxy_error`、数字 `error.upstreamStatus=400` 及 `error.reasonCode` 为 `CONTEXT_LENGTH_EXCEEDED`、`TOKEN_LIMIT`、`INVALID_REQUEST`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY` 的结构。可选 `error.param` 必须精确匹配 `model`、`messages`、`tools`、`tool_call_id`、`reasoning_content`、`max_tokens`、`temperature`、`top_p`、`stream`。不从错误文案推断，不回传原文。其他非 2xx 记录脱敏诊断并报 `MODEL_UNAVAILABLE`，不触发下述只读工具查询重试。
+- 以最后一次上游拒绝为准：即使先切过源，最后遇到不可切源的上下文超限、普通参数错误或未知 400，仍由 CLI 将 `modelError`、任务和操作引用放入同轮临时精简上下文，让 Agent 决策。策略、鉴权、额度与可切源错误耗尽除外。若仅本地超出 `maxInputBytes`，`modelError.reasonCode` 为 `MODEL_INPUT_LIMIT`，不标上游 400。若回灌上游 400 时又超出本地上限，去掉工具定义后能发出的请求保留原 `modelError`，另附 `localError.reasonCode=MODEL_INPUT_LIMIT`。
+- 首次精简保留当前可用工具。若再次被拒且自上次精简后没有新增操作事实（缓存重放、非法决策均不算），最多再尝试一次不带工具的决策。无进一步精简空间或额度耗尽时，上游拒绝报 `MODEL_UNAVAILABLE`，本地超限报 `MODEL_INPUT_LIMIT`；超限请求不发出。
+- 模型纠偏后重放本轮写入缓存时，只给模型带 `replayed: true` 的结构化摘要，不带 `failBlocker`，不能作为新的复审证据；历史事件仍按原规则上报。
+- `LONG_TASK_MODEL_HTTP_ERROR` 记录脱敏诊断。`httpStatus` 是代理状态；只有通过结构校验的 `upstreamStatus`、`reasonCode`、`param` 才作为上游事实。CLI 自己读不到代理错误体时，即使诊断是 `UNREADABLE_ERROR_BODY`，也不能回灌。
+- 不原样重发请求，不写入持久会话，不自动重派工具。每轮此类纠偏最多 3 次，计入共享的 100 次纠偏额度。沿用原鉴权、路由、计量、步数、截止和取消限制，保留工具禁用状态及写入防重；模型错误不是业务回执或失败复审证据。
 
 ### 2026-12-26：参数重写与失败复审
 
@@ -382,6 +389,10 @@ CLI 的 `INVALID_TOOL_ARGS` 表示整批参数解析失败，可按 `position`�
 宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
 
 严格复核每次退回都会写 `LONG_TASK_FAIL_REVIEW_REJECTED`。按 `runId` 和领取版本 `claimVersion` 检索，用 `modelNumber`、已用纠偏次数 `failureRetries`、候选数 `candidateCount`、`issue`、`detail` 和 `exhausted` 还原顺序。`FIRST_FAIL` 是首次例行退回，不等于终态。再次退回会向模型反馈具体校验问题，区分没有可用候选与引用不匹配；不记录模型正文、证据文本或原始回执。仅以宿主终态审计判定整单结果，不从拒绝日志推断业务失败。 超出纠偏提示长度时只省略完整候选并明示数量，不截断操作编号，不修改实际校验集合。
+
+严格复核因 `FAIL_REVIEW_INVALID` 停止时，CLI 日志中的最后一次 `detail` 与终态事件 `reviewDetail` 对应。仅当 Lens 本轮目录明确声明 `reviewDetailSupported: true` 才在原 `FRAMEWORK_STOP` 事件中附带该枚举；旧目录仍只传 `reviewIssue`。Lens 校验细分原因与所属类别后保存在原审计正文，仅管理员查看。首次例行退回、取消、截止、其他终态不附带拒绝细节，不上传被拒的模型正文。
+
+当 CLI 开轮发送 `reviewContextSupported: true` 且宿主返回 `reviewContextRequired: true`，`failReview.context` 必须逐字段复用本批最新合格回执的 `data.reviewContext`，不接受仅以 `NO_READ_TOOL` 结案。工具顺序用 `reviewStep` 与回执步骤对齐。工具、节点、任务、状态和具体业务码由宿主回执提供，不能从模型描述猜测。业务流程不是固定枚举；新协议只要求模型依据实际计划在 `failReview.workflow` 自由报告受阻环节，不作为回执真假判定或固定分类查表依据。可重试或未确认的操作须打回 Agent 分析，不自动重派。终态用 `MATCHED` 区分核实过的候选与仅作定位的 `LAST_RECEIPT`；没有匹配证据不代表节点失败。格式错误使用 `reviewField` 与 `reviewRule` 定位，不等同于素材审核。素材 HTTPS 引用在摘要中归一化，原始回执不因此改写。先升级所有 Lens 回调节点再升级 CLI。
 
 Lens 的远程工具拒绝、媒体终态失败、拆镜回执缺失及查询异常是不同事实；查询成功不代表生成成功。角色图原位限制来自宿主 V29 技能脚本，不是 CLI 新增的重提能力。
 
@@ -428,7 +439,7 @@ Lens 模式默认开启且零新增必填配置：复用已有 `AGENTS_API_BASE_
 - Lens 后台手动唤醒：任务本人通过 `POST /api/lens/long-tasks/{runId}/recover` 请求续跑已到期的 `FAILED / DEADLINE` 任务。Lens 按通用设置（默认 30 分钟）计算新期限；续跑可能产生额外费用。
 - CLI 恢复：`PUT /internal/background-long/{newRunId}` 的 start 可显式带 `recoveryOf`=旧 CLI runId。CLI 校验旧 run 存在且 status=FAILED、scopeRef/goal/inputRefs/entryRef/toolSetRef/locale/limits/expectedDelivery 相同。新 `deadlineAt` 必须在未来；只有旧 run 的 `errorCode=DEADLINE` 且存储时钟已到旧截止时间时，才允许延长，否则不得晚于旧截止时间。已用轮数达到 `maxTurns` 时拒绝恢复（`TURN_LIMIT`）。新 runId 必须=sha256(JSON.stringify(["canvas-recovery",providerId,tenantId,oldRunId])).slice(0,32)，requestId 必须="recover-"+newRunId；并继承旧 claim（累计预算不重置）。新 run 的 sessionId 沿用旧逻辑会话（正常首次执行时 sessionId=runId）。旧 run 终态不改，新 state 的 tasks/facts/processed/receipts 为空，不复制旧授权/已处理事件/output。同 newRunId+同 body 重投按 digest 幂等；不同 body 为 CONFLICT。
 - `operationId = SHA-256(JSON.stringify([providerId, tenantId, sessionId, scopeRef, toolName, args]))`（对象键递归排序、数组保序）；使用稳定 sessionId 而不是 runId，恢复后换 runId、同 sessionId+同工具+同参数仍得到同一个 operationId，宿主可依此重放原已受理回执而不重复派发。
-- `continuation` 包含 `progress`、`events`、`deliveredEventIds`、`taskIds`、`remainingTaskIds`、`unknownTaskIds`、`wakeReason`、`userReply`、`missingCriteria`、`output`；WAIT 决策的公开 `output` 会保存并带入下一轮（同时清 userReply/wakeReason，未确认事件仍用 pending，不提前写 processed）。非法决策回灌纠正独立计数最多 100 次（首次错误后额外 100 次，不受 maxSteps/末步截断；普通模型决策上限仍为 maxSteps），遵守截止/取消/signal 与权限，纠错轮不下发 tools 且即使输出 tool_calls 也拒绝派发；诊断日志只记类型/length/action、不记原文。计费最坏上界按 `maxTurns × (maxSteps + 100) × maxCallCostMicros ≤ maxRunCostMicros` 校验（不满足即 INVALID_MODEL_BUDGET）；循环每次请求前显式 signal.throwIfAborted，maxInputBytes 仍按累积 body 检查。
+- `continuation` 包含 `progress`、`events`、`deliveredEventIds`、`taskIds`、`remainingTaskIds`、`unknownTaskIds`、`wakeReason`、`userReply`、`missingCriteria`、`output`；WAIT 决策的公开 `output` 会保存并带入下一轮（同时清 userReply/wakeReason，未确认事件仍用 pending，不提前写 processed）。每轮纠偏共享 100 次额度（含模型请求拒绝和非法决策纠偏；普通决策仍受 maxSteps 限制），遵守截止/取消/signal 与权限，非法文本决策纠错轮不下发 tools 且即使输出 tool_calls 也拒绝派发；诊断日志只记类型/length/action、不记原文。计费最坏上界按 `maxTurns × (maxSteps + 100) × maxCallCostMicros ≤ maxRunCostMicros` 校验（不满足即 INVALID_MODEL_BUDGET）；循环每次请求前显式 signal.throwIfAborted，maxInputBytes 仍按每次实际发出的完整 body 检查。
 
 - WAIT 决策强约束：必须顶层 `wait` 对象（只在 `progress` 里写 wait/waiting 文本不能替代）；业务等待 `mode` 仅 ALL（等所列 taskIds 全部终态）或 ANY（任一终态），`taskIds` 必须是非空、无重复、已受理的真实 taskId（只能来自工具回执 `data.tasks` 或 `continuation.taskIds`，不能是节点/事件编号），`timeoutSeconds` 必须是正整数且实际到期取整单 deadline 的较小值；纯定时用独立契约 `wait:{mode:"TIMER",timeoutSeconds:60}` 且不得带 taskIds；不新造字段。合法业务示例：`{"action":"WAIT","wait":{"mode":"ANY","taskIds":["<真实已受理taskId>"],"timeoutSeconds":120},"processedEventIds":[],"progress":{}}`。提交前按模式自检（业务等待 mode=ALL/ANY 要 mode/taskIds/timeoutSeconds 齐全合法；TIMER 只 mode/timeoutSeconds 且不得带 taskIds）；不合法只回灌文字纠错（不再调用/派发工具），反馈含可执行示例与范围。
 - 历史 UNKNOWN 受控核对恢复（新任务不再产生该状态）：`POST /internal/background-long/{runId}/reconcile`，正文必须恰好 `{commandId, expectedRevision, attemptId}`（多/少字段 INVALID_RECONCILE）。仅当 row.status=UNKNOWN、errorCode=TURN_OUTCOME_UNKNOWN、row.revision===expectedRevision、row.attemptId===attemptId、now<deadline、claim<maxTurns 才允许原子 CAS→READY（revision+1、dueAt=now、清 errorCode，state 记 reconcile）；下一次领取 claim 自动 +1，旧 claim 不得继续。宿主必须先核实原执行已关轮、ledger 无 dispatch/delivery、回执齐全、未过期且本轮无派发；旧 commandId/expectedRevision 的核对不能重启后续 UNKNOWN（同 commandId+expectedRevision 的并发/重试幂等，当前又是 UNKNOWN 时 CONFLICT）。GET view 暴露 claim 与 attemptId（异常轮绑定用）。

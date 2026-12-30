@@ -1,8 +1,13 @@
 import type { Json } from './long-task-types.js';
+import type { ReviewContext, ContextSource } from './long-task-review-context.js';
+import type { ReviewField, ReviewRule } from './long-task-events.js';
+import type { ReviewDetail } from './long-task-failure-review.js';
 
 export type Phase = 'TOOL_DISPATCH' | 'TOOL_RECEIPT' | 'SESSION_EVENT' | 'MODEL' | 'RUNTIME' | 'CATALOG' | 'DELIVERY' | 'TURN_CLOSE';
 export type ReviewIssue = 'MISSING_FIELDS' | 'INVALID_EVIDENCE' | 'UNSAFE_CONTENT' | 'NO_CONFIRMED_FACT';
-export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
+export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; reviewDetail?: ReviewDetail;
+  reviewField?: ReviewField; reviewRule?: ReviewRule;
+  reviewContext?: ReviewContext; reviewContextSource?: ContextSource; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
 export type Operation = { tool: string; operationId: string; callId: string; taskIds: string[]; userTaskId?: string };
 export type Tracking = { trace: Trace; operations: Operation[] };
 export type TaskState = 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';

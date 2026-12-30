@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult, WaitReason } from "./long-task-types.js";
 import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
-import { CommittedDelivery, failureCode, outcome, type Outcome } from "./long-task-stop.js";
+import { CommittedDelivery, failureCode, outcome, stopTrace, type Outcome } from "./long-task-stop.js";
 import { inspectOperations, type Trace, type Tracking, type Operation } from "./long-task-operations.js";
 
 type Config = { owner: string; leaseMs: number; retryMs: number; batch: number; maxTurns?: number; maxSteps?: number };
@@ -74,9 +74,10 @@ export class LongTaskRuntime implements RunCommands {
 
   private view(scope: Scope, row: Row): Json {
     const d = state(row);
+    const errorCode = row.status === "STOPPING" && d.stopReason !== "CANCELLED" ? d.stopReason : d.errorCode;
     return { runId: scope.runId, sessionId: d.sessionId, status: row.status, revision: row.revision, claim: row.claim,
-      attemptId: row.attemptId, trace: d.trace, sealPending: d.sealPending, waitReason: waitReason(row),
-      errorCode: row.status === "STOPPING" && d.stopReason !== "CANCELLED" ? d.stopReason : d.errorCode,
+      attemptId: row.attemptId, trace: stopTrace(d.trace, errorCode), sealPending: d.sealPending, waitReason: waitReason(row),
+      errorCode,
       result: row.status === "SUCCESS" ? d.result : undefined };
   }
 
@@ -242,8 +243,10 @@ export class LongTaskRuntime implements RunCommands {
   /** 先持久化停止意图，再撤销宿主授权，断网可由其它副本继续。 */
   private async stop(scope: Scope, row: Row, reason: string, changes: Json = {}) {
     const at = await this.store.now(scope);
-    const trace = row.tracking?.trace ?? state(row).trace ?? { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] };
-    const next = await this.move(scope,row,"STOPPING",at,{trace,...changes,stopReason:reason,stopAt:at,errorCode:undefined});
+    // 取消、截止或查账失败都可能抢占复核，写入停止快照前就要清除已失效的诊断。
+    const trace: Trace = (changes.trace as Trace | undefined) ?? row.tracking?.trace ?? state(row).trace ??
+      { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] };
+    const next = await this.move(scope,row,"STOPPING",at,{...changes,trace:stopTrace(trace,reason),stopReason:reason,stopAt:at,errorCode:undefined});
     if (!next) throw new Error("UNAVAILABLE");
     await this.finishStop(scope,next);
   }

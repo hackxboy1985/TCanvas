@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FailureReview } from './long-task-failure-review.js';
+import { receiptContext } from './long-task-review-context.js';
 import type { Json } from './long-task-types.js';
 
 const op = 'a'.repeat(64);
@@ -98,6 +99,124 @@ for (const count of [15, 32]) {
     assert.ok(fr.decision(fail(review(facts.at(-1))), first, []));
   });
 }
+
+test('同批可重试或未确认的回执阻断已匹配候选，下一批重新取证后才能引用', () => {
+  const context = { step: 1, tool: taskTool, status: 'FAILED', taskId: '42', nodeId: '112', errorCode: 'CONTENT_REJECTED' } as const;
+  const data = taskData({ tasks: [{ taskId: '42', status: 'FAILED' }], reviewContext: context });
+  const content = JSON.stringify({ taskId: '42', status: 'FAILED', pending: false });
+  for (const marker of [{ retryable: true }, { unconfirmed: true }]) {
+    const strict = new FailureReview(true, true);
+    strict.begin(true);
+    strict.record(content, data, taskTool, true, context);
+    strict.record(content, { ...data, ...marker, operationId: 'b'.repeat(64) }, taskTool, true, { ...context, step: 2 });
+    assert.equal(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []), undefined);
+    assert.equal(strict.location.reviewContextSource, 'LAST_RECEIPT');
+    assert.equal(strict.location.reviewContext?.step, 2);
+    strict.begin(true);
+    strict.record(content, data, taskTool, true, context);
+    assert.ok(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []));
+    assert.equal(strict.location.reviewContextSource, 'MATCHED');
+    assert.doesNotMatch(strict.instruction(), /回执明确可重试/u);
+  }
+});
+
+test('新协议按真实校验规则定位摘要字段；同批成功回执缺少上下文也清空候选', () => {
+  const strict = new FailureReview(true, true);
+  const context = { step: 1, tool: taskTool, status: 'FAILED', taskId: '42', nodeId: '112', errorCode: 'CONTENT_REJECTED' } as const;
+  strict.begin(true);
+  strict.record(JSON.stringify({ taskId: '42', status: 'FAILED', pending: false }),
+    taskData({ tasks: [{ taskId: '42', status: 'FAILED' }], reviewContext: context }), taskTool, true, context);
+  for (const [value, rule] of [['', 'EMPTY'], ['字'.repeat(201), 'TOO_LONG'], ['首行\n次行', 'MULTILINE'],
+    ['查询 gycanvas_free_task_get', 'RESERVED_FORMAT'], ['调用 tapcanvas_project_read', 'RESERVED_FORMAT'],
+    ['http://host.invalid', 'LINK'], ['口令', 'CREDENTIAL'], ['参数{}', 'RESERVED_FORMAT'], [' 前置空格', 'OTHER_FORMAT']]) {
+    assert.equal(strict.decision(fail(review({ context, evidence: value })), first, ['口令']), undefined);
+    assert.deepEqual(strict.format, { reviewField: 'evidence', reviewRule: rule });
+  }
+  assert.ok(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []));
+  assert.equal(strict.format, undefined);
+  strict.record(JSON.stringify({ status: 'SUCCESS' }), { operationId: 'b'.repeat(64), kind: 'RESULT', tasks: [] }, taskTool, true);
+  assert.equal(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []), undefined);
+  assert.equal(strict.detail, 'NO_FAILURE_RECEIPT');
+  assert.equal(strict.location.reviewContextSource, 'LAST_RECEIPT');
+});
+
+test('业务环节自由填写且只随已采纳的复核发出，不替代真实定位，也不按环节猜测节点', () => {
+  const strict = new FailureReview(true, true);
+  const context = { step: 1, tool: taskTool, status: 'FAILED', taskId: '42', errorCode: 'CONTENT_REJECTED' } as const;
+  const receipt = taskData({ tasks: [{ taskId: '42', status: 'FAILED' }], reviewContext: context });
+  strict.begin(true);
+  strict.record(JSON.stringify({ taskId: '42', status: 'FAILED', pending: false }), receipt, taskTool, true,
+    receiptContext(receipt, taskTool, 1, []));
+  for (const workflow of [undefined, '', ' ', '字'.repeat(201), taskTool, '分行\n说明', '包含测试凭据', 'https://host.invalid']) {
+    assert.equal(strict.decision(fail(review({ context, workflow })), first, ['测试凭据']), undefined);
+    assert.equal(strict.detail, 'MISSING_WORKFLOW');
+    assert.equal(strict.issue, 'MISSING_FIELDS');
+    assert.match(strict.instruction(), /failReview[.]workflow.*同轮计划/u);
+    assert.deepEqual(strict.location, { reviewContext: context, reviewContextSource: 'MATCHED' });
+    assert.doesNotMatch(JSON.stringify(strict.diagnostic), /测试凭据|分行|workflow/u);
+  }
+  for (const workflow of ['逐帧确认片尾字幕入点', '校对色样', '字'.repeat(200)]) {
+    const decision = fail(review({ context, workflow }));
+    assert.deepEqual(strict.decision(decision, first, []), decision);
+    assert.ok(!JSON.stringify(strict.diagnostic).includes(workflow));
+  }
+});
+
+test('动态工具的同步拒绝只认本轮宿主签发；标识有界且不接受链接、空白与控制字符', () => {
+  const tool = 'Confirm-Clip_Review';
+  const context = { step: 2, tool, status: 'REJECTED', nodeId: '场记.甲#2', errorCode: 'TOOL_ACCESS_DENIED' };
+  const receipt = { kind: 'REJECTED', operationId: op, tasks: [], failBlocker: 'AUTHORIZATION', reviewContext: context };
+  for (const nodeId of ['', '节点 一', '换行\n', 'a\u200fb', '\ud800', '字'.repeat(257), 'https://example.invalid']) {
+    assert.equal(receiptContext({ ...receipt, reviewContext: { ...context, nodeId } }, tool, 2, []), undefined);
+  }
+  const strict = new FailureReview(false, true);
+  strict.begin(false);
+  strict.record('{}', receipt, tool, false, receiptContext(receipt, tool, 2, []));
+  const reference = { source: 'REJECTED', blocker: 'AUTHORIZATION', context };
+  assert.equal(strict.decision(fail(review({ ...reference, workflow: tool })), first, []), undefined);
+  assert.equal(strict.detail, 'MISSING_WORKFLOW');
+  const decision = fail(review({ ...reference, workflow: '终版字幕逐句核对' }));
+  assert.deepEqual(strict.decision(decision, first, []), decision);
+  strict.begin(false);
+  strict.record('{}', { ...receipt, failBlocker: undefined }, tool, false, receiptContext(receipt, tool, 2, []));
+  assert.equal(strict.decision(decision, first, []), undefined);
+  assert.equal(strict.detail, 'NO_FAILURE_RECEIPT');
+});
+
+test('新协议不采纳无回执、无定位、无错误码或从其他步骤复制的失败', () => {
+  const strict = new FailureReview(false, true);
+  assert.equal(strict.decision(fail(noRead), first, []), undefined);
+  assert.equal(strict.detail, 'NO_FAILURE_RECEIPT');
+  assert.deepEqual(strict.location, {});
+  const context = { step: 2, tool: taskTool, status: 'FAILED', taskId: '42', nodeId: '112', errorCode: 'CONTENT_REJECTED' };
+  const receipt = taskData({ tasks: [{ taskId: '42', status: 'FAILED' }] });
+  const content = JSON.stringify({ taskId: '42', status: 'FAILED', pending: false });
+  for (const changes of [{ tool: 'gycanvas_other' }, { step: 1 }, { step: '2' }, { nodeId: 'secret' }, { taskId: '43' },
+    { nodeId: 'https://host.invalid' }, { text: '私密' }, { errorCode: '任意正文' }, { workflow: 'OTHER' }]) {
+    assert.equal(receiptContext({ ...receipt, reviewContext: { ...context, ...changes } }, taskTool, 2, ['secret']), undefined);
+  }
+  for (const changes of [{ errorCode: undefined }, { errorCode: 'UNKNOWN' }, { errorCode: 'FAILED' }]) {
+    const data = { ...receipt, reviewContext: { ...context, ...changes } };
+    strict.begin(true);
+    strict.record(content, data, taskTool, true, receiptContext(data, taskTool, 2, []));
+    assert.equal(strict.decision(fail(review({ context: data.reviewContext })), first, []), undefined);
+    assert.equal(strict.detail, 'NO_FAILURE_RECEIPT');
+    assert.equal(strict.location.reviewContextSource, 'LAST_RECEIPT');
+  }
+  const data = { ...receipt, reviewContext: context };
+  strict.begin(true);
+  strict.record(content, data, taskTool, true, receiptContext(data, taskTool, 2, []));
+  for (const mismatch of [{ ...context, extra: '私密' }, { ...context, taskId: 42 }, { ...context, step: 1 }]) {
+    assert.equal(strict.decision(fail(review({ context: mismatch })), first, []), undefined);
+    assert.equal(strict.detail, 'CONTEXT_MISMATCH');
+    assert.deepEqual(strict.location, { reviewContext: context, reviewContextSource: 'LAST_RECEIPT' });
+  }
+  assert.ok(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []));
+  strict.begin(true);
+  assert.equal(strict.decision(fail(review({ context, workflow: '核对台词与音效入点' })), first, []), undefined);
+  assert.equal(strict.detail, 'NO_FAILURE_RECEIPT');
+  assert.match(strict.instruction(), /仅供定位，不能证明失败/u);
+});
 
 test('复审被拒的 issue 分为缺字段、不安全文本、无效证据与无确认事实', () => {
   const fr = new FailureReview(true);

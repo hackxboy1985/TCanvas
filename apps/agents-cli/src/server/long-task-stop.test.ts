@@ -29,11 +29,52 @@ test('取消和截止抢占复审时不外发旧诊断，不修改原追踪', as
   await a.start(scope, args);
   const row = await store.load(scope);
   assert.ok(row);
-  row.data.trace = { phase: 'MODEL', taskIds: [], reviewIssue: 'MISSING_FIELDS' };
+  const trace = { phase: 'MODEL', taskIds: [], reviewIssue: 'MISSING_FIELDS' };
+  row.data.trace = { ...trace, reviewIssue: '非法历史正文', reviewDetail: 'MISSING_REVIEW' };
+  assert.deepEqual(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace, { phase: 'MODEL', taskIds: [] });
+  const unsafe = { ...trace, reviewIssue: 'UNSAFE_CONTENT', reviewDetail: 'UNSAFE_REASON' };
+  for (const invalid of [{ reviewField: 'gap', reviewRule: 'LINK' }, { reviewField: 'reason', reviewRule: '任意正文' }, { reviewRule: 'EMPTY' }]) {
+    row.data.trace = { ...unsafe, ...invalid };
+    assert.deepEqual(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace, unsafe);
+  }
+  row.data.trace = { ...trace, reviewDetail: 'MISSING_REVIEW' };
   for (const reason of ['CANCELLED', 'DEADLINE', 'SESSION_EVENT_FAILED']) {
     assert.deepEqual(outcome(scope, row, reason, 1).trace, { phase: 'MODEL', taskIds: [] });
   }
-  assert.equal(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace?.reviewIssue, 'MISSING_FIELDS');
+  assert.deepEqual(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace, { ...trace, reviewDetail: 'MISSING_REVIEW' });
+  for (const reviewDetail of [undefined, 'UNSAFE_REASON', 'FIRST_FAIL', 'constructor', '用户机密', ['MISSING_REVIEW']]) {
+    row.data.trace = { ...trace, reviewDetail };
+    assert.deepEqual(outcome(scope, row, 'FAIL_REVIEW_INVALID', 1).trace, trace);
+  }
+});
+
+test('复核耗尽被取消或其他错误抢占时，停止重试快照、状态查询和回调一致', async () => {
+  for (const reason of ['CANCELLED', 'SESSION_EVENT_FAILED', 'FAIL_REVIEW_INVALID']) {
+    const { a, store, host, unknowns } = fixture(reason);
+    const trace = { phase: 'MODEL' as const, taskIds: [] };
+    const review = { ...trace, reviewIssue: 'MISSING_FIELDS', reviewDetail: 'MISSING_REVIEW',
+      reviewContext: { step: 2, tool: 'gycanvas_free_task_get', status: 'SUCCESS', nodeId: '112', taskId: '42' },
+      reviewContextSource: 'LAST_RECEIPT' } as const;
+    const expected = reason === 'FAIL_REVIEW_INVALID' ? review : trace;
+    host.execute = async input => {
+      await input.track!({ trace: review, operations: [] });
+      if (reason === 'CANCELLED') await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+      throw new Error(reason);
+    };
+    host.seal = async () => { throw new Error('UNAVAILABLE'); };
+    await a.start(scope, args);
+    await a.tick();
+    assert.equal((await a.get(scope)).status, 'STOPPING');
+    assert.deepEqual((await store.load(scope))?.data.trace, expected);
+    assert.deepEqual((await a.get(scope)).trace, expected);
+    host.seal = async () => {};
+    store.advance(10);
+    await a.tick();
+    await a.flushOutcomes();
+    assert.equal((await a.get(scope)).status, reason === 'CANCELLED' ? 'CANCELLED' : 'FAILED');
+    assert.deepEqual((await a.get(scope)).trace, expected);
+    assert.deepEqual(unknowns[0].trace, expected);
+  }
 });
 
 test('所有明确框架停止码归入 FAILED，取消和未决结果不混入', async () => {
@@ -322,12 +363,21 @@ test('统一事件只携带稳定身份与安全错误码，失败必须被明�
   const identity = { sessionId: 'r', attemptId: 'a', claimVersion: 1, at: 123 };
   const event: Outcome = { ...identity, runId: 'r', eventId: stopId(scope, 'LEASE_EXPIRED'),
     status: 'FAILED', errorCode: 'LEASE_EXPIRED' };
-  const replies = [{ accepted: false }, { accepted: true }, { sealed: true, delivered: false }];
+  const replies = [{ accepted: false }, { accepted: true }, { sealed: true, delivered: false }, { accepted: true }, { accepted: true }];
   const requests = t.mock.method(hostTransport, 'fetch', async () => Response.json(replies.shift()));
   await assert.rejects(host.outcome(scope, event), /SESSION_EVENT_UNCONFIRMED/);
   await host.outcome(scope, event);
   await host.seal(scope, 'STEP_LIMIT');
+  // 直接重放历史队列，不能让与错误码无关的复核子因穿过实际序列化边界。
+  await host.outcome(scope, { ...event, trace: { phase: 'MODEL', taskIds: [], reviewIssue: 'MISSING_FIELDS', reviewDetail: 'MISSING_REVIEW' } });
+  const trace = { phase: 'MODEL' as const, taskIds: [], reviewIssue: 'MISSING_FIELDS' as const, reviewDetail: 'MISSING_REASON' as const,
+    reviewContextSource: 'MATCHED' as const, reviewContext: { step: 2, tool: 'gycanvas_free_task_get',
+      nodeId: '112', taskId: '42', status: 'FAILED' as const, errorCode: 'INPUT_IMAGE_TOO_SMALL' } };
+  await host.outcome(scope, { ...event, trace, eventId: stopId(scope, 'FAIL_REVIEW_INVALID'), errorCode: 'FAIL_REVIEW_INVALID' });
   const calls = requests.mock.calls.map(call => call.arguments);
+  assert.doesNotMatch(String(calls[3][1]?.body), /reviewIssue|reviewDetail/);
+  assert.deepEqual(JSON.parse(String(calls[4][1]?.body)).events, [{ type: 'FRAMEWORK_STOP', id: stopId(scope, 'FAIL_REVIEW_INVALID'),
+    role: 'status', at: 123, status: 'FAILED', errorCode: 'FAIL_REVIEW_INVALID', ...trace }]);
   assert.equal(calls[0][1]?.method, 'POST');
   assert.equal(new URL(String(calls[0][0])).pathname, '/api/lens/background-long/session/events');
   assert.equal(calls[0][1]?.body, calls[1][1]?.body);

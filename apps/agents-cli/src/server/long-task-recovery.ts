@@ -42,6 +42,16 @@ function object(value: unknown): value is Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** 仅采信真实业务回执中的布尔标记；不从错误文案猜测，也不授予自动重派权。 */
+export function retryableReceipt(content: string, data: Json): boolean {
+  if (data.retryable === true) return true;
+  let detail: unknown;
+  try { detail = JSON.parse(content); } catch { return false; }
+  return object(detail) && detail.retryable === true;
+}
+
+export const retryableGuidance = '回执明确可重试，不能直接宣告失败。请分析原因和修复条件，仅在原授权、费用及安全限制内决定是否安全重试，禁止重复派发已受理或未确认的操作。';
+
 /** 仅校验二次决策结构，具体业务阻碍由模型结合宿主事实复核，不用文案关键词推断。 */
 export function reviewed(decision: Json, original: string): boolean {
   const review = decision.failReview;

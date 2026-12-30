@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { CommittedDelivery, stopId } from "./long-task-stop.js";
+import { CommittedDelivery, stopId, stopTrace } from "./long-task-stop.js";
 import { reportFrameworkStop } from "./long-task-events.js";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -144,7 +144,9 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
       return hostRequest(peer, scope, "POST", `${HOST_ROOT}/tools/receipts`, body, signal());
     },
     async outcome(scope, event) {
-      await reportFrameworkStop(peer, scope, event, signal());
+      // 旧实例的待发事件可能直接从队列恢复，不经过本次运行的停止快照。
+      const trace = stopTrace(event.trace, event.errorCode);
+      await reportFrameworkStop(peer, scope, { ...event, trace }, signal());
     },
     async seal(scope, reasonCode) {
       // 同一作用域和原因重试时，宿主看到的封权键和正文必须相同。

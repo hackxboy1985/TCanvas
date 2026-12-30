@@ -2,6 +2,7 @@ import type { ToolCall } from '../types/index.js';
 import { eventContent, publicText, SessionCallbackError } from './background-events.js';
 import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Json, Scope } from './long-task-types.js';
+import { safeContext, failureContext } from './long-task-review-context.js';
 import type { Outcome } from './long-task-stop.js';
 
 /** 框架状态与工具过程共用唯一日志入口，但不要求仍然有效的工具目录。 */
@@ -54,9 +55,20 @@ export function longTaskEvents(peer: Peer, scope: Scope, identity: Json, signal:
 const maxItems = 12;
 const maxText = 200;
 
-/** 严格证据不允许经脱敏或裁剪后变成另一条事实。 */
-export function publicFact(value: unknown, secrets: string[]): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= maxText && summary(value, secrets) === value;
+export type ReviewField = 'reason' | 'gap' | 'evidence' | 'requiredFix';
+export const reviewRules = {
+  EMPTY: '请补齐非空说明', TOO_LONG: '请缩短至 200 个 UTF-16 代码单元以内', MULTILINE: '请合并为单行',
+  LINK: '请用文字说明具体事实，不能仅给链接', CREDENTIAL: '请移除凭据或认证字段',
+  RESERVED_FORMAT: '请改为普通文本，不含保留标签、参数或控制符', OTHER_FORMAT: '请检查首尾空白和摘要格式',
+} as const;
+export type ReviewRule = keyof typeof reviewRules;
+
+/** 对外摘要和复核诊断共用相同的格式匹配，诊断不携带命中内容。 */
+function formatRule(text: string): ReviewRule | undefined {
+  if (/[\r\n]/u.test(text)) return 'MULTILINE';
+  if (/(?:bearer|authorization|secret|password|cookie|token|api[_ -]?key)\b|\bsk-|密码|密钥/iu.test(text)) return 'CREDENTIAL';
+  if (/\/\/|%[a-f0-9]{2}|(?:https?|data|file|mailto):|\.[a-z]{2,}/iu.test(text)) return 'LINK';
+  if (/[{}[\]<>\\=`]|\p{Cs}|\p{Cf}|\p{Cc}|(?:reasoning|thinking|arguments|prompt)\b|思维链|(?:gycanvas|tapcanvas)_/iu.test(text)) return 'RESERVED_FORMAT';
 }
 
 /** 只允许单行公开摘要，不展开嵌套对象、序列化参数、私有标签、密钥或链接。 */
@@ -65,12 +77,23 @@ function summary(value: unknown, secrets: string[]): string {
   let text = publicText(value);
   for (const key of secrets) if (key) text = text.replaceAll(key, '…');
   text = text.replace(/\bBearer\s+[^\s]+/giu, '…');
-  if (/[{}[\]<>\\=`]|\p{Cs}|\p{Cf}|\p{Cc}|\/\/|%[a-f0-9]{2}|(?:https?|data|file|mailto):|\.[a-z]{2,}/iu.test(text)) return '';
-  if (/(?:bearer|authorization|secret|password|cookie|token|api[_ -]?key|reasoning|thinking|arguments|prompt)\b|\bsk-|密码|密钥|思维链/iu.test(text)) return '';
-  return text.trim();
+  return formatRule(text) ? '' : text.trim();
 }
 
-/** 与 Java LensFailureReview.parse 对齐：只投影宿主签发的六字段 failReview。 */
+/** 严格证据不允许经脱敏或裁剪后变成另一条事实。 */
+export function publicFact(value: unknown, secrets: string[]): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxText && summary(value, secrets) === value;
+}
+
+/** 仅在公开校验失败后定位原因，不更改原有准入条件。 */
+export function rejectedRule(value: unknown, secrets: string[]): ReviewRule {
+  if (typeof value !== 'string' || !value.trim()) return 'EMPTY';
+  if (value.length > maxText) return 'TOO_LONG';
+  if (secrets.some(key => key && value.includes(key))) return 'CREDENTIAL';
+  return formatRule(value) ?? 'OTHER_FORMAT';
+}
+
+/** 与 Java LensFailureReview.parse 对齐：仅投影复核白名单及已匹配的宿主上下文。 */
 const failReviewBlockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
 const failReviewSources: readonly string[] = ['RESULT', 'REJECTED', 'NO_READ_TOOL'];
 
@@ -88,9 +111,16 @@ function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
     return { blocker, source, gap, evidence, requiredFix };
   }
   if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return undefined;
-  if (blocker === 'AUTHORIZATION' && source !== 'REJECTED') return undefined;
-  if (blocker === 'TASK_FAILED' && source !== 'RESULT') return undefined;
-  return { blocker, source, gap, evidence, requiredFix, operationId };
+  if (review.context === undefined) {
+    if (blocker === 'AUTHORIZATION' && source !== 'REJECTED') return undefined;
+    if (blocker === 'TASK_FAILED' && source !== 'RESULT') return undefined;
+  }
+  // 工具键只供宿主内部核账，对外中文名由宿主投影；不接受额外文本。
+  const context = safeContext(review.context, secrets);
+  if (review.context !== undefined && (!context || !failureContext(context) || (source === 'REJECTED') !== (context.status === 'REJECTED'))) return;
+  // 新协议只在已对齐真实回执的正式失败上附加业务环节；旧协议不扩展字段。
+  if (context && (!publicFact(review.workflow, secrets) || review.workflow === context.tool)) return;
+  return { blocker, source, gap, evidence, requiredFix, operationId, ...(context ? { context, workflow: review.workflow } : {}) };
 }
 
 /** 延迟至上报时注入实际凭据，避免先裁剪再脱敏泄露凭据前缀。 */

@@ -126,6 +126,9 @@ async function runScenario(t: TestContext, store: RunStore, otherStore: RunStore
           catalogDigest: `digest-${turns.length}` };
         assert.equal(expectedIdentity.modelMode, 'METERED');
         delete expectedIdentity.modelMode;
+        // 能力协商只属于开轮请求，不能混入后续身份字段。
+        assert.equal(expectedIdentity.reviewContextSupported, true);
+        delete expectedIdentity.reviewContextSupported;
         assert.deepEqual(identity, expectedIdentity);
         assert.ok(Array.isArray(events));
         assert.equal(events.length, 1);
