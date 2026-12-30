@@ -365,12 +365,18 @@ Java 每次成功返回 `X-Long-Task-Route`（64 位小写十六进制指纹，�
 
 ### 计量模型拒绝后的同轮决策（未发布）
 
-- 仅接受代理 HTTP 502 中 `error.type=canvas_agent_llm_proxy_error`、数字 `error.upstreamStatus=400` 及 `error.reasonCode` 为 `CONTEXT_LENGTH_EXCEEDED`、`TOKEN_LIMIT`、`INVALID_REQUEST`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY` 的结构。可选 `error.param` 必须精确匹配 `model`、`messages`、`tools`、`tool_call_id`、`reasoning_content`、`max_tokens`、`temperature`、`top_p`、`stream`。不从错误文案推断，不回传原文。其他非 2xx 记录脱敏诊断并报 `MODEL_UNAVAILABLE`，不触发下述只读工具查询重试。
-- 以最后一次上游拒绝为准：即使先切过源，最后遇到不可切源的上下文超限、普通参数错误或未知 400，仍由 CLI 将 `modelError`、任务和操作引用放入同轮临时精简上下文，让 Agent 决策。策略、鉴权、额度与可切源错误耗尽除外。若仅本地超出 `maxInputBytes`，`modelError.reasonCode` 为 `MODEL_INPUT_LIMIT`，不标上游 400。若回灌上游 400 时又超出本地上限，去掉工具定义后能发出的请求保留原 `modelError`，另附 `localError.reasonCode=MODEL_INPUT_LIMIT`。
-- 首次精简保留当前可用工具。若再次被拒且自上次精简后没有新增操作事实（缓存重放、非法决策均不算），最多再尝试一次不带工具的决策。无进一步精简空间或额度耗尽时，上游拒绝报 `MODEL_UNAVAILABLE`，本地超限报 `MODEL_INPUT_LIMIT`；超限请求不发出。
-- 模型纠偏后重放本轮写入缓存时，只给模型带 `replayed: true` 的结构化摘要，不带 `failBlocker`，不能作为新的复审证据；历史事件仍按原规则上报。
+- 上游 400 仅接受代理 HTTP 502 中 `error.type=canvas_agent_llm_proxy_error`、数字 `error.upstreamStatus=400` 及 `error.reasonCode` 为 `CONTEXT_LENGTH_EXCEEDED`、`TOKEN_LIMIT`、`INVALID_REQUEST`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY` 的结构。可选 `error.param` 必须精确匹配 `model`、`messages`、`tools`、`tool_call_id`、`reasoning_content`、`max_tokens`、`temperature`、`top_p`、`stream`。不从错误文案推断，不回传原文。其他非 2xx 记录脱敏诊断并报 `MODEL_UNAVAILABLE`，不触发下述只读工具查询重试。
+- 以最后一次上游拒绝为准，即使此前切过源。策略、鉴权、额度和可切源错误耗尽不进入回灌。对 `INVALID_REQUEST`、`TOKEN_LIMIT`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY`，只在原 `messages` 末尾追加仅含 `modelError` 的临时 user 消息，原消息、画布、工具调用、回执、工具定义和当前权限不变。在原恢复次数和总预算内，即使连续收到相同错误且没有新操作，也逐次追加，不因此提前停止。
+- 成功响应通过信封和 `usage` 校验后，若 `choice.finish_reason` 为 `stop` 或 `tool_calls`，且 `choice.message.refusal` 为去除首尾空白后非空的字符串，CLI 在解析工具或业务决策之前丢弃该响应的正文和全部工具调用，不派发任何操作，不泄露拒绝原文。每次只在原消息末尾追加 `{"modelError":{"reasonCode":"MODEL_REFUSAL"}}`，不标上游 400。
+- `finish_reason=content_filter` 强制拦截，即使同时返回工具调用也不能执行或回灌；`length` 仍按截断处理。空白或非字符串的 `refusal`（不含 `null`）报 `INVALID_COMPLETION`，不触发拒绝纠偏，信封、计量及格式异常仍按原协议报错。Agent 必须遵守拒绝，在原授权范围内自主决定下一步。CLI 不得要求绕过拒绝，也不替 Agent 生成 `WAIT`、`FAIL` 或 `COMPLETE`。
+- 只有代理返回 `CONTEXT_LENGTH_EXCEEDED`（上游结构化 `code` 或 `type` 明确为 `context_length_exceeded`，代理 `error.param` 缺省或为 `messages`），或本地实际请求字节数超过 `maxInputBytes` 时才压缩。若旧代理同时给出 `CONTEXT_LENGTH_EXCEEDED` 和白名单内其他参数（如 `max_tokens`、`temperature`），仍只追加脱敏事实，不据此压缩。仅本地超限时使用 `modelError.reasonCode=MODEL_INPUT_LIMIT`；若追加上游 400 或 `MODEL_REFUSAL` 事实后又超出本地上限，保留原 `modelError` 并另附 `localError.reasonCode=MODEL_INPUT_LIMIT`。
+- 优先只省略 `continuation.flow`，保留其余消息和工具。没有快照、这样做不能减小请求或仍超限时，才改用原 system 规则和任务、进度、操作摘要，从最近一批开始保留完整的工具调用与回执，遇到放不下的批次即停止，不拆批、不跳批。Agent 在同轮计量请求中核查、总结并决策，不另发总结请求，不推测缺失的业务结果。
+- 深度压缩时，摘要同时保留当前错误与尚未消费的历史错误，例如 `MODEL_REFUSAL` 后又遇 `CONTEXT_LENGTH_EXCEEDED`。本轮有界临时队列仅保存安全枚举，收到计量有效且非拒绝的 Agent 响应才清空。每条事实只带一次，计入请求字节数和摘要指纹；普通追加路径不变。
+- 上游明确拒绝超长上下文后，只发送更小且符合本地字节限制的请求，同轮不重复发送相同的摘要请求。只有摘要带工具仍超过本地字节上限时才尝试去掉工具。不能继续纠偏时，上游 400 或模型明确拒绝报 `MODEL_UNAVAILABLE`，本地超限报 `MODEL_INPUT_LIMIT`。
+- 未发生模型纠偏时，缓存回放保持原样。模型纠偏后，已有历史消息不因重放而改写。重复写入命中本轮缓存时不再派发，新增的重放结果标记 `data.replayed: true` 并移除 `failBlocker`，不能作为新的复审证据。除压缩时实际省略的回执只重放结构化摘要外，保留原业务正文及其他字段。历史事件仍按原规则上报。
 - `LONG_TASK_MODEL_HTTP_ERROR` 记录脱敏诊断。`httpStatus` 是代理状态；只有通过结构校验的 `upstreamStatus`、`reasonCode`、`param` 才作为上游事实。CLI 自己读不到代理错误体时，即使诊断是 `UNREADABLE_ERROR_BODY`，也不能回灌。
-- 不原样重发请求，不写入持久会话，不自动重派工具。每轮此类纠偏最多 3 次，计入共享的 100 次纠偏额度。沿用原鉴权、路由、计量、步数、截止和取消限制，保留工具禁用状态及写入防重；模型错误不是业务回执或失败复审证据。
+- 不原样重发请求，不写入持久会话，不自动重派工具。上游 400、`MODEL_REFUSAL` 和本地输入超限每轮合计最多 3 次，计入共享的 100 次纠偏额度。沿用原鉴权、路由、计量、步数、截止和取消限制，保留工具禁用状态及写入防重；模型错误不是业务回执或失败复审证据。
+- 先升级 CLI，再升级 Java 计量代理。旧代理若仅凭文案误报超限，且未提供可识别的冲突参数，CLI 无法纠正该分类。两端配套更新前，不能保证所有非超限拒绝都保留完整上下文。
 
 ### 2026-12-26：参数重写与失败复审
 
