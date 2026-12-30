@@ -190,28 +190,26 @@ function recordReceipt(reply: Json, operation: Operation, taskIds: Set<string>, 
 }
 
 /** 决策被拒只记类型、长度与 action，不落模型原文（可能含用户正文），不改变错误码。 */
-function logInvalidDecision(reason: string, content: string): void {
-  let action = '';
-  try {
-    const value: unknown = JSON.parse(content);
-    if (object(value) && typeof value.action === 'string') action = value.action.slice(0, 32);
-  } catch { /* 非法 JSON 没有可用的 action */ }
+function logInvalidDecision(reason: string, content: string, value?: unknown): void {
+  const action = object(value) && typeof value.action === 'string' ? value.action.slice(0, 32) : '';
   console.error('LONG_TASK_INVALID_DECISION', reason, 'length=' + content.length, 'action=' + action);
 }
 
 /** 只接受正常停止后的结构化出口；任务归属、事件确认和交付验收由运行层校验。 */
-function parseDecision(choice: Json, failReviewRequired = false): Json {
+function parseDecision(choice: Json, failReviewRequired: boolean, onErrMsg: (text: string) => void): Json {
   const message = choice.message;
   if (choice.finish_reason !== 'stop' || !object(message) || message.function_call != null ||
       message.tool_calls != null || typeof message.content !== 'string') throw new Error('INVALID_COMPLETION');
   let value: unknown;
   try { value = JSON.parse(message.content); } catch { logInvalidDecision('NOT_JSON', message.content); throw new Error('INVALID_DECISION'); }
   if (object(value)) {
+    // 原文收取与决策有效性无关，不能因结构纠错丢失，也不参与失败举证。
+    if (typeof value.errMsg === 'string') onErrMsg(value.errMsg);
     if (value.action === 'WAIT' && object(value.wait)) return value;
     if (value.action === 'FAIL' && (failReviewRequired || id(value.reason))) return value;
     if (value.action === 'COMPLETE' && object(value.evidence) && Object.keys(value.evidence).length) return value;
   }
-  logInvalidDecision('INVALID_SHAPE', message.content);
+  logInvalidDecision('INVALID_SHAPE', message.content, value);
   throw new Error('INVALID_DECISION');
 }
 
@@ -475,9 +473,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         if (!batch) {
           let decision: Json;
           try {
-            await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [] });
-            decision = parseDecision(raw.choices[0], strict !== undefined);
-            if (typeof decision.errMsg === 'string') decisionErrMsg = decision.errMsg;
+            decision = parseDecision(raw.choices[0], strict !== undefined, text => { decisionErrMsg = text; });
           } catch (error) {
             // 非法决策只回灌协议错误并让模型改写，不能把整单直接变成 FAILED。
             const choice = raw.choices[0];
@@ -489,6 +485,9 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             messages.push({ role: 'assistant', content: invalid });
             messages.push({ role: 'user', content: decisionCorrection });
             continue;
+          } finally {
+            // 同一轮纠错耗尽也要把最新值交给封权，避免旧轮说明覆盖关轮原文。
+            await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [] }, undefined, decisionErrMsg);
           }
           const confirmation = confirmationIssue(decision.processedEventIds, deliveredEventIds);
           if (confirmation) {
@@ -530,8 +529,6 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
               continue;
             }
             decision = verified;
-            // 复核返回的新对象不含原始 errMsg；把 Agent 原值附回，供 accept/close 原样携带。
-            if (decisionErrMsg !== undefined) decision.errMsg = decisionErrMsg;
           } else if (decision.action === 'FAIL') {
             // 未启用 failReviewRequired 的旧目录沿用结构校验；宿主签发路径走上面的 strict 分支。
             if (firstFailure === undefined || retryableBatch || decision.reason === firstFailure || (!newResult && !reviewed(decision, firstFailure))) {
@@ -568,6 +565,8 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           signal.throwIfAborted();
           const visible: unknown = JSON.parse(event!).progress;
           const safeProgress = object(visible) ? visible : typeof visible === 'string' ? { status: visible } : {};
+          // 纠错或复核后的对象可能没有原文；公开事件完成后才交给运行状态。
+          if (decisionErrMsg !== undefined) decision.errMsg = decisionErrMsg;
           return { decision, taskIds: [...taskIds], ...('progress' in decision ? { safeProgress } : {}),
             ...(decision.action === 'FAIL' ? { failRetryAttemptId: attemptId } : {}) };
         }

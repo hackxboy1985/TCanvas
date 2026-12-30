@@ -794,13 +794,15 @@ test('助手按动作投影字段，不公开未知字段、未知进度字段�
     [{ action: 'WAIT', wait: { mode: 'ANY', taskIds: ['a'], timeoutSeconds: 10, extra: '隐私' }, progress: { memo: '隐私' } }, { action: 'WAIT' }],
     [{ action: 'COMPLETE', evidence: { internal: '隐私' } }, { action: 'COMPLETE' }],
   ] as const) {
-    const full = { ...decision, extension: '隐私', reasoning_content: '隐私', processedEventIds: [] };
+    const full = { ...decision, extension: '隐私', reasoning_content: '隐私', processedEventIds: ['e1'] };
     const review = full.action === 'FAIL';
     const answers = review ? [stop(failed), stop({ ...full, failReview: { blocker: 'NO_SAFE_ACTION', evidence: '缺少已授权的输入文件' } })] : [stop(full)];
     const sim = simulate(t, answers, () => assert.fail());
-    assert.deepEqual(await sim.execute({ ...invocation, continuation: { ...invocation.continuation, taskIds: ['a'] } }),
+    assert.deepEqual(await sim.execute({ ...invocation, continuation: { ...invocation.continuation, taskIds: ['a'],
+      deliveredEventIds: ['e1'] } }),
       { decision: full, taskIds: [], ...(review ? { failRetryAttemptId: invocation.attemptId } : {}), ...('progress' in full ? { safeProgress: {} } : {}) });
     assert.deepEqual(sim.events.filter(e => e.role === 'assistant').map(e => JSON.parse(String(e.content))), [expected]);
+    assert.doesNotMatch(JSON.stringify(sim.events), /processedEventIds/u);
     t.mock.restoreAll();
   }
 });
@@ -872,6 +874,45 @@ test('超时后不把历史 processedEventIds 带给模型，非法确认同轮�
   const diagnostic = JSON.parse(String(log.mock.calls[0].arguments[1])) as Json;
   assert.deepEqual(diagnostic, { runId: 'r', action: 'WAIT', issue: 'NOT_DELIVERED',
     deliveredEventIds: [], processedEventIds: ['3'] });
+});
+
+test('非空 deliveredEventIds 下非子集/重复/非数组确认同样只回灌纠错', async t => {
+  const base = { action: 'WAIT', wait: { mode: 'TIMER', timeoutSeconds: 30 } };
+  const cases: [string, unknown, string][] = [
+    ['wrong', ['2'], 'NOT_DELIVERED'],
+    ['duplicate', ['1', '1'], 'DUPLICATE'],
+    ['not-array', '1', 'NOT_ARRAY'],
+  ];
+  for (const [label, processedEventIds, issue] of cases) {
+    await t.test(label, async sub => {
+      const log = sub.mock.method(console, 'error', () => {});
+      const good = { ...base, processedEventIds: ['1'] };
+      const bad = { ...base, processedEventIds };
+      const previous = { ...invocation, continuation: { ...invocation.continuation, deliveredEventIds: ['1'] } };
+      const sim = simulate(sub, [stop(bad), stop(good)], () => assert.fail());
+      assert.deepEqual(await sim.execute(previous), { decision: good, taskIds: [] });
+      assert.equal(sim.requests.length, 2);
+      assert.equal(log.mock.callCount(), 1);
+      assert.equal((JSON.parse(String(log.mock.calls[0].arguments[1])) as Json).issue, issue);
+      assert.match(String((sim.requests[1].messages as Json[]).at(-1)?.content), /本轮 deliveredEventIds=\["1"\]/u);
+    });
+  }
+});
+
+test('非法确认先纠错，纠正后的 FAIL 仍须通过失败复核', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const malformed = { action: 'FAIL', reason: '无法继续', failReview: taskFailedReview, processedEventIds: ['bad'] };
+  const reviewed = { ...malformed, processedEventIds: [] };
+  const previous = { ...invocation, continuation: { ...invocation.continuation, deliveredEventIds: [] } };
+  const sim = simulate(t, [stop(malformed), stop(reviewed), stop(done)], () => assert.fail(), hostGrant([taskGetTool]));
+  assert.deepEqual(await sim.execute(previous), { decision: done, taskIds: [] });
+  assert.equal(sim.requests.length, 3);
+  assert.match(String((sim.requests[1].messages as Json[]).at(-1)?.content), /processedEventIds 不合法（NOT_DELIVERED）/u);
+  assert.match(String((sim.requests[2].messages as Json[]).at(-1)?.content), /FIRST_FAIL/u);
+  assert.equal(sim.events.filter(e => e.role === 'assistant' && JSON.parse(String(e.content)).action === 'FAIL').length, 0);
+  const logs = log.mock.calls.map(call => String(call.arguments[0]));
+  assert.ok(logs.includes('LONG_TASK_INVALID_CONFIRMATION'));
+  assert.ok(logs.includes('LONG_TASK_FAIL_REVIEW_REJECTED'));
 });
 
 test('确认字段纠错耗尽后仍以 INVALID_CONFIRMATION 终止', async t => {
@@ -1957,6 +1998,25 @@ test('FAIL_REVIEW_INVALID 耗尽时原样保留 Agent errMsg（不脱敏、不�
   let tracked: { errMsg?: string } | undefined;
   await assert.rejects(sim.execute({ ...invocation, track: async value => { tracked = value; } }), /FAIL_REVIEW_INVALID/);
   assert.equal(tracked?.errMsg, raw);
+});
+
+test('结构纠错前收取 errMsg，修正后未重发也原样保留', async t => {
+  const raw = '  https://example.org/mock?token=mock-only\n第二行  ';
+  const sim = simulate(t, [stop({ action: 'WAIT', errMsg: raw }), stop(done)], () => assert.fail());
+  const result = await sim.execute(invocation);
+  assert.equal(sim.requests.length, 2);
+  assert.equal(result.decision.errMsg, raw);
+  assert.equal(sim.closeBodies[0].errMsg, raw);
+});
+
+test('纠错前明确返回的空串覆盖旧值，关轮与异常追踪保持一致', async t => {
+  const sim = simulate(t, [stop({ action: 'WAIT', errMsg: '旧说明' }), stop({ action: 'WAIT', errMsg: '' }),
+    stop(done)], () => assert.fail());
+  let tracked: string | undefined;
+  const result = await sim.execute({ ...invocation, track: async value => { tracked = value.errMsg; } });
+  assert.equal(result.decision.errMsg, '');
+  assert.equal(sim.closeBodies[0].errMsg, '');
+  assert.equal(tracked, '');
 });
 
 test('COMPLETE 成功决策的 errMsg 原样随 turns/close 送 Lens', async t => {

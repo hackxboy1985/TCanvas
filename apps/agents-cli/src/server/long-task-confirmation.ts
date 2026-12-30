@@ -31,15 +31,16 @@ export function confirmationCorrection(delivered: readonly string[], issue: Conf
     'action 仍是 WAIT、FAIL 或 COMPLETE，并保持原决策所需的 wait、reason、evidence 等字段。';
 }
 
-/** 只记录协议校验所需的 ID 与截断后的异常值，不记录模型正文，防止脏输出灌日志。 */
+/** 只记录协议校验所需的 ID 与截断后的异常类型；非 ID 文本不落日志，防止模型脏输出或敏感正文入日志。 */
 export function confirmationLog(runId: string, action: unknown, delivered: readonly string[],
   provided: unknown, issue: ConfirmationIssue): string {
+  const shownId = (item: unknown): unknown => {
+    if (typeof item !== 'string') return typeof item;
+    return item.length <= 128 && /^[A-Za-z0-9_.:-]+$/u.test(item) ? item : { type: 'string', length: item.length };
+  };
   const shown = (value: unknown): unknown => {
-    if (Array.isArray(value)) {
-      return value.slice(0, 32).map(item => typeof item === 'string' ? item.slice(0, 128) : typeof item);
-    }
-    if (typeof value === 'string') return value.slice(0, 256);
-    return typeof value;
+    if (Array.isArray(value)) return value.slice(0, 32).map(shownId);
+    return shownId(value);
   };
   const payload = {
     runId,

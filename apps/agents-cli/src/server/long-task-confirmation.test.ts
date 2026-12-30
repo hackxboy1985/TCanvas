@@ -44,6 +44,9 @@ test('确认纠错和日志只使用本轮 ID，不回显模型正文', () => {
   const log = JSON.parse(confirmationLog('run-1', 'WAIT', [], ['3'], 'NOT_DELIVERED')) as Json;
   assert.deepEqual(log, { runId: 'run-1', action: 'WAIT', issue: 'NOT_DELIVERED', deliveredEventIds: [], processedEventIds: ['3'] });
   const bounded = JSON.parse(confirmationLog('run-1', 'WAIT', [], Array.from({ length: 100 }, (_, i) => 'x'.repeat(200) + i), 'NOT_DELIVERED')) as Json;
-  assert.equal((bounded.processedEventIds as string[]).length, 32);
-  assert.equal((bounded.processedEventIds as string[])[0].length, 128);
+  assert.equal((bounded.processedEventIds as Json[]).length, 32);
+  assert.deepEqual((bounded.processedEventIds as Json[])[0], { type: 'string', length: 201 });
+  const unsafe = confirmationLog('run-1', 'WAIT', [], ['secret@token'], 'NOT_DELIVERED');
+  assert.equal(unsafe.includes('secret'), false);
+  assert.ok(unsafe.includes('"type":"string","length":12'));
 });

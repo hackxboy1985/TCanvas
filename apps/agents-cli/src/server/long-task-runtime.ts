@@ -150,6 +150,10 @@ export class LongTaskRuntime implements RunCommands {
 
   private async move(scope: Scope, row: Row, status: Status, dueAt: number, changes: Json = {}, notice?: Outcome) {
     const data = { ...row.data, ...changes };
+    // 截止或失租可能抢先结束执行；本轮明确返回的字符串（含空串）优先于追踪值。
+    if (row.status === "RUNNING" && status !== "RUNNING" && row.tracking?.errMsg !== undefined && typeof changes.errMsg !== "string") {
+      data.errMsg = row.tracking.errMsg;
+    }
     // 离开执行态时跟踪记录会被清除；中断、失租与核对也要在同一次 CAS 接续最近计划。
     const checkpoint = row.status === "RUNNING" && row.tracking?.safeProgress;
     if (checkpoint && !("safeProgress" in changes)) {
@@ -308,7 +312,7 @@ export class LongTaskRuntime implements RunCommands {
   private async accept(scope:Scope,row:Row,result:TurnResult,delivered:string[]) {
     const d = state(row), out = result.decision;
     const now = await this.store.now(scope);
-    if (now >= row.deadline) return this.stop(scope,row,"DEADLINE");
+    if (now >= row.deadline) return this.stop(scope,row,"DEADLINE",typeof out.errMsg === "string" ? {errMsg:out.errMsg} : {});
     // 纠偏必须在同一次执行的预算内完成；模型自报、旧轮回执均不能授权失败或另起一轮。
     if (out.action === "FAIL" && (!nonempty(row.attemptId) || result.failRetryAttemptId !== row.attemptId))
       throw new Error("INVALID_DECISION");
@@ -346,7 +350,7 @@ export class LongTaskRuntime implements RunCommands {
       const excluded = wait.mode !== "ANY" ? [] : d.facts.filter(f => processed.includes(f.eventId) && targets.includes(f.taskId)).map(f => f.factId);
       const spec = prepareWait(scope,randomUUID(),wait,tasks,excluded,String(d.start.scopeRef),now,row.deadline);
       const reg = await this.move(scope,row,"REGISTERING",now,{tasks,progress,safeProgress,wait:spec,pending:processed,
-        output:out,userReply:undefined,wakeReason:undefined});
+        output:out,userReply:undefined,wakeReason:undefined,...(errMsg !== undefined ? {errMsg} : {})});
       if (reg) await this.register(scope,reg);
       return;
     }
@@ -399,6 +403,9 @@ export class LongTaskRuntime implements RunCommands {
     const d = state(row);
     const events = d.facts.filter(f => !d.processed.includes(f.eventId)).map(f => ({...f.fact,eventId:f.eventId}));
     const deliveredEventIds = events.map(e=>e.eventId);
+    // 每轮固定留痕本轮下发的事件编号（含空数组），便于回查确认失败与超时唤醒现场。
+    console.error('LONG_TASK_DELIVERED_EVENT_IDS', JSON.stringify({ runId: scope.runId,
+      attemptId: row.attemptId, claimVersion: row.claim, wakeReason: d.wakeReason ?? null, deliveredEventIds }));
     const control = new AbortController();
     let renewing: Promise<void> | undefined;
     const renew = async () => {
