@@ -8,13 +8,9 @@ import type { Json } from './long-task-types.js';
 /** 与 Java LensFailureReview.Blocker 对齐：只认宿主回执 data.failBlocker 签发的类别。 */
 type Blocker = 'AUTHORIZATION' | 'TASK_FAILED' | 'NO_SAFE_ACTION';
 type Source = 'RESULT' | 'REJECTED';
-type Fact = { source: Source; operationId: string; blocker: Blocker; context?: ReviewContext } |
-  { source: 'NO_READ_TOOL'; blocker: 'NO_SAFE_ACTION' };
+type Fact = { source: Source; operationId: string; blocker: Blocker; context: ReviewContext };
 
 const blockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
-/** 仅旧协议需要按工具核对事实结构；新协议直接核验宿主签发的操作定位。 */
-const taskGetTool = 'gycanvas_free_task_get';
-const extractAssetsTool = 'gycanvas_free_extract_assets';
 
 const instructionLimit = 2400;
 const rule = '上次 FAIL 暂未采纳。限原授权和费用，不绕过审核，不重派已受理、未确认或不可重试操作，不为复核重复付费。' +
@@ -29,7 +25,7 @@ const rejections = {
   MISSING_CONTEXT: ['MISSING_FIELDS', '缺少 failReview.context，请逐字段复制同一条真实失败候选的 context。'],
   MISSING_WORKFLOW: ['MISSING_FIELDS', '缺少有效的 failReview.workflow。依据同轮计划，用 1 至 200 个 UTF-16 代码单元的公开单行短句说明实际受阻环节，不能填工具键。'],
   CONTEXT_MISMATCH: ['INVALID_EVIDENCE', 'context 与本批失败候选不符，不能增删、改写或拼接字段。'],
-  NO_FAILURE_RECEIPT: ['NO_CONFIRMED_FACT', '当前没有可证明失败的真实回执，不能凭文字、无只读工具或最近定位宣告失败。'],
+  NO_FAILURE_RECEIPT: ['NO_CONFIRMED_FACT', '当前没有可证明失败的真实回执，不能凭文字或最近定位宣告失败。'],
   MISSING_REVIEW: ['MISSING_FIELDS', '缺少 failReview 对象，须按下述字段补齐。'],
   UNSAFE_REASON: ['UNSAFE_CONTENT', 'reason 不符合公开摘要要求，请改为不超过 200 个 UTF-16 代码单元的脱敏单行短句。'],
   REPEATED_REASON: ['INVALID_EVIDENCE', 'reason 与首次 FAIL 相同，请根据最新核实结果说明具体阻碍。'],
@@ -37,7 +33,6 @@ const rejections = {
   MISSING_SUMMARY: ['MISSING_FIELDS', 'gap、evidence、requiredFix 必须分别提供字符串。'],
   UNSAFE_SUMMARY: ['UNSAFE_CONTENT', 'gap、evidence 或 requiredFix 不符合公开摘要要求，改用非空脱敏单行短句，去除链接、参数和私密信息。'],
   REPEATED_SUMMARY: ['INVALID_EVIDENCE', '三项摘要不能互相重复，也不可与首次或本次 reason 相同，请分别描述缺口、证据与修复条件。'],
-  INVALID_NO_READ_TOOL: ['INVALID_EVIDENCE', '仅候选明确列出 NO_READ_TOOL 时才可使用，须配 NO_SAFE_ACTION 且省略 operationId。'],
   INVALID_OPERATION_ID: ['MISSING_FIELDS', 'operationId 缺失或格式不符，须原样复制候选中的 64 位小写十六进制操作号。'],
   EMPTY_CANDIDATES: ['NO_CONFIRMED_FACT', '当前无可用候选，不能据此 FAIL，不得虚构引用。'],
   REFERENCE_MISMATCH: ['NO_CONFIRMED_FACT', '引用与候选不匹配，请从同一条相关候选原样复制 source、blocker 和对应的 operationId，不得拼接。'],
@@ -95,7 +90,7 @@ function blockerOf(value: unknown): Blocker | undefined {
   return typeof value === 'string' && blockers.includes(value) ? value as Blocker : undefined;
 }
 
-/** 新协议以宿主签发为准，不依赖具体工具名、业务流程或工具正文的私有结构。 */
+/** 以宿主签发为准，不依赖具体工具名、业务流程或工具正文的私有结构。 */
 function signedFact(data: Json, context: ReviewContext): Fact | undefined {
   const { kind: source, operationId, tasks } = data;
   const blocker = blockerOf(data.failBlocker);
@@ -112,54 +107,16 @@ function signedFact(data: Json, context: ReviewContext): Fact | undefined {
   return { source, operationId, blocker, context };
 }
 
-/** 旧协议按原有工具和回执结构校验，不能凭模型自报采信失败。 */
-function factOf(content: string, data: Json, tool: string, readOnly: boolean, rechecked: boolean): Fact | undefined {
-  if (data.replayed === true) return undefined;
-  const { operationId, kind: source, tasks } = data;
-  const blocker = blockerOf(data.failBlocker);
-  if (typeof operationId !== 'string' || !blocker || !Array.isArray(tasks)) return undefined;
-  let detail: unknown;
-  try { detail = JSON.parse(content); } catch { return undefined; }
-  if (!object(detail)) return undefined;
-  if (source === 'REJECTED') {
-    if (tasks.length) return undefined;
-    const code = detail.code;
-    // 与 Java fact 对齐：拒绝须有合法业务码，参数错误与待处理不能证明失败。
-    if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]+$/u.test(code) || code === 'INVALID_ARGUMENTS' ||
-        detail.pending === true || detail.accepted === true || detail.taskId !== undefined) return undefined;
-    if (code === 'TOOL_ACCESS_DENIED') {
-      return blocker === 'AUTHORIZATION' && (detail.httpStatus === 401 || detail.httpStatus === 403)
-        ? { source: 'REJECTED', operationId, blocker } : undefined;
-    }
-    return blocker === 'NO_SAFE_ACTION' ? { source: 'REJECTED', operationId, blocker } : undefined;
-  }
-  if (source !== 'RESULT') return undefined;
-  if (!tasks.length) {
-    // 只有资产提取同步失败能签发无任务的 RESULT；其余同步结果不能证明任务失败。
-    return tool === extractAssetsTool && blocker === 'TASK_FAILED' && detail.extractionFailed === true &&
-      detail.errorCode === 'ASSET_EXTRACTION_FAILED' ? { source: 'RESULT', operationId, blocker } : undefined;
-  }
-  if (tool !== taskGetTool || !readOnly || !rechecked || tasks.length !== 1) return undefined;
-  const task = tasks[0];
-  if (!object(task) || task.taskId !== detail.taskId || task.status !== detail.status) return undefined;
-  if (task.status === 'UNKNOWN' && detail.errorCode === 'TASK_QUERY_FAILED') {
-    return blocker === 'NO_SAFE_ACTION' ? { source: 'RESULT', operationId, blocker } : undefined;
-  }
-  return (task.status === 'FAILED' || task.status === 'CANCELLED') && detail.pending === false &&
-    blocker === 'TASK_FAILED' ? { source: 'RESULT', operationId, blocker } : undefined;
-}
-
 /** 每轮只保留最新批次、由宿主签发且未被其他未决操作污染的候选。 */
 export class FailureReview {
   private facts: Fact[];
   private invalid = false;
   private retryable = false;
-  private rechecked = false;
   private seen = new Set<string>();
   private rejection?: ReviewDetail;
   private formatIssue?: { reviewField: ReviewField; reviewRule: ReviewRule };
 
-  /** 仅新协议对外附加结构化格式原因。 */
+  /** 对外附加结构化格式原因。 */
   get format() { return this.formatIssue; }
   private lastReceipt?: ReviewContext;
   private matched?: ReviewContext;
@@ -183,17 +140,16 @@ export class FailureReview {
     return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
   }
 
-  constructor(hasReadTool: boolean, readonly contextRequired = false, authorizedTools: readonly string[] = []) {
+  constructor(authorizedTools: readonly string[] = []) {
     this.authorizedTools = new Set(authorizedTools);
-    this.facts = hasReadTool || contextRequired ? [] : [{ source: 'NO_READ_TOOL', blocker: 'NO_SAFE_ACTION' }];
+    this.facts = [];
   }
 
-  /** 每批开始重置候选；rechecked 表示本批是上次 FAIL 后带 purpose 的复核批。 */
-  begin(rechecked: boolean) {
+  /** 每批开始重置候选。 */
+  begin() {
     this.facts = [];
     this.invalid = false;
     this.retryable = false;
-    this.rechecked = rechecked;
     this.matched = undefined;
     this.formatIssue = undefined;
     this.seen = new Set();
@@ -208,12 +164,12 @@ export class FailureReview {
   }
 
   /** 只记录本批真实执行回执；宿主未签发 failBlocker 的不能作为依据。 */
-  record(content: string, data: Json, tool: string, readOnly: boolean, context?: ReviewContext,
+  record(content: string, data: Json, context?: ReviewContext,
          retryable = retryableReceipt(content, data)) {
-    if (this.contextRequired && context && data.replayed !== true) this.lastReceipt = context;
+    if (context && data.replayed !== true) this.lastReceipt = context;
     // 同批存在可重试或未确认操作时，其余失败也不能用来终止整单。
     this.retryable ||= retryable;
-    if (this.retryable || data.unconfirmed === true || (this.contextRequired && !context)) return this.invalidate();
+    if (this.retryable || data.unconfirmed === true || !context) return this.invalidate();
     if (this.invalid) return;
     const operationId = data.operationId;
     if (typeof operationId === 'string' && this.seen.has(operationId)) {
@@ -221,16 +177,10 @@ export class FailureReview {
       return;
     }
     if (typeof operationId === 'string') this.seen.add(operationId);
-    if (this.contextRequired && context) {
-      const fact = signedFact(data, context);
-      if (fact) this.facts.push(fact);
-      else if (data.failBlocker !== undefined || data.replayed === true || context.status !== 'SUCCESS' ||
-          !confirmedResult(content, data)) this.invalidate();
-      return;
-    }
-    const fact = factOf(content, data, tool, readOnly, this.rechecked);
+    const fact = signedFact(data, context);
     if (fact) this.facts.push(fact);
-    else if (data.replayed === true || !confirmedResult(content, data)) this.invalidate();
+    else if (data.failBlocker !== undefined || data.replayed === true || context.status !== 'SUCCESS' ||
+        !confirmedResult(content, data)) this.invalidate();
   }
 
   /** 只在仍有授权时提示只读取证；按完整候选计入预算，展示省略不改变校验集合。 */
@@ -242,9 +192,9 @@ export class FailureReview {
     const missing = this.retryable ? retryableGuidance : !this.facts.length ? (canRead && toolsAvailable
       ? '候选为空。如需核查任务，请在原授权内单独发起带公开 progress.purpose 的只读查询，以最新真实回执为准，不得重提原操作。'
       : '候选为空，禁止虚构失败证据或重提原操作，请依据已有事实重新决策。') : '';
-    const requirement = this.contextRequired ? '必须原样复制同一失败候选的完整 context；无失败候选不得 FAIL，不得使用 NO_READ_TOOL。' +
+    const requirement = '必须原样复制同一失败候选的完整 context；无失败候选不得 FAIL。' +
       '另在 failReview.workflow 用公开单行短句自由描述本轮任务计划中的实际受阻环节，不要编造流程、填写工具键或写入 context。' +
-      (!this.facts.length && this.lastReceipt ? '最近实际回执（仅供定位，不能证明失败）：' + JSON.stringify(this.lastReceipt) : '') : '';
+      (!this.facts.length && this.lastReceipt ? '最近实际回执（仅供定位，不能证明失败）：' + JSON.stringify(this.lastReceipt) : '');
     const prefix = `复核退回（${issue}${this.rejection ? '/' + detail : ''}）：${reason}${missing}` + rule + requirement +
       (toolsAvailable ? '' : '本次仅复核已有事实，禁止调用工具。');
     const label = (omitted: number) => omitted ? `宿主候选（省略末尾 ${omitted} 条）：` : '宿主候选（无省略）：';
@@ -262,7 +212,7 @@ export class FailureReview {
 
   /** 先走原有公开校验，再按实际不合格字段给出有限的纠偏原因。 */
   private unsafe(reviewField: ReviewField, value: unknown, secrets: string[]): undefined {
-    if (this.contextRequired) this.formatIssue = { reviewField, reviewRule: rejectedRule(value, secrets) };
+    this.formatIssue = { reviewField, reviewRule: rejectedRule(value, secrets) };
     return this.fail(reviewField === 'reason' ? 'UNSAFE_REASON' : 'UNSAFE_SUMMARY');
   }
 
@@ -277,25 +227,21 @@ export class FailureReview {
     this.formatIssue = undefined;
     const { failReview, reason, processedEventIds } = raw;
     this.matched = undefined;
-    if (this.contextRequired) {
-      if (object(failReview)) {
-        const candidate = this.facts.find(item => item.source !== 'NO_READ_TOOL' && item.source === failReview.source &&
-          item.blocker === failReview.blocker && item.operationId === failReview.operationId);
-        if (candidate && candidate.source !== 'NO_READ_TOOL' && isDeepStrictEqual(candidate.context, failReview.context)) {
-          this.matched = candidate.context;
-        }
+    if (object(failReview)) {
+      const candidate = this.facts.find(item => item.source === failReview.source &&
+        item.blocker === failReview.blocker && item.operationId === failReview.operationId);
+      if (candidate && isDeepStrictEqual(candidate.context, failReview.context)) {
+        this.matched = candidate.context;
       }
-      if (typeof reason !== 'string' || !reason.trim()) return this.fail('MISSING_REASON');
     }
+    if (typeof reason !== 'string' || !reason.trim()) return this.fail('MISSING_REASON');
     if (first === undefined) return;
-    if (this.contextRequired && (!this.facts.length || (object(failReview) && failReview.source === 'NO_READ_TOOL'))) {
-      return this.fail('NO_FAILURE_RECEIPT');
-    }
+    if (!this.facts.length) return this.fail('NO_FAILURE_RECEIPT');
     if (!object(failReview)) return this.fail('MISSING_REVIEW');
     if (!publicFact(reason, secrets)) return this.unsafe('reason', reason, secrets);
     if (reason === first) return this.fail('REPEATED_REASON');
     const { blocker, source, gap, evidence, requiredFix, operationId } = failReview;
-    if (!blockerOf(blocker) || (source !== 'RESULT' && source !== 'REJECTED' && source !== 'NO_READ_TOOL')) {
+    if (!blockerOf(blocker) || (source !== 'RESULT' && source !== 'REJECTED')) {
       return this.fail('INVALID_CLASSIFICATION');
     }
     if (typeof gap !== 'string' || typeof evidence !== 'string' || typeof requiredFix !== 'string') {
@@ -306,27 +252,19 @@ export class FailureReview {
     if (!publicFact(requiredFix, secrets)) return this.unsafe('requiredFix', requiredFix, secrets);
     if (new Set([gap, evidence, requiredFix]).size !== 3 ||
         new Set([gap, evidence, requiredFix, reason, first]).size !== 5) return this.fail('REPEATED_SUMMARY');
-    let fact: Fact | undefined;
-    if (source === 'NO_READ_TOOL') {
-      if (blocker !== 'NO_SAFE_ACTION' || operationId !== undefined) return this.fail('INVALID_NO_READ_TOOL');
-      fact = this.facts.find(item => item.source === 'NO_READ_TOOL');
-    } else {
-      if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return this.fail('INVALID_OPERATION_ID');
-      fact = this.facts.find(item => item.source === source && item.blocker === blocker && item.operationId === operationId);
-    }
+    if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return this.fail('INVALID_OPERATION_ID');
+    const fact = this.facts.find(item => item.source === source && item.blocker === blocker && item.operationId === operationId);
     if (!fact) return this.fail(this.facts.length ? 'REFERENCE_MISMATCH' : 'EMPTY_CANDIDATES');
-    if (this.contextRequired) {
-      if (!object(failReview.context)) return this.fail('MISSING_CONTEXT');
-      if (!this.matched) return this.fail('CONTEXT_MISMATCH');
-      // 业务环节由模型根据同轮计划说明，不能用它推断或替换任何操作证据；只填任一授权工具名也不算说明。
-      if (!publicWorkflow(failReview.workflow, secrets) || failReview.workflow === this.matched.tool ||
-          this.authorizedTools.has(failReview.workflow)) return this.fail('MISSING_WORKFLOW');
-    }
+    if (!object(failReview.context)) return this.fail('MISSING_CONTEXT');
+    if (!this.matched) return this.fail('CONTEXT_MISMATCH');
+    // 业务环节由模型根据同轮计划说明，不能用它推断或替换任何操作证据；只填任一授权工具名也不算说明。
+    if (!publicWorkflow(failReview.workflow, secrets) || failReview.workflow === this.matched.tool ||
+        this.authorizedTools.has(failReview.workflow)) return this.fail('MISSING_WORKFLOW');
     const visible = JSON.parse(publicDecision(raw)(secrets)) as Json;
     // Java LensFailureReview.parse 只允许 FAIL 事件上的 action/reason/failReview/progress 四键。
     const event: Json = { action: 'FAIL', reason: visible.reason };
     if (visible.progress !== undefined) event.progress = visible.progress;
-    event.failReview = { ...fact, gap, evidence, requiredFix, ...(this.contextRequired ? { workflow: failReview.workflow } : {}) };
+    event.failReview = { ...fact, gap, evidence, requiredFix, workflow: failReview.workflow };
     return { ...event, ...(processedEventIds === undefined ? {} : { processedEventIds }) };
   }
 }

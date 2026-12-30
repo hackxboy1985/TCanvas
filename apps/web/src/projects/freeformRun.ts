@@ -61,7 +61,7 @@ export type RunSession = z.infer<typeof session>
 export type RunAction = 'cancel' | 'restart'
 const summary = z.object({
   canvasId: canvasKey, name: z.string(), version: z.number().int().nonnegative(), task: task.nullish(),
-  projectName: z.string().trim().nullish(), projectGroupName: z.string().trim().nullish(), projectGroupId: id.nullish(),
+  episodeName: z.string().trim().nullish(), projectGroupName: z.string().trim().nullish(), projectGroupId: id.nullish(),
 })
 const detail = summary.extend({ flow: snapshot, editable: z.boolean(), readOnlyView: z.boolean().optional() })
 export type CanvasTaskStatus = z.infer<typeof taskStatus>

@@ -59,17 +59,15 @@ test('先移除凭据再限长，保留空待办而不推断任务状态', () =>
 
 
 test('公开 FAIL 事件按 V33 白名单投影 failReview，文本经 publicFact 限长脱敏，非法结构整项省略', () => {
-  const failReview = { blocker: 'NO_SAFE_ACTION', source: 'NO_READ_TOOL',
-    gap: '节点缺少可用的输入图片', evidence: '授权目录没有只读工具', requiredFix: '补齐输入图片后重新提交' };
+  const context = { step: 1, tool: 'gycanvas_free_task_get', status: 'FAILED', taskId: '42', errorCode: 'CONTENT_REJECTED' };
+  const failReview = { blocker: 'TASK_FAILED', source: 'RESULT', operationId: 'a'.repeat(64),
+    gap: '节点缺少可用的输入图片', evidence: '宿主回执确认任务已失败', requiredFix: '补齐输入图片后重新提交',
+    context, workflow: '核对台词与音效入点' };
   assert.deepEqual(JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview, secret: '隐私' })([])),
     { action: 'FAIL', reason: '无法继续', failReview });
   const extra = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
     failReview: { ...failReview, extra: '隐私' } })([]));
   assert.deepEqual(extra.failReview, failReview, '只保留 Java parse 白名单字段');
-
-  const receipt = { blocker: 'TASK_FAILED', source: 'RESULT', operationId: 'a'.repeat(64),
-    gap: '节点缺少可用的输入图片', evidence: '宿主回执确认任务已失败', requiredFix: '补齐输入图片后重新提交' };
-  assert.deepEqual(JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview: receipt })([])).failReview, receipt);
 
   const long = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
     failReview: { ...failReview, evidence: 'a'.repeat(250) } })([]));
@@ -83,11 +81,14 @@ test('公开 FAIL 事件按 V33 白名单投影 failReview，文本经 publicFac
 
   for (const bad of [
     { ...failReview, blocker: 'OTHER' },
-    { ...failReview, blocker: 'TASK_FAILED' },
-    { ...failReview, operationId: 'a'.repeat(64) },
-    { ...receipt, operationId: undefined },
-    { ...receipt, operationId: 'not-a-receipt' },
-    { ...receipt, blocker: 'AUTHORIZATION' },
+    { ...failReview, blocker: undefined },
+    { ...failReview, context: undefined },
+    { ...failReview, context: { ...context, status: 'UNKNOWN' } },
+    { ...failReview, source: 'REJECTED' },
+    { ...failReview, operationId: undefined },
+    { ...failReview, operationId: 'not-a-receipt' },
+    { blocker: 'NO_SAFE_ACTION', source: 'NO_READ_TOOL',
+      gap: failReview.gap, evidence: failReview.evidence, requiredFix: failReview.requiredFix },
     { ...failReview, gap: failReview.evidence },
     { ...failReview, requiredFix: '' },
   ]) {

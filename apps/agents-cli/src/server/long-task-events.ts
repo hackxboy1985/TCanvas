@@ -101,7 +101,7 @@ export function rejectedRule(value: unknown, secrets: string[]): ReviewRule {
 
 /** 与 Java LensFailureReview.parse 对齐：仅投影复核白名单及已匹配的宿主上下文。 */
 const failReviewBlockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
-const failReviewSources: readonly string[] = ['RESULT', 'REJECTED', 'NO_READ_TOOL'];
+const failReviewSources: readonly string[] = ['RESULT', 'REJECTED'];
 
 /** 只投影已核实的 failReview 白名单字段；文本走 publicFact 限长脱敏，不合法整项省略。 */
 function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
@@ -112,21 +112,13 @@ function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
   if (typeof source !== 'string' || !failReviewSources.includes(source)) return undefined;
   if (!publicFact(gap, secrets) || !publicFact(evidence, secrets) || !publicFact(requiredFix, secrets)) return undefined;
   if (new Set([gap, evidence, requiredFix]).size !== 3) return undefined;
-  if (source === 'NO_READ_TOOL') {
-    if (blocker !== 'NO_SAFE_ACTION' || operationId !== undefined) return undefined;
-    return { blocker, source, gap, evidence, requiredFix };
-  }
   if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return undefined;
-  if (review.context === undefined) {
-    if (blocker === 'AUTHORIZATION' && source !== 'REJECTED') return undefined;
-    if (blocker === 'TASK_FAILED' && source !== 'RESULT') return undefined;
-  }
   // 工具键只供宿主内部核账，对外中文名由宿主投影；不接受额外文本。
   const context = safeContext(review.context, secrets);
-  if (review.context !== undefined && (!context || !failureContext(context) || (source === 'REJECTED') !== (context.status === 'REJECTED'))) return;
-  // 新协议只在已对齐真实回执的正式失败上附加业务环节；旧协议不扩展字段。
-  if (context && (!publicWorkflow(review.workflow, secrets) || review.workflow === context.tool)) return;
-  return { blocker, source, gap, evidence, requiredFix, operationId, ...(context ? { context, workflow: review.workflow } : {}) };
+  if (!context || !failureContext(context) || (source === 'REJECTED') !== (context.status === 'REJECTED')) return;
+  // 只在已对齐真实回执的正式失败上附加业务环节。
+  if (!publicWorkflow(review.workflow, secrets) || review.workflow === context.tool) return;
+  return { blocker, source, gap, evidence, requiredFix, operationId, context, workflow: review.workflow };
 }
 
 /** 延迟至上报时注入实际凭据，避免先裁剪再脱敏泄露凭据前缀。 */

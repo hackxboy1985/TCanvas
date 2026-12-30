@@ -199,7 +199,7 @@ describe('同一云端画布', () => {
 
   it('按字符串组编号筛选，保留同名集和未分组画布，删除末项后回到全部', async () => {
     setupEditor()
-    const first = { ...item, projectGroupId: '9007199254740992', projectGroupName: ' 春天 ', projectName: '第一集' }
+    const first = { ...item, projectGroupId: '9007199254740992', projectGroupName: ' 春天 ', episodeName: '第一集' }
     const second = { ...first, canvasId: '22' }
     const third = { ...first, canvasId: '33', projectGroupId: '9007199254740993', projectGroupName: '秋天' }
     const fourth = { ...item, canvasId: '44', projectGroupId: null, projectGroupName: null }
@@ -252,12 +252,12 @@ describe('同一云端画布', () => {
   })
 
   it('空白组名不发字段，创建响应保留组编号和集名', async () => {
-    const data = { ...item, projectName: '第二集', projectGroupName: '春天', projectGroupId: '9223372036854775807', editable: true, flow }
+    const data = { ...item, episodeName: '第二集', projectGroupName: '春天', projectGroupId: '9223372036854775807', editable: true, flow }
     const fetch = vi.fn().mockResolvedValueOnce(success()).mockResolvedValueOnce(response({ code: 200, data }))
     vi.stubGlobal('fetch', fetch)
     await createLibraryCanvas(' 画布一 ', flow, '  ')
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ name: item.name, flow })
-    expect(await createLibraryCanvas('第二集', flow, '春天')).toMatchObject({ projectName: data.projectName, projectGroupId: data.projectGroupId, projectGroupName: data.projectGroupName })
+    expect(await createLibraryCanvas('第二集', flow, '春天')).toMatchObject({ episodeName: data.episodeName, projectGroupId: data.projectGroupId, projectGroupName: data.projectGroupName })
   })
 
   it('本地入口按账号恢复草稿，打开列表和确认删除', async () => {

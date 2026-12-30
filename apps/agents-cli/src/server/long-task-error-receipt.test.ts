@@ -261,13 +261,15 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
     const status = mode === '查询不明' ? 'UNKNOWN' : mode === '无关成功' ? 'SUCCESS' : 'FAILED';
     const source = rejected ? 'REJECTED' : 'RESULT';
     const blocker = rejected ? 'AUTHORIZATION' : status === 'UNKNOWN' ? 'NO_SAFE_ACTION' : 'TASK_FAILED';
+    const contextStatus = rejected ? 'REJECTED' : status;
+    const errorCode = rejected ? 'TOOL_ACCESS_DENIED' : status === 'UNKNOWN' ? 'TASK_QUERY_FAILED' : 'CONTENT_REJECTED';
     const abort = new AbortController();
     const emitted: Json[] = [];
     const calls: Json[] = [];
     let modelCount = 0;
     const { input, execute } = await loopback(t, (path, body) => {
       if (path === HOST_ROOT + '/tools/catalog') return { model, modelMode: 'METERED', catalogDigest: 'test-digest',
-        failReviewRequired: true, contextRefs: {}, rules: '核实', allowedTools: [{ name: Tool.Query, readOnly: true,
+        failReviewRequired: true, reviewContextRequired: true, contextRefs: {}, rules: '核实', allowedTools: [{ name: Tool.Query, readOnly: true,
           parameters: { type: 'object' }, description: '查询' }] };
       if (path === HOST_ROOT + '/session/events') {
         const event = (body.events as Json[])[0];
@@ -286,7 +288,9 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
           pending: status === 'UNKNOWN', errorCode: status === 'UNKNOWN' ? 'TASK_QUERY_FAILED' : undefined };
         return { ok: true, content: JSON.stringify(content), data: { operationId: body.operationId, kind: source,
           tasks: rejected ? [] : [{ taskId, status }], failBlocker: status === 'SUCCESS' ? undefined : blocker,
-          replayed: mode === '宿主回放' } };
+          replayed: mode === '宿主回放',
+          reviewContext: { step: body.reviewStep, tool: body.toolName, status: contextStatus,
+            ...(rejected ? {} : { taskId }), errorCode } } };
       }
       assert.equal(path, '/model');
       modelCount++;
@@ -296,12 +300,14 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
           tool_calls: [{ id: 'read', type: 'function', function: { name: Tool.Query, arguments: '{}' } }] } }
         : stop({ action: 'FAIL', reason: '已核实仍有缺口', privateNote: '不可外发', progress: { status: '文'.repeat(300) },
           failReview: { blocker, source, operationId: mode === '伪造来源' ? '1'.repeat(64) : calls[0].operationId,
+            context: { step: calls[0].reviewStep, tool: Tool.Query, status: contextStatus,
+              ...(rejected ? {} : { taskId }), errorCode }, workflow: '核对当前任务状态',
             gap: '当前节点缺少所需资产', evidence: mode === '敏感摘要' ? 'mock-host' : '宿主未返回成片', requiredFix: '恢复节点输入后重新检查' } });
       return { model, usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 }, choices: [choice] };
     });
     const traces: Json[] = [];
     const turn = execute({ ...input, signal: abort.signal, track: async tracking => { traces.push(tracking.trace); } });
-    if (['无关成功', '宿主回放', '伪造来源', '敏感摘要'].includes(mode)) {
+    if (['无关成功', '宿主回放', '伪造来源', '敏感摘要', '查询不明'].includes(mode)) {
       await assert.rejects(turn, /FAIL_REVIEW_INVALID/);
       assert.equal(traces.at(-1)?.reviewIssue, mode === '敏感摘要' ? 'UNSAFE_CONTENT' : 'NO_CONFIRMED_FACT');
       assert.deepEqual(emitted, []);

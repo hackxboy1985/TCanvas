@@ -199,7 +199,7 @@ function logInvalidDecision(reason: string, content: string): void {
 }
 
 /** 只接受正常停止后的结构化出口；任务归属、事件确认和交付验收由运行层校验。 */
-function parseDecision(choice: Json, reviewContextRequired = false): Json {
+function parseDecision(choice: Json, failReviewRequired = false): Json {
   const message = choice.message;
   if (choice.finish_reason !== 'stop' || !object(message) || message.function_call != null ||
       message.tool_calls != null || typeof message.content !== 'string') throw new Error('INVALID_COMPLETION');
@@ -207,7 +207,7 @@ function parseDecision(choice: Json, reviewContextRequired = false): Json {
   try { value = JSON.parse(message.content); } catch { logInvalidDecision('NOT_JSON', message.content); throw new Error('INVALID_DECISION'); }
   if (object(value)) {
     if (value.action === 'WAIT' && object(value.wait)) return value;
-    if (value.action === 'FAIL' && (reviewContextRequired || id(value.reason))) return value;
+    if (value.action === 'FAIL' && (failReviewRequired || id(value.reason))) return value;
     if (value.action === 'COMPLETE' && object(value.evidence) && Object.keys(value.evidence).length) return value;
   }
   logInvalidDecision('INVALID_SHAPE', message.content);
@@ -257,7 +257,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
     const signal = remaining > 0x7fffffff ? input.signal : AbortSignal.any([input.signal, AbortSignal.timeout(remaining)]);
     const turn = { runId: scope.runId, scopeRef, attemptId, claimVersion, sessionId, deadlineAt, toolSetRef };
     signal.throwIfAborted();
-    const open = { ...turn, modelMode: metered, reviewContextSupported: true };
+    const open = { ...turn, modelMode: metered };
     let catalog: Json;
     try {
       catalog = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/tools/catalog', open, requestSignal(signal));
@@ -296,9 +296,10 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       await input.track?.(tracking);
       const tools = grantedTools(catalog);
       if ('failReviewRequired' in catalog && typeof catalog.failReviewRequired !== 'boolean') throw new Error('INVALID_CATALOG');
-      const contextRequired = catalog.failReviewRequired === true && catalog.reviewContextRequired === true;
-      const strict = catalog.failReviewRequired
-        ? new FailureReview(tools.some(tool => tool.readOnly), contextRequired, tools.map(tool => tool.name))
+      if ('reviewContextRequired' in catalog && typeof catalog.reviewContextRequired !== 'boolean') throw new Error('INVALID_CATALOG');
+      if (catalog.failReviewRequired === true && catalog.reviewContextRequired !== true) throw new Error('INVALID_CATALOG');
+      const strict = catalog.failReviewRequired === true
+        ? new FailureReview(tools.map(tool => tool.name))
         : undefined;
       const secrets = [peer.token, peer.hostToken, token, String(catalog.catalogDigest)];
       // 兼容现有后台 Skill 的 continuation 读取方式；只去掉已搬入续轮的重复 flow。
@@ -467,7 +468,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           let decision: Json;
           try {
             await mark({ phase: 'MODEL', module: 'executor', method: 'parseDecision', taskIds: [] });
-            decision = parseDecision(raw.choices[0], contextRequired);
+            decision = parseDecision(raw.choices[0], strict !== undefined);
           } catch (error) {
             // 非法决策只回灌协议错误并让模型改写，不能把整单直接变成 FAILED。
             const choice = raw.choices[0];
@@ -483,7 +484,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
           if (decision.action === 'FAIL' && strict) {
             // 总纠偏额度先耗尽时，首次 FAIL 还没有发起过复核。
             if (firstFailure === undefined && invalidDecisions >= maxDecisionCorrections) throw new Error('INVALID_DECISION');
-            if (contextRequired) decision = normalizeReview(decision);
+            decision = normalizeReview(decision);
             const verified = strict.decision(decision, firstFailure, secrets);
             if (!verified) {
               // 次数按已发起的复核计算，首次退回为 0；耗尽也在封权前留痕。
@@ -566,7 +567,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
         messages.push(modelMessage({ role: 'assistant', content: plan!, toolCalls: batch.toolCalls }));
         // 新一批覆盖旧证据，整批必须都是新确认结果，避免一次查询掩盖之后的未决提交。
         newResult = failureRetries > 0 && id(progress.purpose);
-        strict?.begin(newResult);
+        strict?.begin();
         retryableBatch = false;
         let lookupFailed = false;
         for (const call of batch.toolCalls) {
@@ -623,7 +624,7 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             runId: scope.runId, attemptId, claimVersion, scopeRef, toolSetRef, ...auth, toolCallId: call.id,
             operationId, toolName: call.name, providerKind: 'remote', args,
             ...(strict ? { failReviewBatch: modelNumber } : {}),
-            ...(contextRequired ? { reviewStep: toolNumber } : {}),
+            ...(strict ? { reviewStep: toolNumber } : {}),
           }, readOnly ? requestSignal(signal) : signal), readOnly, signal);
           if ('transport' in outcome) {
             // 只配对工具消息与事件；通信事实不是业务回执，不得缓存、登记或用于复审。
@@ -638,11 +639,11 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
             continue;
           }
           const { reply } = outcome;
-          const context = contextRequired && object(reply.data) ? receiptContext(reply.data, call.name, toolNumber, secrets) : undefined;
+          const context = strict && object(reply.data) ? receiptContext(reply.data, call.name, toolNumber, secrets) : undefined;
           const { message: content, kind, receipt, retryable } = recordReceipt(reply, operation, taskIds, !!strict, context);
           operations.push({ tool: call.name, ...receipt });
           retryableBatch ||= retryable;
-          strict?.record(reply.content as string, reply.data as Json, call.name, readOnly, context, retryable);
+          strict?.record(reply.content as string, reply.data as Json, context, retryable);
           tracking = trackOperation(tracking, operation, false);
           await input.track?.(tracking);
           messages.push(modelMessage({ role: 'tool', toolCallId: call.id, content }));

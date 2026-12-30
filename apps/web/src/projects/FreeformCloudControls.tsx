@@ -227,7 +227,7 @@ export function CloudLibrary(): JSX.Element {
   }, [open])
 
   const update = async (item?: CanvasSummary) => {
-    if (busy || (item && !window.confirm($('确认删除画布？') + ' ' + (item.projectName || item.name) + ' · ' + item.canvasId))) return
+    if (busy || (item && !window.confirm($('确认删除画布？') + ' ' + (item.episodeName || item.name) + ' · ' + item.canvasId))) return
     setBusy(true)
     setError('')
     try {
@@ -268,7 +268,7 @@ export function CloudLibrary(): JSX.Element {
           <Text className="freeform-library-heading" component="h3" fw={600} size="sm">{group.label}</Text>
           {group.rows.map(item => <Group className="freeform-library-row" key={item.canvasId} wrap="nowrap" justify="space-between">
             <div className="freeform-library-info">
-              <Text className="freeform-library-link" component="a" c="blue" href={canvasHref(item.canvasId)}>{item.projectName || item.name}</Text>
+              <Text className="freeform-library-link" component="a" c="blue" href={canvasHref(item.canvasId)}>{item.episodeName || item.name}</Text>
               <Text className="freeform-library-id" size="xs" c="dimmed">{$('画布编号：')}{item.canvasId}</Text>
             </div>
             <Button className="freeform-library-delete" size="xs" color="red" variant="subtle" disabled={busy} onClick={() => update(item)}>{$('删除')}</Button>

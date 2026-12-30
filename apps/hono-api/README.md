@@ -216,7 +216,7 @@ V30 是 V29 的增量技能草稿，不代表已发布。草稿要求 Agent 在�
 
 严格复核因 `FAIL_REVIEW_INVALID` 停止时，CLI 日志中的最后一次 `detail` 与终态事件 `reviewDetail` 对应。仅当 Lens 本轮目录明确声明 `reviewDetailSupported: true` 才在原 `FRAMEWORK_STOP` 事件中附带该枚举；旧目录仍只传 `reviewIssue`。Lens 校验细分原因与所属类别后保存在原审计正文，仅管理员查看。首次例行退回、取消、截止、其他终态不附带拒绝细节，不上传被拒的模型正文。
 
-当 CLI 开轮发送 `reviewContextSupported: true` 且宿主返回 `reviewContextRequired: true`，`failReview.context` 必须逐字段复用本批最新合格回执的 `data.reviewContext`，不接受仅以 `NO_READ_TOOL` 结案。工具顺序用 `reviewStep` 与回执步骤对齐。工具、节点、任务、状态和具体业务码由宿主回执提供，不能从模型描述猜测。业务流程不是固定枚举；新协议只要求模型依据实际计划在 `failReview.workflow` 自由报告受阻环节，不作为回执真假判定或固定分类查表依据。可重试或未确认的操作须打回 Agent 分析，不自动重派。终态用 `MATCHED` 区分核实过的候选与仅作定位的 `LAST_RECEIPT`；没有匹配证据不代表节点失败。格式错误使用 `reviewField` 与 `reviewRule` 定位，不等同于素材审核。素材 HTTPS 引用在摘要中归一化，原始回执不因此改写。失败复核的规则判定只由 CLI `FailureReview` 执行，Lens 只核对当前账本的签发锚点，不二次判定 workflow 或公开文案。先升级全部 agents-cli，再升级 Lens 回调节点。
+`CANVAS` 生成轮次固定返回 `failReviewRequired: true`、`reviewDetailSupported: true`、`reviewContextRequired: true`，不再通过 `reviewContextSupported` 协商。`failReview.context` 必须逐字段复用本批最新合格回执的 `data.reviewContext`，不再保留无 `context` 的旧协议路径，也不接受仅以 `NO_READ_TOOL` 结案。工具顺序用 `reviewStep` 与回执步骤对齐。工具、节点、任务、状态和具体业务码由宿主回执提供，不能从模型描述猜测。业务流程不是固定枚举；新协议只要求模型依据实际计划在 `failReview.workflow` 自由报告受阻环节，不作为回执真假判定或固定分类查表依据。可重试或未确认的操作须打回 Agent 分析，不自动重派。终态用 `MATCHED` 区分核实过的候选与仅作定位的 `LAST_RECEIPT`；没有匹配证据不代表节点失败。格式错误使用 `reviewField` 与 `reviewRule` 定位，不等同于素材审核。素材 HTTPS 引用在摘要中归一化，原始回执不因此改写。失败复核的规则判定只由 CLI `FailureReview` 执行，Lens 只核对当前账本的签发锚点，不二次判定 workflow 或公开文案。此版硬切换：先升级 Lens 回调节点，再升级 agents-cli，最后启用 V8 模板。
 
 补充（2026-12-25，Lens V2 一期）：Lens 仅向具备授权的同一恢复链提供拆镜回执 `requestId`，可作为 `splitRequestId` 分页只读复查，不能凭历史文本赋权。任务本人在宿主恢复接口附加的 `resumeInstruction` 经 `contextRefs` 传递，不改变原交付约束，也不启用运行中问答。跨单滚动补位由 CLI 在并发上限内调度，不经过 Hono。工具执行与短请求超时分离的部署记录仅针对 9098/18898。
 
