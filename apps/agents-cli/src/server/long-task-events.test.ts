@@ -95,3 +95,19 @@ test('公开 FAIL 事件按 V33 白名单投影 failReview，文本经 publicFac
     assert.equal(value.failReview, undefined, JSON.stringify(bad));
   }
 });
+
+test('公开 FAIL 事件保留 workflow 的业务描述，仍拒绝等于已匹配 context.tool 或格式坏文本', () => {
+  const context = { step: 1, tool: 'gycanvas_free_task_get', status: 'FAILED', taskId: '42', errorCode: 'CONTENT_REJECTED' };
+  const review = { blocker: 'TASK_FAILED', source: 'RESULT', operationId: 'a'.repeat(64),
+    gap: '节点缺少可用的输入图片', evidence: '宿主回执确认任务已失败', requiredFix: '补齐输入图片后重新提交',
+    context, workflow: '核对 gycanvas_free_extract_assets 返回的资产清单' };
+  assert.deepEqual(JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续', failReview: review })([])).failReview, review);
+  for (const workflow of [context.tool, undefined, '', '字'.repeat(201), '两行\n说明', 'https://host.invalid']) {
+    const visible = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
+      failReview: { ...review, workflow } })([]));
+    assert.equal(visible.failReview, undefined);
+  }
+  const credential = JSON.parse(publicDecision({ action: 'FAIL', reason: '无法继续',
+    failReview: { ...review, workflow: '包含私密口令' } })(['私密口令']));
+  assert.equal(credential.failReview, undefined);
+});

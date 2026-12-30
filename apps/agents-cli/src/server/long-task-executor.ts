@@ -297,7 +297,9 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       const tools = grantedTools(catalog);
       if ('failReviewRequired' in catalog && typeof catalog.failReviewRequired !== 'boolean') throw new Error('INVALID_CATALOG');
       const contextRequired = catalog.failReviewRequired === true && catalog.reviewContextRequired === true;
-      const strict = catalog.failReviewRequired ? new FailureReview(tools.some(tool => tool.readOnly), contextRequired) : undefined;
+      const strict = catalog.failReviewRequired
+        ? new FailureReview(tools.some(tool => tool.readOnly), contextRequired, tools.map(tool => tool.name))
+        : undefined;
       const secrets = [peer.token, peer.hostToken, token, String(catalog.catalogDigest)];
       // 兼容现有后台 Skill 的 continuation 读取方式；只去掉已搬入续轮的重复 flow。
       const grantContexts = catalog.contextRefs as Json;

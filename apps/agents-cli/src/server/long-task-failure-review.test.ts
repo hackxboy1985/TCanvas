@@ -162,6 +162,29 @@ test('业务环节自由填写且只随已采纳的复核发出，不替代真�
   }
 });
 
+test('workflow 不能只填本轮任一授权工具名，普通业务描述与未授权名称可通过', () => {
+  const otherTool = 'gycanvas_free_extract_assets';
+  const strict = new FailureReview(true, true, [taskTool, otherTool]);
+  const context = { step: 1, tool: taskTool, status: 'FAILED', taskId: '42', errorCode: 'CONTENT_REJECTED' } as const;
+  const receipt = taskData({ tasks: [{ taskId: '42', status: 'FAILED' }], reviewContext: context });
+  strict.begin(true);
+  strict.record(JSON.stringify({ taskId: '42', status: 'FAILED', pending: false }), receipt, taskTool, true,
+    receiptContext(receipt, taskTool, 1, []));
+  for (const workflow of [taskTool, otherTool]) {
+    assert.equal(strict.decision(fail(review({ context, workflow })), first, []), undefined);
+    assert.equal(strict.detail, 'MISSING_WORKFLOW');
+    assert.equal(strict.issue, 'MISSING_FIELDS');
+  }
+  for (const workflow of ['逐帧确认片尾字幕入点', '核对 gycanvas_free_extract_assets 返回的资产清单', 'gycanvas_unknown_tool']) {
+    const decision = fail(review({ context, workflow }));
+    assert.deepEqual(strict.decision(decision, first, []), decision);
+  }
+  for (const workflow of [undefined, '', '字'.repeat(201), '两行\n说明', 'https://host.invalid', '<参数>']) {
+    assert.equal(strict.decision(fail(review({ context, workflow })), first, []), undefined);
+    assert.equal(strict.detail, 'MISSING_WORKFLOW');
+  }
+});
+
 test('动态工具的同步拒绝只认本轮宿主签发；标识有界且不接受链接、空白与控制字符', () => {
   const tool = 'Confirm-Clip_Review';
   const context = { step: 2, tool, status: 'REJECTED', nodeId: '场记.甲#2', errorCode: 'TOOL_ACCESS_DENIED' };

@@ -1613,6 +1613,24 @@ test('动态授权的非只读工具按宿主签发复核，任意标识原样�
   assert.doesNotMatch(JSON.stringify([log.mock.calls.map(item => item.arguments), sim.events]), /DO_NOT_LOG/u);
 });
 
+test('workflow 只填任一授权工具名以 MISSING_WORKFLOW 退回，普通业务描述通过', async t => {
+  const other = { ...tool, name: 'gycanvas_free_extract_assets' };
+  const open = { ...contextGrant, allowedTools: [taskGetTool, other] };
+  const log = t.mock.method(console, 'error', () => {});
+  const final = { action: 'FAIL', reason: '已核实输入图片过小', failReview: { ...taskFailedReview, context: signedContext,
+    workflow: '逐帧确认片尾字幕入点' } };
+  const sameTool = { ...final, failReview: { ...final.failReview, workflow: taskGetTool.name } };
+  const otherTool = { ...final, failReview: { ...final.failReview, workflow: other.name } };
+  const sim = simulate(t, [stop({ action: 'FAIL' }), purposeBatch('检查任务', call('x', taskGetTool.name)),
+    stop(sameTool), stop(otherTool), stop(final)], signedReceipt, open);
+  const result = await sim.execute(invocation);
+  assert.deepEqual(result.decision, final);
+  assert.deepEqual(JSON.parse(String(sim.events.at(-1)?.content)), final);
+  assert.deepEqual((sim.requests[0].tools as Json[]).map(item => (item.function as Json).name), [taskGetTool.name, other.name]);
+  assert.deepEqual(log.mock.calls.map(item => JSON.parse(String(item.arguments[1])).detail),
+    ['MISSING_REASON', 'MISSING_WORKFLOW', 'MISSING_WORKFLOW']);
+});
+
 test('缺少原因退回后，按同批回执逐字段复核，只有改正的上下文随最终事件发出', async t => {
   const log = t.mock.method(console, 'error', () => {});
   const final = { action: 'FAIL', reason: '已核实输入图片过小', failReview: { ...taskFailedReview, workflow: '剪辑版与导演批注逐帧核对', context: signedContext } };

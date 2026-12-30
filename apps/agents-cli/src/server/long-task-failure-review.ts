@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { failureContext, type ReviewContext, type ContextSource } from './long-task-review-context.js';
-import { publicDecision, publicFact, rejectedRule, reviewRules, type ReviewField, type ReviewRule } from './long-task-events.js';
+import { publicDecision, publicFact, publicWorkflow, rejectedRule, reviewRules, type ReviewField, type ReviewRule } from './long-task-events.js';
 import { confirmedResult, retryableGuidance, retryableReceipt } from './long-task-recovery.js';
 import type { ReviewIssue } from './long-task-operations.js';
 import type { Json } from './long-task-types.js';
@@ -163,6 +163,8 @@ export class FailureReview {
   get format() { return this.formatIssue; }
   private lastReceipt?: ReviewContext;
   private matched?: ReviewContext;
+  /** 本轮目录授权的全部工具名；workflow 只填其中任一纯工具名均不能算业务环节。 */
+  private readonly authorizedTools: ReadonlySet<string>;
 
   /** 最近回执只用于定位，不能替代同一候选的完整匹配。 */
   get location(): { reviewContext?: ReviewContext; reviewContextSource?: ContextSource } {
@@ -181,7 +183,8 @@ export class FailureReview {
     return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
   }
 
-  constructor(hasReadTool: boolean, readonly contextRequired = false) {
+  constructor(hasReadTool: boolean, readonly contextRequired = false, authorizedTools: readonly string[] = []) {
+    this.authorizedTools = new Set(authorizedTools);
     this.facts = hasReadTool || contextRequired ? [] : [{ source: 'NO_READ_TOOL', blocker: 'NO_SAFE_ACTION' }];
   }
 
@@ -315,8 +318,9 @@ export class FailureReview {
     if (this.contextRequired) {
       if (!object(failReview.context)) return this.fail('MISSING_CONTEXT');
       if (!this.matched) return this.fail('CONTEXT_MISMATCH');
-      // 业务环节由模型根据同轮计划说明，不能用它推断或替换任何操作证据。
-      if (!publicFact(failReview.workflow, secrets) || failReview.workflow === this.matched.tool) return this.fail('MISSING_WORKFLOW');
+      // 业务环节由模型根据同轮计划说明，不能用它推断或替换任何操作证据；只填任一授权工具名也不算说明。
+      if (!publicWorkflow(failReview.workflow, secrets) || failReview.workflow === this.matched.tool ||
+          this.authorizedTools.has(failReview.workflow)) return this.fail('MISSING_WORKFLOW');
     }
     const visible = JSON.parse(publicDecision(raw)(secrets)) as Json;
     // Java LensFailureReview.parse 只允许 FAIL 事件上的 action/reason/failReview/progress 四键。

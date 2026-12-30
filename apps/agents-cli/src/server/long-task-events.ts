@@ -64,25 +64,31 @@ export const reviewRules = {
 export type ReviewRule = keyof typeof reviewRules;
 
 /** 对外摘要和复核诊断共用相同的格式匹配，诊断不携带命中内容。 */
-function formatRule(text: string): ReviewRule | undefined {
+function formatRule(text: string, allowToolName = false): ReviewRule | undefined {
   if (/[\r\n]/u.test(text)) return 'MULTILINE';
   if (/(?:bearer|authorization|secret|password|cookie|token|api[_ -]?key)\b|\bsk-|密码|密钥/iu.test(text)) return 'CREDENTIAL';
   if (/\/\/|%[a-f0-9]{2}|(?:https?|data|file|mailto):|\.[a-z]{2,}/iu.test(text)) return 'LINK';
-  if (/[{}[\]<>\\=`]|\p{Cs}|\p{Cf}|\p{Cc}|(?:reasoning|thinking|arguments|prompt)\b|思维链|(?:gycanvas|tapcanvas)_/iu.test(text)) return 'RESERVED_FORMAT';
+  if (/[{}[\]<>\\=`]|\p{Cs}|\p{Cf}|\p{Cc}|(?:reasoning|thinking|arguments|prompt)\b|思维链/iu.test(text) ||
+      !allowToolName && /(?:gycanvas|tapcanvas)_/iu.test(text)) return 'RESERVED_FORMAT';
 }
 
 /** 只允许单行公开摘要，不展开嵌套对象、序列化参数、私有标签、密钥或链接。 */
-function summary(value: unknown, secrets: string[]): string {
+function summary(value: unknown, secrets: string[], allowToolName = false): string {
   if (typeof value !== 'string') return '';
   let text = publicText(value);
   for (const key of secrets) if (key) text = text.replaceAll(key, '…');
   text = text.replace(/\bBearer\s+[^\s]+/giu, '…');
-  return formatRule(text) ? '' : text.trim();
+  return formatRule(text, allowToolName) ? '' : text.trim();
 }
 
 /** 严格证据不允许经脱敏或裁剪后变成另一条事实。 */
 export function publicFact(value: unknown, secrets: string[]): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxText && summary(value, secrets) === value;
+}
+
+/** 业务流程由模型按同轮计划说明，可提到工具名；只填任一授权工具名由失败复核的全量授权集合拒绝。 */
+export function publicWorkflow(value: unknown, secrets: string[]): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxText && summary(value, secrets, true) === value;
 }
 
 /** 仅在公开校验失败后定位原因，不更改原有准入条件。 */
@@ -119,7 +125,7 @@ function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
   const context = safeContext(review.context, secrets);
   if (review.context !== undefined && (!context || !failureContext(context) || (source === 'REJECTED') !== (context.status === 'REJECTED'))) return;
   // 新协议只在已对齐真实回执的正式失败上附加业务环节；旧协议不扩展字段。
-  if (context && (!publicFact(review.workflow, secrets) || review.workflow === context.tool)) return;
+  if (context && (!publicWorkflow(review.workflow, secrets) || review.workflow === context.tool)) return;
   return { blocker, source, gap, evidence, requiredFix, operationId, ...(context ? { context, workflow: review.workflow } : {}) };
 }
 

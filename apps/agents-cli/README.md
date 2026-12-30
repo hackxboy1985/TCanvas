@@ -392,13 +392,13 @@ CLI 的 `INVALID_TOOL_ARGS` 表示整批参数解析失败，可按 `position`�
 
 模型工具参数解析报 `INVALID_TOOL_ARGS` 时，整批不执行，保留此前回执并要求模型重写该批；越权、重复调用号等错误不按参数错误放行。首次 `FAIL` 先退回复审，不能原样重复原因。未要求宿主签发且没有新核实结果时，须在 `failReview` 提供独立证据 `evidence` 和 `blocker`（`AUTHORIZATION`、`CONTENT_POLICY` 或 `NO_SAFE_ACTION`）。参数重写和失败复审各最多 3 次，同时受总纠错额度限制；复审不扩大授权，也不自动重派任务。
 
-宿主目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具只支持 `NO_READ_TOOL` + `NO_SAFE_ACTION`（不带操作号），不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
+`CANVAS` 生成模式的结构化目录声明 `failReviewRequired: true` 时，首次 FAIL 仅退回复审；最终 `failReview` 必须附 `gap`、`evidence`、`requiredFix` 三项互异且脱敏的公开短句，并引用本轮最新有效批次（`failReviewBatch`）的 `data.kind`、`data.operationId`、`data.failBlocker` 作为 `source`、`operationId`、`blocker`。仅接受宿主核实的 `AUTHORIZATION`、`TASK_FAILED`、`NO_SAFE_ACTION`；无只读目录且本轮未派发工具不能只凭 `NO_READ_TOOL` 宣告失败，仍需本轮真实失败回执；不等于无权。任务复查使用首次退回后带公开目的的只读实查，查询失败不代表任务失败，不得重投；同步失败无需重做收费操作。会话接口必须确认 `accepted: true` 并返回相符的 `attemptId` 和 `recordedEventId`，否则不能按 Agent 失败结案。证据持续不合法以 `FAIL_REVIEW_INVALID` 和 `reviewIssue` 留下框架诊断，取消、截止不携带该诊断。
 
 严格复核每次退回都会写 `LONG_TASK_FAIL_REVIEW_REJECTED`。按 `runId` 和领取版本 `claimVersion` 检索，用 `modelNumber`、已用纠偏次数 `failureRetries`、候选数 `candidateCount`、`issue`、`detail` 和 `exhausted` 还原顺序。`FIRST_FAIL` 是首次例行退回，不等于终态。再次退回会向模型反馈具体校验问题，区分没有可用候选与引用不匹配；不记录模型正文、证据文本或原始回执。仅以宿主终态审计判定整单结果，不从拒绝日志推断业务失败。 超出纠偏提示长度时只省略完整候选并明示数量，不截断操作编号，不修改实际校验集合。
 
 严格复核因 `FAIL_REVIEW_INVALID` 停止时，CLI 日志中的最后一次 `detail` 与终态事件 `reviewDetail` 对应。仅当 Lens 本轮目录明确声明 `reviewDetailSupported: true` 才在原 `FRAMEWORK_STOP` 事件中附带该枚举；旧目录仍只传 `reviewIssue`。Lens 校验细分原因与所属类别后保存在原审计正文，仅管理员查看。首次例行退回、取消、截止、其他终态不附带拒绝细节，不上传被拒的模型正文。
 
-当 CLI 开轮发送 `reviewContextSupported: true` 且宿主返回 `reviewContextRequired: true`，`failReview.context` 必须逐字段复用本批最新合格回执的 `data.reviewContext`，不接受仅以 `NO_READ_TOOL` 结案。工具顺序用 `reviewStep` 与回执步骤对齐。工具、节点、任务、状态和具体业务码由宿主回执提供，不能从模型描述猜测。业务流程不是固定枚举；新协议只要求模型依据实际计划在 `failReview.workflow` 自由报告受阻环节，不作为回执真假判定或固定分类查表依据。可重试或未确认的操作须打回 Agent 分析，不自动重派。终态用 `MATCHED` 区分核实过的候选与仅作定位的 `LAST_RECEIPT`；没有匹配证据不代表节点失败。格式错误使用 `reviewField` 与 `reviewRule` 定位，不等同于素材审核。素材 HTTPS 引用在摘要中归一化，原始回执不因此改写。先升级所有 Lens 回调节点再升级 CLI。
+当 CLI 开轮发送 `reviewContextSupported: true` 且宿主返回 `reviewContextRequired: true`，`failReview.context` 必须逐字段复用本批最新合格回执的 `data.reviewContext`，不接受仅以 `NO_READ_TOOL` 结案。工具顺序用 `reviewStep` 与回执步骤对齐。工具、节点、任务、状态和具体业务码由宿主回执提供，不能从模型描述猜测。业务流程不是固定枚举；新协议只要求模型依据实际计划在 `failReview.workflow` 自由报告受阻环节，不作为回执真假判定或固定分类查表依据。可重试或未确认的操作须打回 Agent 分析，不自动重派。终态用 `MATCHED` 区分核实过的候选与仅作定位的 `LAST_RECEIPT`；没有匹配证据不代表节点失败。格式错误使用 `reviewField` 与 `reviewRule` 定位，不等同于素材审核。素材 HTTPS 引用在摘要中归一化，原始回执不因此改写。失败复核的规则判定只由 CLI `FailureReview` 执行，Lens 只核对当前账本的签发锚点，不二次判定 workflow 或公开文案。先升级全部 agents-cli，再升级 Lens 回调节点。
 
 Lens 的远程工具拒绝、媒体终态失败、拆镜回执缺失及查询异常是不同事实；查询成功不代表生成成功。角色图原位限制来自宿主 V29 技能脚本，不是 CLI 新增的重提能力。
 
