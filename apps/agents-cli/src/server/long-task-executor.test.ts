@@ -36,7 +36,8 @@ const done = { action: 'COMPLETE', evidence: { ref: 'asset' } };
 function simulate(t: TestContext, answers: (Json | Response)[], receipt: (request: Json, signal: AbortSignal) => Json | Response, open: Json = grant, close: Json = { closed: true },
                   acknowledge: (event: Json) => Response = (event: Json) => Response.json({ accepted: true,
                     recordedEventId: event.id, attemptId: 'a' }),
-                   budget: LongTaskModelLimits = model, expectedRunId = invocation.scope.runId, expectedClaimVersion = invocation.claimVersion) {
+                   budget: LongTaskModelLimits = model, expectedRunId = invocation.scope.runId, expectedClaimVersion = invocation.claimVersion,
+                   expectedArgs: (index: number) => Json = () => ({ q: 1 })) {
   const events: Json[] = [];
   const order: string[] = [];
   const requests: Json[] = [];
@@ -74,7 +75,7 @@ function simulate(t: TestContext, answers: (Json | Response)[], receipt: (reques
     assert.equal(path, '/api/lens/background-long/tools/execute');
     assert.ok(Array.isArray(open.allowedTools) && (open.allowedTools as Json[]).some(item =>
       item !== null && typeof item === 'object' && !Array.isArray(item) && item.name === body.toolName));
-    assert.deepEqual(body.args, { q: 1 });
+    assert.deepEqual(body.args, expectedArgs(intents.length));
     assert.notEqual(body.operationId, body.toolCallId);
     intents.push(body);
     assert.ok(init?.signal);
@@ -577,6 +578,51 @@ test('WAIT_USER 只触发无工具纠错，拒绝纠错轮派单，仅上报修�
 
 const failed = { action: 'FAIL', reason: '缺少资料' };
 const malformed = { ...call('bad'), function: { name: tool.name, arguments: '{"q":' } };
+
+/** 使用通用参数名，验证透传只依赖本次授权的字段契约。 */
+const exactGrant = { ...grant, allowedTools: [{ ...tool, parameters: { type: 'object', properties: {
+  q: { anyOf: [
+    { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+    { type: 'string', pattern: '^[1-9][0-9]{0,18}$', maxLength: 19 },
+  ] },
+  count: { type: 'integer' },
+} } }] };
+const numericCall = (id: string, literal: string) => ({ ...call(id),
+  function: { name: tool.name, arguments: `{"q":${literal},"count":2}` } });
+
+test('相邻长整数保持独立操作号，原始数字和同号字符串只派发一次，安全整数不改类型', async t => {
+  const first = '99999999999999999', next = '100000000000000000';
+  const values = [first, next, Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)];
+  const expected = values.map(q => ({ q, count: 2 }));
+  const sim = simulate(t, [batch(numericCall('one', first), numericCall('two', next)),
+    batch(numericCall('again', JSON.stringify(first)), numericCall('safe', String(Number.MAX_SAFE_INTEGER)),
+      numericCall('quoted', JSON.stringify(String(Number.MAX_SAFE_INTEGER)))), stop(done)],
+    ({ operationId }) => ({ ok: true, content: '拒绝', data: { kind: 'REJECTED', operationId, tasks: [] } }),
+    exactGrant, undefined, undefined, undefined, undefined, undefined, index => expected[index]);
+  await sim.execute(invocation);
+  assert.deepEqual(sim.intents.map(item => item.toolCallId), ['one', 'two', 'safe', 'quoted']);
+  const hashes = values.map(q => createHash('sha256').update(JSON.stringify(
+    ['p', 't', 's', 'scope', tool.name, { count: 2, q }])).digest('hex'));
+  assert.deepEqual(sim.intents.map(item => item.operationId), hashes);
+  assert.equal(new Set(hashes).size, values.length);
+  const all = [expected[0], expected[1], expected[0], expected[2], expected[3]];
+  assert.deepEqual(sim.events.filter(event => event.role === 'call').map(event => JSON.parse(String(event.content))), all);
+  const history = sim.requests[2].messages as Json[];
+  const echoed = history.flatMap(message => Array.isArray(message.tool_calls) ? message.tool_calls as Json[] : []);
+  assert.deepEqual(echoed.map(item => JSON.parse(String((item.function as Json).arguments))), all);
+});
+
+test('超安全范围的指数和小数不能反推编号，整批纠错后才登记调用号', async t => {
+  const sim = simulate(t, [batch(call('kept'), numericCall('bad', '1e17')),
+    batch(call('kept'), numericCall('bad', '99999999999999999.0')), batch(call('kept')), stop(done)],
+    ({ operationId }) => ({ ok: true, content: 'ok', data: { kind: 'RESULT', operationId, tasks: [] } }), exactGrant);
+  await sim.execute(invocation);
+  assert.deepEqual(sim.intents.map(item => item.toolCallId), ['kept']);
+  for (const request of sim.requests.slice(1, 3)) {
+    const correction = (request.messages as Json[]).at(-1);
+    assert.ok(String(correction?.content).endsWith(JSON.stringify({ position: 2, tool: tool.name })));
+  }
+});
 
 test('批次尾部参数非法则整批不派发，允许重用未执行编号并只受理一次', async t => {
   const taskId = 'task-accepted';

@@ -21,9 +21,20 @@ export function parseTurnCalls(raw: Json, tools: RemoteToolDefinition[], ids: Se
   const staged = new Set(ids);
   try {
     const batch = parseCalls(raw, tools, staged);
+    // 同一份参数用于模型历史、事件、操作号和派发；整批转换成功后才能登记调用号。
+    batch?.toolCalls.forEach((call, index) => {
+      const properties = tools.find(tool => tool.name === call.name)?.parameters.properties;
+      if (!object(properties)) return;
+      try {
+        call.arguments = preciseArguments(call.arguments, properties);
+      } catch {
+        throw new InvalidToolArguments(index + 1, call.name);
+      }
+    });
     if (batch) for (const call of batch.toolCalls) ids.add(call.id);
     return batch;
   } catch (error) {
+    if (error instanceof InvalidToolArguments) throw error;
     if (!(error instanceof Error) || error.message !== 'INVALID_TOOL_ARGS') throw error;
     const choice: Json = (raw.choices as Json[])[0];
     const message = choice.message as Json;
@@ -40,6 +51,41 @@ export function parseTurnCalls(raw: Json, tools: RemoteToolDefinition[], ids: Se
 
 function object(value: unknown): value is Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 只识别宿主明确声明的安全正整数与十进制字符串双类型，不根据字段名推断。 */
+function decimalAlternative(field: unknown): boolean {
+  if (!object(field) || !Array.isArray(field.anyOf)) return false;
+  const choices = field.anyOf.filter(object);
+  return choices.some(item => item.type === 'integer' && item.minimum === 1 && item.maximum === Number.MAX_SAFE_INTEGER) &&
+    choices.some(item => item.type === 'string' && typeof item.pattern === 'string' &&
+      /^\^\[1-9\]\[0-9\](?:\*|\{0,\d+\})\$$/u.test(item.pattern));
+}
+
+/** 解析器按子节点优先回调；仅选取持有者为根对象的原始数字词法，不能从舍入值反推。 */
+function preciseArguments(text: string, properties: Json): string {
+  const fields = new Set(Object.keys(properties).filter(key => decimalAlternative(properties[key])));
+  if (!fields.size) return text;
+  const candidates: { parent: Json; key: string; source?: string }[] = [];
+  const args: Json = JSON.parse(text, function (this: Json, key: string, value: unknown, context?: { source?: string }) {
+    if (fields.has(key) && typeof value === 'number' && value > Number.MAX_SAFE_INTEGER) {
+      candidates.push({ parent: this, key, source: context?.source });
+    }
+    return value;
+  });
+  let changed = false;
+  for (const { parent, key, source } of candidates) {
+    if (parent !== args) continue;
+    if (!source || !/^[1-9][0-9]*$/u.test(source)) throw new Error('INVALID_TOOL_ARGS');
+    args[key] = source;
+    changed = true;
+  }
+  if (!changed) return text;
+  // 重写后仍会经过普通 JSON 解析，不能把其他字段或嵌套中的不安全整数按舍入值派发。
+  return JSON.stringify(args, (_key, value: unknown) => {
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) throw new Error('INVALID_TOOL_ARGS');
+    return value;
+  });
 }
 
 /** 仅采信真实业务回执中的布尔标记；不从错误文案猜测，也不授予自动重派权。 */
