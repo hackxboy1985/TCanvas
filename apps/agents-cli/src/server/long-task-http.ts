@@ -45,7 +45,7 @@ function hostBase(peer: Peer): string {
 }
 
 /** 双向凭据不能跨租户复用，同一租户也不能存在两条路由。 */
-export function bindings(peers: Peer[]) {
+function bindings(peers: Peer[]) {
   const credentials = new Set<string>();
   const routes = new Map<string, Peer>();
   for (const peer of peers) {
@@ -142,8 +142,7 @@ function header(req: IncomingMessage, name: string): string {
   return list?.length === 1 ? list[0] : "";
 }
 
-/** 命令与只读监控共用同一套凭据和作用域校验。 */
-export function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: string): Scope {
+function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: string): Scope {
   const providerId = header(req, "x-provider-id");
   const tenantId = header(req, "x-tenant-id");
   const peer = routes.get(JSON.stringify([providerId, tenantId]));

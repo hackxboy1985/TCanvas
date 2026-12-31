@@ -214,8 +214,9 @@ export async function createLongTaskService(raw: string, chatToken: string,
     env.AGENTS_BACKGROUND_CHECKPOINT_KEY, redisUrl];
   const enabled = password?.trim() && !reserved.includes(password.trim());
   let monitor: LongTaskMonitor | undefined;
-  const handle = withMonitorRoutes(createRunHandler(runtime, [peer]), peer, enabled ? password : undefined, async () => {
-    if (!monitor) throw new Error("MONITOR_UNAVAILABLE");
+  let monitoring = false;
+  const handle = withMonitorRoutes(createRunHandler(runtime, [peer]), enabled ? password : undefined, async () => {
+    if (!monitoring || !monitor) throw new Error("MONITOR_UNAVAILABLE");
     return monitor.snapshot();
   });
   try {
@@ -238,6 +239,7 @@ export async function createLongTaskService(raw: string, chatToken: string,
     try {
       monitor = new LongTaskMonitor(redis, prefix, config.buckets, batch, activity, env);
       monitor.start();
+      monitoring = true;
     } catch {
       console.error("[agents] LONG_TASK_MONITOR_START_FAILED");
     }

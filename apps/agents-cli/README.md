@@ -353,6 +353,11 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
 
 ## 原生长任务 HTTP 路由（同实例，Lens 默认开启）
 
+**CLI 自带服务监控（只读）**
+
+- 在运行原生长任务的 CLI 实例上配置独立 `AGENTS_ADMIN_PASSWORD` 后重启。同端口 `/admin/` 和 `GET /admin/api/snapshot` 均使用 HTTP Basic，用户名 `admin`。未配、空白或复用受保护凭据时入口关闭，长任务服务仍采集心跳。仅通过可信内网 HTTPS 访问；代理保留同源路径和 `Authorization`，禁止缓存。
+- 快照返回 `{sampledAt, partial, stages, instances}`。可用 `AGENTS_INSTANCE_NAME`、`AGENTS_CLI_VERSION` 标识进程。`active/capacity` 为本进程占槽数与 `batch` 上限；模型、工具只计实际在途请求。共享阶段分布含尚未到期的等待项，不按实例累加。心跳每 5 秒一次，超过 15 秒标离线，60 秒后不再展示。`partial` 表示采样不完整，`truncated` 表示任务明细不全；Redis 不可用时仅看本机，`stages=null` 不是空队列。
+
 **长整数透传**：CLI 仅对工具 schema 顶层 `anyOf` 同时允许安全正整数和十进制字符串的字段，将超出安全范围的正整数按原始十进制字面量转成字符串；无法取得准确原文时走参数纠错，不从舍入值反推。模型历史、调用事件、操作号和派发共用同一份参数，不按字段名判断业务，不改 `FAIL` 门禁。
 
 **决策说明透传**：决策 JSON 解析成功后，CLI 原样保留顶层字符串 `errMsg`，即使随后纠偏也不丢失；注册非定时 `WAIT` 时同步原文，空字符串也不会被旧值覆盖。该字段仅透传，不参与业务判断，不影响 `FAIL` 门禁。

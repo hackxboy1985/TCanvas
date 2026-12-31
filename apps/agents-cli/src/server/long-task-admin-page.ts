@@ -22,9 +22,17 @@ export function adminPage(): string {
     </tr></thead><tbody id="instances"></tbody></table></div>
   </section>
   <section><div class="heading"><h2>活动任务</h2><p id="tasksNote"></p></div>
+    <div class="filters" role="search" aria-label="筛选活动任务">
+      <select id="instanceFilter" aria-label="按实例筛选"></select>
+      <select id="phaseFilter" aria-label="按阶段筛选"><option value="">全部阶段</option></select>
+      <input type="search" id="runFilter" placeholder="搜索运行 ID" aria-label="按运行 ID 筛选" autocomplete="off">
+      <button id="clear" type="button">清除筛选</button>
+    </div>
     <div class="scroll"><table aria-label="活动任务"><thead><tr>
       <th>运行 ID · 查看详情</th><th>所在实例</th><th>当前阶段</th><th>调度开始</th><th>已占用</th>
     </tr></thead><tbody id="tasks"></tbody></table></div>
+    <nav id="pager" aria-label="活动任务翻页" hidden><button id="prev" type="button">上一页</button>
+      <span id="pageInfo" aria-live="polite"></span><button id="next" type="button">下一页</button></nav>
   </section>
 </div>
 <dialog id="detail" aria-labelledby="detailTitle"><div class="heading"><h2 id="detailTitle">任务详情 · 打开时快照</h2>
@@ -53,6 +61,14 @@ section,dialog{background:var(--panel);color:var(--text);border:0;border-radius:
 #metrics,#stages{display:grid;gap:18px;grid-template-columns:repeat(5,minmax(0,1fr))}
 #metrics dd{font-size:clamp(22px,2.5vw,34px);font-weight:600;letter-spacing:-.5px}
 #stages>p{grid-column:1/-1}progress{display:block;width:100%;height:10px;accent-color:var(--text)}
+.filters{display:grid;grid-template-columns:2fr 1fr 2fr auto;gap:10px;margin-bottom:14px}
+.filters select,.filters input{width:100%;min-width:0;height:44px;border:1px solid var(--rule);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;padding:0 10px}
+.filters button,nav button{background:var(--bg);color:var(--link);font-weight:500;padding-inline:14px}
+nav:not([hidden]){display:flex;justify-content:flex-end;align-items:center;gap:14px;margin-top:12px}
+nav button:disabled{cursor:default;background:transparent;color:var(--note)}
+.online,.offline,.phase{font-weight:600}.online::before,.offline::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:currentColor}
+.offline{color:var(--note)}.offline::before{background:transparent;box-shadow:inset 0 0 0 1.5px currentColor}
+.capacity progress{margin-top:5px;min-width:70px}.phase{border-left:3px solid var(--rule);padding-left:8px}
 .scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}
 th,td{padding:12px 10px;vertical-align:top;white-space:nowrap}th{font-weight:500;background:var(--bg)}td{border-bottom:1px solid var(--rule)}
 tr:last-child td{border:0}tbody tr:hover{background:var(--bg)}
@@ -61,6 +77,7 @@ tr:last-child td{border:0}tbody tr:hover{background:var(--bg)}
 dialog{margin:auto;width:min(94%,500px)}dialog::backdrop{background:rgba(0,0,0,.55)}
 #facts{display:grid;grid-template-columns:auto 1fr;gap:12px 20px;overflow-wrap:anywhere}
 @media(max-width:1024px){
+  .filters{grid-template-columns:repeat(2,minmax(0,1fr))}nav:not([hidden]){justify-content:center;flex-wrap:wrap}
   #metrics,#stages{grid-template-columns:repeat(3,minmax(0,1fr))}
   table,tbody{display:block}thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px 0;border-top:1px solid var(--rule)}
@@ -69,7 +86,7 @@ dialog{margin:auto;width:min(94%,500px)}dialog::backdrop{background:rgba(0,0,0,.
   .id,.link{max-width:none}.link{min-height:44px}
 }
 @media(max-width:640px){main{margin:18px auto}section,dialog{padding:16px}#metrics,#stages{grid-template-columns:repeat(2,minmax(0,1fr))}.actions{width:100%;gap:8px}}
-@media(max-width:360px){tr,#metrics,#stages{grid-template-columns:1fr}}`;
+@media(max-width:360px){tr,#metrics,#stages,.filters{grid-template-columns:1fr}}`;
 }
 
 /** 独立浏览器脚本。只渲染约定字段，快照字符串只能成为文本节点。 */
@@ -150,8 +167,17 @@ function distribution(stages) {
 function instanceRow(body, item) {
   const identity = pair(item.name + " · " + item.version, item.id);
   identity.className = "id";
-  return row(body, [identity, pair(item.online ? "在线" : "离线 · 陈旧", time(item.sampledAt)),
-    pair(item.active + " / " + item.capacity, item.truncated ? "明细已截断" : ""), item.modelActive + " / " + item.toolActive,
+  const state = pair(item.online ? "在线" : "离线 · 陈旧", time(item.sampledAt));
+  state.className = item.online ? "online" : "offline";
+  const capacity = node("label", item.active + " / " + item.capacity, "capacity");
+  if (item.capacity > 0) {
+    const bar = node("progress");
+    bar.max = item.capacity;
+    bar.value = item.active;
+    capacity.append(bar);
+  }
+  if (item.truncated) capacity.append(node("small", "明细已截断"));
+  return row(body, [identity, state, capacity, item.modelActive + " / " + item.toolActive,
     pair(unit(item.cpuPercent, "%"), unit(item.loopDelayMs, " ms")),
     pair(memory(item.rssBytes), memory(item.heapUsedBytes) + " / " + memory(item.heapTotalBytes)),
     pair(item.redisReady ? "就绪" : "未就绪", unit(item.redisLatencyMs, " ms")),
@@ -169,21 +195,77 @@ function taskRow(body, item, task) {
     byId("facts").replaceChildren(...facts.flatMap(([label,value]) => [node("dt",label),node("dd",value)]));
     byId("detail").showModal();
   };
-  return row(body, [open, pair(item.name, item.id.slice(0,8)), phase, time(task.startedAt), elapsed]);
+  return row(body, [open, pair(item.name, item.id.slice(0,8)), node("span", phase, "phase"), time(task.startedAt), elapsed]);
 }
+
+// 仅在当前快照内筛选；离开在线列表的实例保留已选项，不静默切回全部实例。
+const instanceFilter = byId("instanceFilter"), phaseFilter = byId("phaseFilter"), runFilter = byId("runFilter");
+const PAGE_SIZE = 25;
+let page = 1;
+function option(value, label) {
+  const item = node("option", label);
+  item.value = value;
+  return item;
+}
+for (const phase of ["ADVANCING","MODEL","TOOL","EXECUTING","VERIFYING","CHECKING","REGISTERING","STOPPING"]) {
+  phaseFilter.append(option(phase, names.get(phase)));
+}
+function updateInstances(online) {
+  const selected = instanceFilter.value;
+  const choices = online.map(item => option(item.id, item.name + " · " + item.id.slice(0,8)));
+  if (selected && !online.some(item => item.id === selected)) choices.push(option(selected, "不在在线列表 · " + selected.slice(0,8)));
+  instanceFilter.replaceChildren(option("", "全部在线实例"), ...choices);
+  instanceFilter.value = selected;
+}
+
+// 先筛选、再分页，仅为可见页创建 DOM；刷新时仅在页数缩减时收回越界页。
+function renderTasks(data) {
+  const tasks = byId("tasks"), query = runFilter.value.trim().toLowerCase();
+  const online = data.instances.filter(item => item.online && (!instanceFilter.value || item.id === instanceFilter.value));
+  const truncated = online.filter(item => item.truncated).length;
+  const matches = [];
+  for (const item of online) {
+    for (const task of item.tasks) {
+      if (phaseFilter.value && phaseFilter.value !== task.phase) continue;
+      if (query && !task.runId.toLowerCase().includes(query)) continue;
+      matches.push({item, task});
+    }
+  }
+  const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  page = Math.min(pages, Math.max(1, page));
+  const rows = matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(({item, task}) => taskRow(tasks, item, task));
+  const filtered = query || instanceFilter.value || phaseFilter.value;
+  const message = filtered ? "已获取的明细中无匹配任务" : data.partial || truncated ? "未取得活动任务明细" : "暂无在线实例占槽任务";
+  tasks.replaceChildren(...(rows.length ? rows : [empty(tasks, message)]));
+  byId("tasksNote").textContent = "仅在线实例 · " + (filtered ? "已获取明细中匹配 " : "已获取明细 ") + matches.length + " 条" +
+    (truncated ? " · " + truncated + " 个实例明细已截断，总览计数未截断" : "");
+  byId("pager").hidden = pages === 1;
+  byId("pageInfo").textContent = "第 " + page + " / " + pages + " 页";
+  byId("prev").disabled = page === 1;
+  byId("next").disabled = page === pages;
+}
+function changePage(next) {
+  page = next;
+  if (snapshot) renderTasks(snapshot);
+}
+instanceFilter.onchange = phaseFilter.onchange = runFilter.oninput = () => changePage(1);
+byId("clear").onclick = () => {
+  instanceFilter.value = phaseFilter.value = runFilter.value = "";
+  changePage(1);
+};
+byId("prev").onclick = () => changePage(page - 1);
+byId("next").onclick = () => changePage(page + 1);
 
 function render(data) {
   const all = data.instances, online = all.filter(item => item.online);
-  const instances = byId("instances"), tasks = byId("tasks");
+  const instances = byId("instances");
   const metrics = overview(online, all.length, data.partial), stages = distribution(data.stages);
   const rows = all.map(item => instanceRow(instances, item));
-  const active = online.flatMap(item => item.tasks.map(task => taskRow(tasks, item, task)));
-  const truncated = online.filter(item => item.truncated).length;
+  updateInstances(online);
+  renderTasks(data);
   byId("metrics").replaceChildren(...metrics);
   byId("stages").replaceChildren(...stages);
   instances.replaceChildren(...(rows.length ? rows : [empty(instances, "快照未返回实例")]));
-  tasks.replaceChildren(...(active.length ? active : [empty(tasks, data.partial || truncated ? "未取得活动任务明细" : "暂无在线实例占槽任务")]));
-  byId("tasksNote").textContent = "仅在线实例 · 已列出 " + active.length + " 条" + (truncated ? " · " + truncated + " 个实例明细已截断，计数未截断" : "");
   byId("content").hidden = false;
 }
 
@@ -219,6 +301,7 @@ async function load() {
     const data = await response.json();
     if (!Number.isFinite(data.sampledAt) || typeof data.partial !== "boolean" || !Array.isArray(data.instances) ||
         data.instances.some(item => typeof item.online !== "boolean" || !Array.isArray(item.tasks) ||
+          item.tasks.some(task => typeof task.runId !== "string" || typeof task.phase !== "string" || !Number.isFinite(task.startedAt)) ||
           ![item.active,item.capacity,item.modelActive,item.toolActive,item.sampledAt,item.startedAt,item.uptimeSec,
             item.rssBytes,item.heapUsedBytes,item.heapTotalBytes].every(Number.isFinite)) ||
         (data.stages !== null && (!data.stages || typeof data.stages !== "object" || Array.isArray(data.stages) ||

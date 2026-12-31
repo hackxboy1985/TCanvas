@@ -16,11 +16,15 @@ test("监控页资源只引用同源路径，无内联脚本、样式及动态 H
 class ElementStub {
   children: (ElementStub | string)[] = [];
   textContent = "";
+  value = "";
+  hidden = false;
+  disabled = false;
   checked = true;
   opened = false;
   dataset = {};
   onclick!: () => Promise<void>;
   onchange!: () => void;
+  oninput!: () => void;
   append(...items: (ElementStub | string)[]) { this.children.push(...items); }
   replaceChildren(...items: ElementStub[]) { this.children = items; }
   closest() { return { tHead: { rows: [{ cells: Array(8).fill({ textContent: "列名" }) }] } }; }
@@ -81,4 +85,50 @@ test("按在线实例汇总，区分空和不可查，截断不减计数，失�
   data = {};
   await nodes.refresh.onclick();
   assert.match(nodes.status.text, /格式异常.*陈旧/);
+});
+
+test("本地组合筛选和翻页不重复请求，刷新后保留页码和暂缺实例选择", async () => {
+  const nodes = Object.fromEntries(Array.from(adminPage().matchAll(/id="([^"]+)"/g), ([, id]) => [id, new ElementStub()]));
+  const sampledAt = Date.now();
+  const instance = {
+    id:"first", name:"示例", version:"1", startedAt:sampledAt, sampledAt, uptimeSec:0, online:true,
+    active:52, capacity:64, modelActive:26, toolActive:26, cpuPercent:0, rssBytes:0, heapUsedBytes:0, heapTotalBytes:0,
+    loopDelayMs:0, redisReady:true, redisLatencyMs:0, truncated:false,
+    tasks:Array.from({ length:52 }, (_, i) => ({ runId:"Run-" + i, phase:i % 2 ? "MODEL" : "TOOL", startedAt:sampledAt })),
+  };
+  const data = { sampledAt, partial:false, stages:{}, instances:[instance, { ...instance, id:"second" }] };
+  let calls = 0;
+  await runInNewContext(adminScript(), {
+    document:{ createElement:() => new ElementStub(), getElementById:(id: string) => nodes[id], addEventListener() {} },
+    AbortController, setTimeout, clearTimeout, setInterval() {},
+    async fetch() { calls++; return { ok:true, json:async () => data }; },
+  });
+  assert.equal(nodes.tasks.children.length, 25);
+  assert.match(nodes.pageInfo.text, /第 1 .* 5 页/);
+  nodes.instanceFilter.value = "first";
+  nodes.instanceFilter.onchange();
+  nodes.phaseFilter.value = "MODEL";
+  nodes.phaseFilter.onchange();
+  await nodes.next.onclick();
+  assert.match(nodes.tasks.text, /Run-51/);
+  assert.equal(nodes.tasks.children.length, 1);
+  assert.ok(nodes.next.disabled);
+  assert.equal(calls, 1);
+  await nodes.refresh.onclick();
+  assert.match(nodes.pageInfo.text, /第 2 .* 2 页/);
+  nodes.runFilter.value = "run-1";
+  nodes.runFilter.oninput();
+  assert.equal(nodes.tasks.children.length, 6);
+  assert.ok(nodes.pager.hidden);
+  instance.online = false;
+  await nodes.refresh.onclick();
+  assert.match(nodes.tasks.text, /无匹配/);
+  assert.match(nodes.instanceFilter.text, /不在在线列表/);
+  assert.equal(nodes.instanceFilter.value, "first");
+  instance.online = true;
+  await nodes.refresh.onclick();
+  assert.equal(nodes.tasks.children.length, 6);
+  await nodes.clear.onclick();
+  assert.equal(nodes.tasks.children.length, 25);
+  assert.equal(calls, 4);
 });

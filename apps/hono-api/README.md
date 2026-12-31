@@ -184,6 +184,8 @@ docker-compose --profile credit-worker up --build
 
 ## AI 对话架构（当前）
 
+**后台长任务服务监控**：只在 agents-cli 自带的 `/admin/` 读取同源 `GET /admin/api/snapshot`，两者均需独立 HTTP Basic（`admin` 与 `AGENTS_ADMIN_PASSWORD`），默认关闭。Hono 不代理或采集，Lens 保留原有任务页；监控不参与调度与失败复核。
+
 **长整数透传**：Java 在开轮、续轮和画布回读时将节点中超出安全范围的 `videoAppId` 投影为十进制字符串，不改原快照或队列。CLI 仅按工具顶层 schema 的安全正整数与十进制字符串双类型约束保留超长整数原文；不按字段名判断业务，Hono 不参与转换。
 
 **Lens 后台长任务**：决策 JSON 解析成功后，CLI 原样保留顶层字符串 `errMsg`，即使随后纠偏也不丢失；注册非定时 `WAIT` 时同步原文，空字符串也不会被旧值覆盖。该字段仅透传，不参与业务判断，不影响 `FAIL` 门禁。

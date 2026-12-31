@@ -70,6 +70,8 @@ export class LongTaskMonitor {
   private closed = false;
   private writing = false;
   private reading?: Promise<MonitorSnapshot>;
+  private pendingReads = 0;
+  private lastProbeOk = false;
   private previous?: { at: number; cpu: NodeJS.CpuUsage };
   private cpuPercent: number | null = null;
   private loopDelayMs: number | null = null;
@@ -153,28 +155,43 @@ export class LongTaskMonitor {
       arguments: [this.id, payload, String(RETENTION_MS), String(MAX_INSTANCES + 1)] });
   }
 
-  /** 并发刷新共用一次聚合；Redis 失联或超时仅返回本机，阶段不可查。 */
+  /** 超时只结束本轮等待；底层命令真正结束前保留屏障，迟到结果不能进入下一轮。 */
+  private async read<T>(run: () => Promise<T>): Promise<T | null> {
+    this.pendingReads++;
+    const operation = Promise.resolve().then(run).finally(() => { this.pendingReads--; });
+    try { return await bounded(operation); }
+    catch { return null; }
+  }
+
+  /** 并发刷新共用同一轮和截止时间，上一轮超时未排空时只取本机现场值。 */
   async snapshot(): Promise<MonitorSnapshot> {
     if (!this.closed && this.redis.isReady) {
-      this.reading ??= this.aggregate().finally(() => { this.reading = undefined; });
-      try { return await bounded(this.reading); }
-      catch { /* 下方通过 partial 和 redisReady 明确报告降级。 */ }
+      if (this.reading) return this.reading;
+      if (!this.pendingReads) {
+        this.reading = this.aggregate().finally(() => { this.reading = undefined; });
+        return this.reading;
+      }
     }
-    const local = this.local(!this.closed, false, null);
+    // 连接就绪不代表探测成功；上轮命令滞留时，不能把超时误报成恢复。
+    if (this.closed || !this.redis.isReady) this.lastProbeOk = false;
+    const local = this.local(!this.closed, this.lastProbeOk, null);
     return { sampledAt: local.sampledAt, partial: true, stages: null, instances: [local] };
   }
 
   /** 本机现场值优先；每个同租户进程至多一条，过期只展示最后样本。 */
   private async aggregate(): Promise<MonitorSnapshot> {
-    const [latency, entries, summary] = await Promise.all([
-      this.latency(),
-      this.redis.eval(collect, { keys: this.keys, arguments: [String(MAX_INSTANCES), String(RETENTION_MS)] }),
-      readStages(this.redis, this.prefix, this.buckets),
+    const [latency, index, summary] = await Promise.all([
+      this.read(() => this.latency()),
+      this.read(() => this.redis.eval(collect, { keys: this.keys,
+        arguments: [String(MAX_INSTANCES), String(RETENTION_MS)] })),
+      readStages(this.prefix, this.buckets, (key, end) => this.read(() => this.redis.zRange(key, 0, end))),
     ]);
-    if (!Array.isArray(entries)) throw new Error("INVALID_MONITOR_INDEX");
-    const local = this.local(!this.closed, true, latency);
+    this.lastProbeOk = latency !== null;
+    const local = this.local(!this.closed, this.lastProbeOk, latency);
+    if (latency === null) return { sampledAt: local.sampledAt, partial: true, stages: null, instances: [local] };
+    const entries = Array.isArray(index) ? index : [];
     const instances = [local];
-    let partial = summary.partial || this.publishFailed || local.truncated;
+    let partial = !Array.isArray(index) || summary.partial || this.publishFailed || local.truncated;
     for (const entry of entries) {
       if (!Array.isArray(entry)) { partial = true; continue; }
       const [id, age, payload] = entry;
