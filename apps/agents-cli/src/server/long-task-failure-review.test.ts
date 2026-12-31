@@ -69,6 +69,19 @@ test('blocker 枚举以宿主 catalog 传入的声明为准，未声明的取值
     review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected }));
 });
 
+test('首次 FAIL 仅对 retryable=true 的 blocker 打回复审，确定性 blocker 可直接采纳', () => {
+  const rejected = context({ status: 'REJECTED', errorCode: 'CREDIT_CHECK_FAILED' });
+  const data = { operationId: op, kind: 'REJECTED', tasks: [], failBlocker: 'CREDIT_INSUFFICIENT' };
+  const content = JSON.stringify({ code: 'CREDIT_CHECK_FAILED' });
+  const credit = new FailureReview([], ['CREDIT_INSUFFICIENT'], new Set());
+  credit.begin(); credit.record(content, data, rejected);
+  const creditReview = review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected });
+  assert.deepEqual((credit.decision(fail(creditReview), undefined, []) as Json).failReview, creditReview);
+  const task = new FailureReview([], ['TASK_FAILED'], new Set(['TASK_FAILED']));
+  task.begin(); task.record(taskContent, taskData(), context());
+  assert.equal(task.decision(fail(review()), undefined, []), undefined);
+});
+
 test('TASK_FAILED 候选须由宿主签发 failBlocker 并匹配同一真实任务终态的 context', () => {
   const fr = new FailureReview([]);
   fr.begin();

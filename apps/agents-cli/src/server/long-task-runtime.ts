@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setActivityPhase, type LongTaskActivity } from "./long-task-activity.js";
+import { TERMINAL_TASK_STATES } from './long-task-protocol.js';
 import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult, WaitReason } from "./long-task-types.js";
 import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
@@ -12,7 +14,7 @@ type State = Json & { start: Json; sessionId: string; tasks: string[]; facts: Fa
   receipts: {id: string; digest: string}[]; progress?: Json; safeProgress?: Json; wait?: Json; pending?: string[];
   trace?: Trace; checking?: Tracking; checkedOperations?: Json[]; stopRetries?: number;
   evidence?: Json; deliveryId?: string; errorCode?: string; result?: Json };
-const final = new Set<Status>(["SUCCESS", "FAILED", "CANCELLED"]);
+const final = new Set<Status>(TERMINAL_TASK_STATES);
 const obj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
 const digest = (body: Json) => createHash("sha256").update(JSON.stringify(body, (_, v: unknown) =>
@@ -67,7 +69,7 @@ export class LongTaskRuntime implements RunCommands {
   private readonly active = new Map<string, Promise<boolean>>();
   private scanning = false;
 
-  constructor(private store: RunStore, private host: HostPort, private config: Config) {
+  constructor(private store: RunStore, private host: HostPort, private config: Config, private activity?: LongTaskActivity) {
     this.defaults = runLimits({ maxSteps: config.maxSteps, maxTurns: config.maxTurns });
     if (!nonempty(config.owner) || !/^[A-Za-z0-9_-]+$/.test(config.owner) || [config.retryMs, config.batch, config.leaseMs]
       .some(n => !Number.isSafeInteger(n) || n <= 0)) throw new Error("INVALID_RUNTIME_CONFIG");
@@ -253,6 +255,7 @@ export class LongTaskRuntime implements RunCommands {
 
   /** 先持久化停止意图，再撤销宿主授权，断网可由其它副本继续。 */
   private async stop(scope: Scope, row: Row, reason: string, changes: Json = {}) {
+    setActivityPhase("STOPPING");
     const at = await this.store.now(scope);
     // 取消、截止或查账失败都可能抢占复核，写入停止快照前就要清除已失效的诊断。
     const trace: Trace = (changes.trace as Trace | undefined) ?? row.tracking?.trace ?? state(row).trace ??
@@ -263,6 +266,7 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   private async finishStop(scope: Scope, row: Row) {
+    setActivityPhase("STOPPING");
     const d = state(row);
     const now = await this.store.now(scope);
     const reason = String(d.stopReason);
@@ -370,6 +374,7 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   private async register(scope: Scope,row: Row) {
+    setActivityPhase("REGISTERING");
     const d = state(row);
     try { await this.host.register(scope,d.wait!); } catch (error) {
       if (error instanceof Error && ["NO_WAITABLE_TASK", "INVALID_WAIT"].includes(error.message)) {
@@ -381,6 +386,7 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   private async verify(scope:Scope,row:Row) {
+    setActivityPhase("VERIFYING");
     const d = state(row);
     const now = await this.store.now(scope);
     if (d.committed) {
@@ -406,6 +412,7 @@ export class LongTaskRuntime implements RunCommands {
 
   /** 领取后执行；续租不改业务 revision，失联或失权立即停止继续出站。 */
   private async execute(scope:Scope,row:Row) {
+    setActivityPhase("EXECUTING");
     const d = state(row);
     const events = d.facts.filter(f => !d.processed.includes(f.eventId)).map(f => ({...f.fact,eventId:f.eventId}));
     const deliveredEventIds = events.map(e=>e.eventId);
@@ -486,6 +493,7 @@ export class LongTaskRuntime implements RunCommands {
 
   /** 冻结同一轮次的原操作集合，仅查宿主，不再派发原操作。 */
   private async beginCheck(scope: Scope, row: Row, code: string, errMsg?: string) {
+    setActivityPhase("CHECKING");
     const now = await this.store.now(scope);
     const checking = row.tracking!;
     return this.move(scope,row,"CHECKING",now,{checking,trace:checking.trace,checkReason:code,lookupErrors:0,
@@ -494,6 +502,7 @@ export class LongTaskRuntime implements RunCommands {
 
   /** 仅回灌逐项验证的终态事实；未受理、查无任务和未确认操作不冒充执行成功。 */
   private async checkOperations(scope: Scope, row: Row) {
+    setActivityPhase("CHECKING");
     const d = state(row), operations = d.checking?.operations;
     const lookup: Trace = { module: "runtime", method: "checkOperations", phase: "RUNTIME", taskIds: operations?.flatMap(op => op.taskIds) ?? [] };
     lookup.taskIds = [...new Set(lookup.taskIds)];
@@ -634,11 +643,13 @@ export class LongTaskRuntime implements RunCommands {
         if (signal?.aborted || this.active.size >= this.config.batch) break;
         const key = JSON.stringify([scope.providerId, scope.tenantId, scope.runId]);
         if (this.active.has(key)) continue;
-        const work = this.advance(scope).then(() => true, () => {
+        const slot = this.activity?.open(scope.runId);
+        const advancing = slot ? slot.run(() => this.advance(scope)) : this.advance(scope);
+        const work = advancing.then(() => true, () => {
           // 仅记录可关联的作用域摘要，不输出异常原文或租户信息。
           console.error("LONG_TASK_ADVANCE_FAILED", createHash("sha256").update(key).digest("hex"));
           return false;
-        }).finally(() => { this.active.delete(key); });
+        }).finally(() => { this.active.delete(key); slot?.release(); });
         this.active.set(key, work);
         started.push(work);
       }

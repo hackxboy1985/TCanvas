@@ -1,6 +1,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
+import { beginActivityRequest } from './long-task-activity.js';
 
 type ModelRequest = { method: 'POST'; redirect: 'error'; signal: AbortSignal; body: string; headers: Record<string, string> };
 
@@ -21,6 +22,11 @@ export const modelTransport = {
       // 单次直连，不自动重试或跟随重定向；响应头一到就交给执行器，正文由其按需限时限量读取。
       const req = request(target, { method, signal, agent: false,
         headers: { ...headers, 'Accept-Encoding': 'identity', 'Content-Length': Buffer.byteLength(body) } }, res => {
+        // 收到响应头不表示请求完成；正文消费、取消和断流分别由结束或关闭事件收尾。
+        if (finish) {
+          res.once('end', finish);
+          res.once('close', finish);
+        }
         const status = res.statusCode ?? 0;
         try {
           if (status === 204 || status === 205 || status === 304) {
@@ -38,6 +44,8 @@ export const modelTransport = {
           reject(error);
         }
       });
+      const finish = beginActivityRequest('MODEL');
+      if (finish) req.once('close', finish);
       req.on('error', reject);
       // 101 不经过普通响应回调，必须主动关闭升级连接并结束这次请求。
       req.once('upgrade', (_, socket) => {

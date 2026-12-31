@@ -1,4 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { beginActivityRequest } from "./long-task-activity.js";
+import { TRANSIENT_NETWORK_CODES } from './long-task-protocol.js';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -43,7 +45,7 @@ function hostBase(peer: Peer): string {
 }
 
 /** 双向凭据不能跨租户复用，同一租户也不能存在两条路由。 */
-function bindings(peers: Peer[]) {
+export function bindings(peers: Peer[]) {
   const credentials = new Set<string>();
   const routes = new Map<string, Peer>();
   for (const peer of peers) {
@@ -140,7 +142,8 @@ function header(req: IncomingMessage, name: string): string {
   return list?.length === 1 ? list[0] : "";
 }
 
-function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: string): Scope {
+/** 命令与只读监控共用同一套凭据和作用域校验。 */
+export function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: string): Scope {
   const providerId = header(req, "x-provider-id");
   const tenantId = header(req, "x-tenant-id");
   const peer = routes.get(JSON.stringify([providerId, tenantId]));
@@ -242,7 +245,7 @@ export class TransientHostError extends Error {
   }
 }
 
-const transientNetworkCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
+const transientNetworkCodes = new Set<string>(TRANSIENT_NETWORK_CODES);
 
 /** 目标必须在受信前缀下；请求不跟随跳转，不重试副作用操作。 */
 export async function hostRequest(peer: Peer, scope: Scope, method: string, path: string, body: Json, signal: AbortSignal): Promise<Json> {
@@ -264,6 +267,8 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
   for (const [key, value] of target.searchParams) checkScope(scope, { [key]: value });
   const payload = method === "GET" || method === "DELETE" ? undefined : JSON.stringify(body);
   if (payload && Buffer.byteLength(payload) > MAX_BYTES) throw new Error("INVALID_SIZE");
+  // 宿主传输读完正文才返回；目录、查账、订阅和重试间隔均不是在途工具请求。
+  const finish = method === "POST" && pathname === HOST_ROOT + "/tools/execute" ? beginActivityRequest("TOOL") : undefined;
   try {
     const response = await hostTransport.fetch(target, {
       method, signal, body: payload,
@@ -273,6 +278,7 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
         "X-Run-Id": scope.runId, "X-Request-Id": randomUUID(),
       },
     });
+    finish?.();
     if (!response.ok) {
       if (response.status === 422 && method === "PUT" && pathname.startsWith(HOST_ROOT + "/subscriptions/") && response.body) {
         const rejection = await readObject(response.body);
@@ -291,6 +297,7 @@ export async function hostRequest(peer: Peer, scope: Scope, method: string, path
     checkScope(scope, reply);
     return reply;
   } catch (error) {
+    finish?.();
     if (error instanceof TransientHostError) throw error;
     if (signal.aborted && signal.reason?.name === "TimeoutError") throw new TransientHostError();
     if (error instanceof Error && "code" in error && typeof error.code === "string" && transientNetworkCodes.has(error.code)) {

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { TERMINAL_TASK_STATES } from './long-task-protocol.js';
 import type { Json, Scope } from './long-task-types.js';
 
-const terminal = new Set(['SUCCESS', 'FAILED', 'CANCELLED']);
+const terminal = new Set<string>(TERMINAL_TASK_STATES);
 const msPerSecond = 1000;
 
 /** 标识大小写敏感，不裁剪、不转换；覆盖双方协议约定的全部边界空白。 */

@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createServer, STATUS_CODES } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { createTurnExecutor, withinModelBudget, type LongTaskModelLimits } from './long-task-executor.js';
-import { FAIL_REVIEW_BLOCKERS } from './long-task-blockers.js';
+import { FAIL_REVIEW_BLOCKER_DECLARATIONS } from './long-task-blockers.js';
 import { HOST_ROOT, hostTransport } from './long-task-http.js';
 import { LongTaskRuntime } from './long-task-runtime.js';
 import { MemoryRunStore } from './long-task-test-store.js';
@@ -446,7 +446,7 @@ test('只读查询耗尽只回传通信事实，严格复审下模型仍可选�
     const sim = simulate(t, [batch(call('q')), stop(timer)], () => {
       if (reason === 'NO_RESPONSE') throw Object.assign(new Error('隐私'), { code: 'ECONNREFUSED' });
       return new Response(httpStatus === 200 ? '  ' : '隐私', { status: httpStatus });
-    }, { ...queryGrant, failReviewRequired: true, reviewContextRequired: true, failReviewBlockers: FAIL_REVIEW_BLOCKERS });
+    }, { ...queryGrant, failReviewRequired: true, reviewContextRequired: true, failReviewBlockers: FAIL_REVIEW_BLOCKER_DECLARATIONS });
     const result = await sim.execute({ ...invocation, track: async state => { assert.deepEqual(state.operations, []); } });
     assert.deepEqual(result, { decision: timer, taskIds: [], safeProgress: timer.progress });
     assert.equal(sim.intents.length, 4);
@@ -1124,7 +1124,7 @@ test('catalog 连接失败映射 CATALOG_UNAVAILABLE 且不调用模型', async 
 
 
 const hostGrant = (allowedTools: Json[] = [tool]) => ({ ...grant, failReviewRequired: true, reviewContextRequired: true,
-  failReviewBlockers: FAIL_REVIEW_BLOCKERS, allowedTools });
+  failReviewBlockers: FAIL_REVIEW_BLOCKER_DECLARATIONS, allowedTools });
 const purposeBatch = (purpose: string, ...calls: Json[]) => metered({ choices: [{ finish_reason: 'tool_calls',
   message: { content: JSON.stringify({ progress: { purpose } }), tool_calls: calls } }] });
 const hostReview = (blocker: string, source: string, operationId?: string): Json => ({

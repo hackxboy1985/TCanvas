@@ -122,6 +122,8 @@ export class FailureReview {
   private readonly authorizedTools: ReadonlySet<string>;
   /** 本轮宿主 catalog 声明的 blocker 协议值；不再写死业务枚举。 */
   private readonly blockerList: readonly string[];
+  /** 宿主声明中 retryable=true 的 blocker：首次 FAIL 仍需打回复审。 */
+  private readonly retryableBlockers: ReadonlySet<string>;
 
   /** 最近回执只用于定位，不能替代同一候选的完整匹配。 */
   get location(): { reviewContext?: ReviewContext; reviewContextSource?: ContextSource } {
@@ -140,9 +142,11 @@ export class FailureReview {
     return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
   }
 
-  constructor(authorizedTools: readonly string[] = [], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS) {
+  constructor(authorizedTools: readonly string[] = [], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS,
+              retryable: ReadonlySet<string> = new Set()) {
     this.authorizedTools = new Set(authorizedTools);
     this.blockerList = blockers;
+    this.retryableBlockers = retryable;
     this.facts = [];
   }
 
@@ -222,8 +226,23 @@ export class FailureReview {
     return undefined;
   }
 
-  /** 模型只能引用真实候选并补充公开事实，不接受自带的证明、凭据或扩展字段。 */
+  /** 首次 FAIL 仅在宿主声明 retryable 时打回复审；确定性 blocker 可直接按完整校验采纳。 */
   decision(raw: Json, first: string | undefined, secrets: string[]): Json | undefined {
+    if (typeof raw.reason !== 'string' || !raw.reason.trim()) return this.fail('MISSING_REASON');
+    if (first !== undefined) return this.evaluate(raw, first, secrets);
+    const result = this.evaluate(raw, '\u0000FIRST_FAIL_PROBE', secrets);
+    const verifiedBlocker = result && object(result.failReview) ? result.failReview.blocker : undefined;
+    if (!result || typeof verifiedBlocker !== 'string' || this.retryableBlockers.has(verifiedBlocker)) {
+      this.rejection = undefined;
+      this.formatIssue = undefined;
+      this.matched = undefined;
+      return undefined;
+    }
+    return result;
+  }
+
+  /** 模型只能引用真实候选并补充公开事实，不接受自带的证明、凭据或扩展字段。 */
+  private evaluate(raw: Json, first: string, secrets: string[]): Json | undefined {
     this.rejection = undefined;
     this.formatIssue = undefined;
     const { failReview, reason, processedEventIds } = raw;
@@ -236,7 +255,6 @@ export class FailureReview {
       }
     }
     if (typeof reason !== 'string' || !reason.trim()) return this.fail('MISSING_REASON');
-    if (first === undefined) return;
     if (!this.facts.length) return this.fail('NO_FAILURE_RECEIPT');
     if (!object(failReview)) return this.fail('MISSING_REVIEW');
     if (!publicFact(reason, secrets)) return this.unsafe('reason', reason, secrets);

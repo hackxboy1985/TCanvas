@@ -3,20 +3,19 @@ import type { ReviewContext, ContextSource } from './long-task-review-context.js
 import type { ReviewField, ReviewRule } from './long-task-events.js';
 import type { ReviewDetail } from './long-task-failure-review.js';
 
-export type Phase = 'TOOL_DISPATCH' | 'TOOL_RECEIPT' | 'SESSION_EVENT' | 'MODEL' | 'RUNTIME' | 'CATALOG' | 'DELIVERY' | 'TURN_CLOSE';
-export type ReviewIssue = 'MISSING_FIELDS' | 'INVALID_EVIDENCE' | 'UNSAFE_CONTENT' | 'NO_CONFIRMED_FACT';
+export type { Phase, ReviewIssue, TaskState } from './long-task-protocol.js';
+import { TASK_STATES, type Phase, type ReviewIssue, type TaskState } from './long-task-protocol.js';
 export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; reviewDetail?: ReviewDetail;
   reviewField?: ReviewField; reviewRule?: ReviewRule;
   reviewContext?: ReviewContext; reviewContextSource?: ContextSource; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
 export type Operation = { tool: string; operationId: string; callId: string; taskIds: string[]; userTaskId?: string };
 export type Tracking = { trace: Trace; operations: Operation[]; errMsg?: string };
-export type TaskState = 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
 type Confirmation = { operationId: string; status: 'CONFIRMED'; tasks: { taskId: string; status: TaskState }[];
   userTaskId?: string; userTaskStatus?: TaskState; userTaskQueueId?: string };
 type Missing = { error: 'TASK_NOT_FOUND' | 'OPERATION_UNCONFIRMED'; operation: Operation };
 const record = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{1,256}$/u.test(value);
-const status = (value: unknown): value is TaskState => value === 'RUNNING' || value === 'SUCCESS' || value === 'FAILED' || value === 'CANCELLED';
+const status = (value: unknown): value is TaskState => typeof value === 'string' && (TASK_STATES as readonly string[]).includes(value);
 
 /** 仅记录工具关联号和受信的结构化编号，不读取模型生成的文案，不保存工具实参。 */
 export function trackOperation(tracking: Tracking, operation: Operation, pending: boolean): Tracking {

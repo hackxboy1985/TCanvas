@@ -1,4 +1,5 @@
 import type { ToolCall } from '../types/index.js';
+import { REVIEW_SOURCES } from './long-task-protocol.js';
 import { eventContent, publicText, SessionCallbackError } from './background-events.js';
 import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Json, Scope } from './long-task-types.js';
@@ -101,7 +102,7 @@ export function rejectedRule(value: unknown, secrets: string[]): ReviewRule {
 }
 
 /** 与 Java LensFailureReview.parse 对齐：仅投影复核白名单及已匹配的宿主上下文。 */
-const failReviewSources: readonly string[] = ['RESULT', 'REJECTED'];
+const failReviewSources: readonly string[] = REVIEW_SOURCES;
 
 /** 只投影已核实的 failReview 白名单字段；文本走 publicFact 限长脱敏，不合法整项省略。 */
 function publicFailReview(value: unknown, secrets: string[], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS): Json | undefined {
@@ -109,7 +110,7 @@ function publicFailReview(value: unknown, secrets: string[], blockers: readonly 
   const review = value as Json;
   const { blocker, source, gap, evidence, requiredFix, operationId } = review;
   if (!isFailReviewBlocker(blocker, blockers)) return undefined;
-  if (typeof source !== 'string' || !failReviewSources.includes(source)) return undefined;
+  if (typeof source !== 'string' || !(failReviewSources as readonly string[]).includes(source)) return undefined;
   if (!publicFact(gap, secrets) || !publicFact(evidence, secrets) || !publicFact(requiredFix, secrets)) return undefined;
   if (new Set([gap, evidence, requiredFix]).size !== 3) return undefined;
   if (typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId)) return undefined;

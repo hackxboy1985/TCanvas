@@ -1,7 +1,8 @@
 import type { Json } from './long-task-types.js';
 
 /** 本轮确认集合不合法时使用的稳定原因码。 */
-export type ConfirmationIssue = 'NOT_ARRAY' | 'DUPLICATE' | 'NOT_DELIVERED';
+import type { ConfirmationIssue } from './long-task-protocol.js';
+export type { ConfirmationIssue } from './long-task-protocol.js';
 
 /** 与运行层最终校验保持一致：缺省按零确认，只能是无重复的本轮事件 ID 子集。 */
 export function confirmationIssue(value: unknown, delivered: readonly string[]): ConfirmationIssue | undefined {

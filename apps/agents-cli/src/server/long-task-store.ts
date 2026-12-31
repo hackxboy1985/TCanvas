@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { RUN_STATUSES } from './long-task-protocol.js';
 import type { CheckpointCipher } from './background-checkpoint.js';
 import { claimReady } from './long-task-claim.js';
 import { runKeys, type LongTaskRedis } from './long-task-redis.js';
@@ -111,8 +112,7 @@ for _, entry in ipairs(entries) do
 end
 return entries`;
 
-const statuses = new Set<Row['status']>(['READY', 'RUNNING', 'REGISTERING', 'WAITING', 'WAITING_TIMER',
-  'WAITING_USER', 'STOPPING', 'VERIFYING', 'CHECKING', 'UNKNOWN', 'CANCELLED', 'FAILED', 'SUCCESS']);
+const statuses = new Set<Row['status']>(RUN_STATUSES);
 
 /** Lua 仅需核对同一交付号，无需在索引或元数据中保存明文。 */
 function deliveryRef(row: Row): string {

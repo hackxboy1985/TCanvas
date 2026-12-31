@@ -10,6 +10,9 @@ import { createTurnExecutor, longTaskModelLimits, withinModelBudget, type LongTa
 import { lensLlmHostRoot, sharedModelConnection } from "./background-runs.js";
 import { createRunHandler, hostRequest, HOST_ROOT, longTaskCheckpointKey, longTaskPeerTokens, type Peer } from "./long-task-http.js";
 import { LongTaskRuntime } from "./long-task-runtime.js";
+import { LongTaskActivity } from "./long-task-activity.js";
+import { LongTaskMonitor } from "./long-task-monitor.js";
+import { withMonitorRoutes } from "./long-task-admin.js";
 import { RedisRunStore } from "./long-task-store.js";
 import { defaultLimit, longTaskLimit } from "./long-task-limits.js";
 import type { HostPort, Json, Scope } from "./long-task-types.js";
@@ -200,10 +203,21 @@ export async function createLongTaskService(raw: string, chatToken: string,
   const adapter = createLongTaskHost(peer, budget, { url: config.connection.url, token: config.connection.apiKey }, config.timeoutMs, shutdown.signal);
   const redis = createRedis(redisUrl);
   const namespace = Buffer.from(JSON.stringify([peer.providerId, peer.tenantId])).toString("base64url");
-  const store = new RedisRunStore(redis, `${config.prefix}:${namespace}`, config.buckets, new CheckpointCipher(config.checkpointKey));
+  const prefix = `${config.prefix}:${namespace}`;
+  const store = new RedisRunStore(redis, prefix, config.buckets, new CheckpointCipher(config.checkpointKey));
+  const activity = new LongTaskActivity();
   const runtime = new LongTaskRuntime(store, adapter, { owner: randomUUID(), leaseMs, retryMs, batch, maxTurns,
-    maxSteps: config.maxSteps });
-  const handle = createRunHandler(runtime, [peer]);
+    maxSteps: config.maxSteps }, activity);
+  // 管理入口单独启用；口令与受信凭据冲突时只关闭管理入口，不改变已有服务认证。
+  const password = env.AGENTS_ADMIN_PASSWORD;
+  const reserved = [chatToken.trim(), peer.token, peer.hostToken, config.connection.apiKey, config.checkpointKey,
+    env.AGENTS_BACKGROUND_CHECKPOINT_KEY, redisUrl];
+  const enabled = password?.trim() && !reserved.includes(password.trim());
+  let monitor: LongTaskMonitor | undefined;
+  const handle = withMonitorRoutes(createRunHandler(runtime, [peer]), peer, enabled ? password : undefined, async () => {
+    if (!monitor) throw new Error("MONITOR_UNAVAILABLE");
+    return monitor.snapshot();
+  });
   try {
     await redis.connect();
   } catch {
@@ -220,13 +234,24 @@ export async function createLongTaskService(raw: string, chatToken: string,
     // 任务按空位补充，通知独立成批投递；两者共用连接关闭屏障。
     stopTick = scheduleLongTasks(signal => runtime.dispatch(signal), config.tickMs, () => runtime.drain());
     stopOutcomes = scheduleLongTasks(() => runtime.flushOutcomes(), config.tickMs);
+    // 监听和调度完成后再启动旁路采样，监控不可用不影响任务派发。
+    try {
+      monitor = new LongTaskMonitor(redis, prefix, config.buckets, batch, activity, env);
+      monitor.start();
+    } catch {
+      console.error("[agents] LONG_TASK_MONITOR_START_FAILED");
+    }
   };
   let closing: Promise<void> | undefined;
   const close = async () => {
     closed = true;
     shutdown.abort();
     try { await Promise.all([stopTick?.(), stopOutcomes?.()]); }
-    finally { if (redis.isOpen) await redis.disconnect(); }
+    finally {
+      try { await monitor?.close(); }
+      catch { console.error("[agents] LONG_TASK_MONITOR_CLOSE_FAILED"); }
+      if (redis.isOpen) await redis.disconnect();
+    }
   };
   return { handle, start, close: () => closing ??= close(), capabilities: { longTasks: true } };
 }

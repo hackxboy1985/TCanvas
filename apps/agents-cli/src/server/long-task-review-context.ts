@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Json } from './long-task-types.js';
+import { REVIEW_CONTEXT_STATUSES } from './long-task-protocol.js';
 
 /** 标识符是宿主的有界不透明值，允许非数字和中文，不允许空白、控制字符或链接。 */
 const identifier = z.string().min(1).max(256).refine(value =>
@@ -9,7 +10,7 @@ const identifier = z.string().min(1).max(256).refine(value =>
 const schema = z.object({
   step: z.number().int().positive().max(0x7fffffff),
   tool: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/u),
-  status: z.enum(['FAILED', 'CANCELLED', 'REJECTED', 'SUCCESS', 'RUNNING', 'UNKNOWN', 'ACCEPTED']),
+  status: z.enum(REVIEW_CONTEXT_STATUSES),
   nodeId: identifier.optional(),
   taskId: identifier.optional(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{1,95}$/u).optional(),

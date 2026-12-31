@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DETERMINISTIC_STOP_CODES } from './long-task-protocol.js';
 import type { Row, Scope } from './long-task-types.js';
 import type { Trace } from './long-task-operations.js';
 import { safeContext, failureContext } from './long-task-review-context.js';
@@ -15,17 +16,7 @@ export class CommittedDelivery extends Error {
 }
 
 /** 只允许无未决业务派发的确定错误进入封权；禁止把网络异常或回执未知视为业务失败。 */
-const deterministic = new Set([
-  'STEP_LIMIT', 'TURN_LIMIT', 'DEADLINE', 'MODEL_INPUT_LIMIT',
-  'INVALID_MODEL_BUDGET', 'INVALID_LIMITS', 'TOOL_LIMIT', 'TOOL_DENIED',
-  'INVALID_TOOL_ARGS', 'INVALID_TOOL_CALL', 'INVALID_TURN', 'INVALID_GRANT',
-  'INVALID_CATALOG', 'INVALID_TOOL', 'INVALID_DECISION', 'INVALID_CONFIRMATION', failReviewInvalid,
-  'INVALID_WAIT', 'INVALID_TIMER', 'INVALID_ENVELOPE', 'INVALID_COMPLETION', 'CREDIT_INSUFFICIENT',
-  'RESPONSE_LIMIT', 'TRUNCATED', 'CONTENT_FILTER', 'MODEL_UNAVAILABLE',
-  'CATALOG_UNAVAILABLE',
-  'OPERATION_UNCONFIRMED', 'TASK_NOT_FOUND', 'TASK_LOOKUP_FAILED', 'TASK_WAIT_TIMEOUT', 'SESSION_EVENT_FAILED',
-  'TURN_CLOSE_UNCONFIRMED', 'LEASE_EXPIRED', 'TURN_FAILED', 'DELIVERY_UNCONFIRMED',
-]);
+const deterministic = new Set<string>(DETERMINISTIC_STOP_CODES);
 
 /** 执行器与运行时共用同一判定，原始异常正文不出站。 */
 export function failureCode(error: unknown): string | undefined {

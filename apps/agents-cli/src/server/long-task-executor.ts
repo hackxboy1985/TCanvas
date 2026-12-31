@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { MODEL_ERROR_KINDS } from './long-task-protocol.js';
 import { STATUS_CODES } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ import { waitDraftError } from './long-task-wait.js';
 import { defaultLimit, longTaskLimit, runLimits } from './long-task-limits.js';
 import { failReviewInvalid, failureCode } from './long-task-stop.js';
 import { trackOperation, type Operation, type Tracking } from './long-task-operations.js';
-import { validFailReviewBlockers } from './long-task-blockers.js';
+import { blockerNames, retryableBlockers, validFailReviewBlockers } from './long-task-blockers.js';
 
 const limit = z.number().int().positive().max(0x7fffffff);
 const micros = z.number().int().positive().safe();
@@ -94,10 +95,7 @@ function progressStatus(text: string, secrets: string[]): string | undefined {
 const diagnosticRunId = z.string().uuid().or(z.string().regex(/^[0-9a-f]{32}$/u));
 
 /** 只接受已知协议枚举，不将代理返回的任意短字符串、正文或响应头写入日志。 */
-const modelErrorKinds = new Set(['invalid_request_error', 'authentication_error', 'permission_error',
-  'rate_limit_error', 'rate_limit_exceeded', 'insufficient_quota', 'context_length_exceeded', 'model_not_found',
-  'server_error', 'api_error', 'overloaded_error', 'timeout_error', 'invalid_api_key', 'content_filter',
-  'canvas_agent_llm_proxy_error']);
+const modelErrorKinds = new Set<string>(MODEL_ERROR_KINDS);
 
 /** 诊断与纠偏共用一次受限读取；本地正文不可读不能冒充代理签发的上游错误。 */
 async function modelErrorReason(response: Response, parent: AbortSignal): Promise<{ reason: string; fact?: ModelErrorFact }> {
@@ -307,10 +305,11 @@ export function createTurnExecutor(peer: Peer, config: LongTaskModelLimits, rout
       if (catalog.failReviewRequired === true && catalog.reviewContextRequired !== true) throw new Error('INVALID_CATALOG');
       // blocker 协议枚举由本轮宿主目录声明，CLI 不再写死业务枚举；未声明则视为非法目录。
       if (catalog.failReviewRequired === true && !validFailReviewBlockers(catalog.failReviewBlockers)) throw new Error('INVALID_CATALOG');
-      const declaredBlockers = catalog.failReviewRequired === true
-        ? catalog.failReviewBlockers as readonly string[] : [];
+      const blockerDeclarations = catalog.failReviewRequired === true
+        ? catalog.failReviewBlockers as Parameters<typeof blockerNames>[0] : [];
+      const declaredBlockers = blockerNames(blockerDeclarations);
       const strict = catalog.failReviewRequired === true
-        ? new FailureReview(tools.map(tool => tool.name), declaredBlockers)
+        ? new FailureReview(tools.map(tool => tool.name), declaredBlockers, retryableBlockers(blockerDeclarations))
         : undefined;
       const secrets = [peer.token, peer.hostToken, token, String(catalog.catalogDigest)];
       // 兼容现有后台 Skill 的 continuation 读取方式；只去掉已搬入续轮的重复 flow。
