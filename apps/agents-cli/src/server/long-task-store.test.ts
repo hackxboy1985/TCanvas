@@ -39,6 +39,23 @@ test('检查点按运行和快照版本加密，租户间不可互换', async ()
   await assert.rejects(store.load(scope));
 });
 
+test('封权补发改判时加密快照与替换事件同步使用新说明', async () => {
+  const { run } = runKeys('dev', 1, scope);
+  const data = { sealPending: true, stopAt: 100, errMsg: '原说明' };
+  const fields = { status: 'FAILED', revision: '3', inputRef: '3', claim: '1', owner: '', currentAttempt: 'attempt',
+    leaseUntil: '0', dueAt: '0', deadline: '200', data: cipher.seal(data, `${run}:3`) };
+  const store = offline((_, options) => {
+    fields.data = options.arguments![3];
+    fields.revision = fields.inputRef = options.arguments![4];
+    return 1;
+  }, fields);
+  const event = { status: 'FAILED' as const, sessionId: 's', runId: scope.runId, attemptId: 'attempt', claimVersion: 1,
+    at: 100, eventId: 'old', sealPending: true, errorCode: 'DEADLINE', errMsg: data.errMsg };
+  const replacement = { ...event, eventId: 'new', sealPending: false, errorCode: 'DELIVERY_UNCONFIRMED', errMsg: '无法确认交付结果' };
+  await store.confirmOutcome({ scope, key: 'old', event }, undefined, replacement);
+  assert.equal((await store.load(scope))?.data.errMsg, replacement.errMsg);
+});
+
 test('非法版本或更改执行权不落库；CAS 失败与响应不明分开处理', async () => {
   const store = offline(() => assert.fail('不应出站'));
   const next = { ...row, revision: 2 };

@@ -12,6 +12,7 @@ type Fact = { source: Source; operationId: string; blocker: string; context: Rev
 
 const instructionLimit = 2400;
 const rule = '上次 FAIL 暂未采纳。限原授权和费用，不绕过审核，不重派已受理、未确认或不可重试操作，不为复核重复付费。' +
+  '再次 FAIL 必须在顶层提供非空 errMsg（1–200 字符，用当前语言写清已核实的业务原因或缺口，不得写凭据），否则不会被采纳。' +
   '复核批须给公开 progress.purpose。再次 FAIL 据新事实改写 reason，附 failReview：' +
   '从同一候选复制 source、blocker、operationId（若有），不用历史号、任务号或重放回执；' +
   'gap 写具体对象、环节、影响，evidence 写核实状态与未执行原因，requiredFix 写修复条件与验证办法。' +
@@ -37,6 +38,11 @@ const rejections = {
 } as const satisfies Record<string, readonly [ReviewIssue, string]>;
 
 export type ReviewDetail = keyof typeof rejections;
+
+/** 只检验本次 FAIL 自带的顶层字符串；不改写原文，也不将其用作业务证据。 */
+export function hasFailureMessage(raw: Json): raw is Json & { errMsg: string } {
+  return typeof raw.errMsg === 'string' && raw.errMsg.trim().length > 0;
+}
 
 const materialReference = '素材链接（见原回执）';
 
@@ -112,6 +118,7 @@ export class FailureReview {
   private retryable = false;
   private seen = new Set<string>();
   private rejection?: ReviewDetail;
+  private missingMessage = false;
   private formatIssue?: { reviewField: ReviewField; reviewRule: ReviewRule };
 
   /** 对外附加结构化格式原因。 */
@@ -135,11 +142,14 @@ export class FailureReview {
   get detail(): ReviewDetail | undefined { return this.rejection; }
 
   /** 首次退回尚未进行证据校验，不向公开 trace 新增枚举。 */
-  get issue(): ReviewIssue | undefined { return this.rejection && rejections[this.rejection][0]; }
+  get issue(): ReviewIssue | undefined {
+    return this.missingMessage ? 'MISSING_FIELDS' : this.rejection && rejections[this.rejection][0];
+  }
 
   /** 严格限定诊断字段，避免把模型正文、候选明细和操作号写入日志。 */
   get diagnostic() {
-    return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
+    return { issue: this.issue ?? 'FIRST_FAIL', ...(this.missingMessage ? {} : { detail: this.rejection ?? 'FIRST_FAIL' }),
+      candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
   }
 
   constructor(authorizedTools: readonly string[] = [], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS,
@@ -159,6 +169,7 @@ export class FailureReview {
     this.formatIssue = undefined;
     this.seen = new Set();
     this.rejection = undefined;
+    this.missingMessage = false;
   }
 
   /** 未派发、重放、已受理、在途或未知回执都不能计入本轮候选。 */
@@ -191,7 +202,7 @@ export class FailureReview {
   /** 只在仍有授权时提示只读取证；按完整候选计入预算，展示省略不改变校验集合。 */
   instruction(canRead = false, toolsAvailable = true) {
     const { issue, detail } = this.diagnostic;
-    const reason = this.formatIssue
+    const reason = this.missingMessage ? '本次 FAIL 缺少顶层非空字符串 errMsg。' : this.formatIssue
       ? `${this.formatIssue.reviewField}（${this.formatIssue.reviewRule}）：${reviewRules[this.formatIssue.reviewRule]}。`
       : this.rejection ? rejections[this.rejection][1] : '首次 FAIL 必须退回复核，不发布，即使已附 failReview。';
     const missing = this.retryable ? retryableGuidance : !this.facts.length ? (canRead && toolsAvailable
@@ -228,6 +239,12 @@ export class FailureReview {
 
   /** 首次 FAIL 仅在宿主声明 retryable 时打回复审；确定性 blocker 可直接按完整校验采纳。 */
   decision(raw: Json, first: string | undefined, secrets: string[]): Json | undefined {
+    // 宿主没有 errMsg 对应的 reviewDetail，仅报告缺字段，不沿用上次的子因或匹配。
+    this.rejection = undefined;
+    this.formatIssue = undefined;
+    this.matched = undefined;
+    this.missingMessage = !hasFailureMessage(raw);
+    if (this.missingMessage) return undefined;
     if (typeof raw.reason !== 'string' || !raw.reason.trim()) return this.fail('MISSING_REASON');
     if (first !== undefined) return this.evaluate(raw, first, secrets);
     const result = this.evaluate(raw, '\u0000FIRST_FAIL_PROBE', secrets);

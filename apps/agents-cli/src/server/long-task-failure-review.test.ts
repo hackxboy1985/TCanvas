@@ -14,7 +14,7 @@ const context = (over: Json = {}): ReviewContext => ({ step: 1, tool: taskTool, 
 const review = (over: Json = {}): Json => ({ blocker: 'TASK_FAILED', source: 'RESULT', operationId: op,
   gap: '节点缺少可用的输入图片', evidence: '宿主回执确认任务已失败', requiredFix: '补齐输入图片后重新提交',
   context: context(), workflow, ...over });
-const fail = (failReview: Json, why = reason): Json => ({ action: 'FAIL', reason: why, failReview });
+const fail = (failReview: Json, why = reason): Json => ({ action: 'FAIL', errMsg: '宿主确认受阻', reason: why, failReview });
 const taskData = (over: Json = {}): Json => ({ operationId: op, kind: 'RESULT',
   tasks: [{ taskId: 't1', status: 'FAILED' }], failBlocker: 'TASK_FAILED', reviewContext: context(), ...over });
 const taskContent = JSON.stringify({ taskId: 't1', status: 'FAILED', pending: false });
@@ -76,6 +76,12 @@ test('首次 FAIL 仅对 retryable=true 的 blocker 打回复审，确定性 blo
   const credit = new FailureReview([], ['CREDIT_INSUFFICIENT'], new Set());
   credit.begin(); credit.record(content, data, rejected);
   const creditReview = review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected });
+  for (const errMsg of [undefined, null, 1, {}, '', '  ']) {
+    assert.equal(credit.decision({ ...fail(creditReview), errMsg }, undefined, []), undefined);
+    assert.equal(credit.issue, 'MISSING_FIELDS');
+    assert.equal(credit.detail, undefined);
+    assert.equal(Object.hasOwn(credit.diagnostic, 'detail'), false);
+  }
   assert.deepEqual((credit.decision(fail(creditReview), undefined, []) as Json).failReview, creditReview);
   const task = new FailureReview([], ['TASK_FAILED'], new Set(['TASK_FAILED']));
   task.begin(); task.record(taskContent, taskData(), context());
@@ -137,6 +143,7 @@ for (const count of [15, 32]) {
     assert.equal(fr.decision(fail(review()), first, []), undefined);
     for (const message of [initial, fr.instruction(false, false)]) {
       assert.ok(message.length <= 2400);
+      assert.match(message, /再次 FAIL 必须在顶层提供非空 errMsg.*1–200 字符.*当前语言.*不得写凭据.*否则不会被采纳/u);
       const visible = JSON.parse(message.slice(message.indexOf('['))) as Json[];
       assert.ok(visible.length > 0 && visible.length < count);
       assert.deepEqual(visible, facts.slice(0, visible.length));
@@ -204,7 +211,7 @@ test('业务环节自由填写且只随已采纳的复核发出，不替代真�
   }
   for (const workflow of ['逐帧确认片尾字幕入点', '校对色样', '字'.repeat(200)]) {
     const decision = fail(review({ context, workflow }));
-    assert.deepEqual(strict.decision(decision, first, []), decision);
+    assert.deepEqual(strict.decision(decision, first, []), { action: 'FAIL', reason, failReview: decision.failReview });
     assert.ok(!JSON.stringify(strict.diagnostic).includes(workflow));
   }
 });
@@ -224,7 +231,7 @@ test('workflow 不能只填本轮任一授权工具名，普通业务描述与�
   }
   for (const workflow of ['逐帧确认片尾字幕入点', '核对 gycanvas_free_extract_assets 返回的资产清单', 'gycanvas_unknown_tool']) {
     const decision = fail(review({ context, workflow }));
-    assert.deepEqual(strict.decision(decision, first, []), decision);
+    assert.deepEqual(strict.decision(decision, first, []), { action: 'FAIL', reason, failReview: decision.failReview });
   }
   for (const workflow of [undefined, '', '字'.repeat(201), '两行\n说明', 'https://host.invalid', '<参数>']) {
     assert.equal(strict.decision(fail(review({ context, workflow })), first, []), undefined);
@@ -246,7 +253,7 @@ test('动态工具的同步拒绝只认本轮宿主签发；标识有界且不�
   assert.equal(strict.decision(fail(review({ ...reference, workflow: tool })), first, []), undefined);
   assert.equal(strict.detail, 'MISSING_WORKFLOW');
   const decision = fail(review({ ...reference, workflow: '终版字幕逐句核对' }));
-  assert.deepEqual(strict.decision(decision, first, []), decision);
+  assert.deepEqual(strict.decision(decision, first, []), { action: 'FAIL', reason, failReview: decision.failReview });
   strict.begin();
   strict.record('{}', { ...receipt, failBlocker: undefined }, receiptContext(receipt, tool, 2, []));
   assert.equal(strict.decision(decision, first, []), undefined);

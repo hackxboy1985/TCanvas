@@ -360,7 +360,9 @@ HTTP `/chat` 模式下，memory 默认按 `userId` 隔离到 `<memoryDir>/users/
 
 **长整数透传**：CLI 仅对工具 schema 顶层 `anyOf` 同时允许安全正整数和十进制字符串的字段，将超出安全范围的正整数按原始十进制字面量转成字符串；无法取得准确原文时走参数纠错，不从舍入值反推。模型历史、调用事件、操作号和派发共用同一份参数，不按字段名判断业务，不改 `FAIL` 门禁。
 
-**决策说明透传**：决策 JSON 解析成功后，CLI 原样保留顶层字符串 `errMsg`，即使随后纠偏也不丢失；注册非定时 `WAIT` 时同步原文，空字符串也不会被旧值覆盖。该字段仅透传，不参与业务判断，不影响 `FAIL` 门禁。
+**决策说明透传**：`FAIL` 必须自带顶层非空字符串 `errMsg`，校验时忽略首尾空白，CLI 在原文前标注 `Agent:`，不裁剪正文。框架生成的说明以 `CLI:` 开头；复核耗尽时优先用同一步的有效 Agent 说明，跨步骤引用的旧说明单独标注来源。Java 原样保存和展示，补发不重复添加前缀。缺说明与失败证据不合格共用本轮最多 3 次复核，不因缺说明禁用工具，也不将说明视为业务证据。`WAIT`、`COMPLETE` 不要求该字段。没有有效失败说明时，CLI 据实记录复核阶段、模型请求与操作情况；通信异常、超时等框架停止使用实际错误和可核实的执行位置，不为补说明再请求模型。
+
+用户明确发出 `USER_CANCEL` 后，取消终态写 `CLI:用户取消`；未明确发起者时写 `CLI:任务已取消`。取消仍为 `CANCELLED`，`errorCode` 为 `null`。整单截止写 `CLI:已到任务截止时间，系统停止执行`，保留实际阶段以及核账专用错误码。
 
 **Lens 计量模型（未发布）**：CLI 仍按目录主模型发起请求。Lens 选择实际模型并原样转发上游成功响应正文；CLI 不比较响应与目录中的模型名，仍严格校验 `usage`。CLI 不原样重发被拒绝的模型请求。
 
@@ -374,7 +376,9 @@ Java 每次成功返回 `X-Long-Task-Route`（64 位小写十六进制指纹，�
 
 ### 计量模型拒绝后的同轮决策（未发布）
 
-- 上游 400 仅接受代理 HTTP 502 中 `error.type=canvas_agent_llm_proxy_error`、数字 `error.upstreamStatus=400` 及 `error.reasonCode` 为 `CONTEXT_LENGTH_EXCEEDED`、`TOKEN_LIMIT`、`INVALID_REQUEST`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY` 的结构。可选 `error.param` 必须精确匹配 `model`、`messages`、`tools`、`tool_call_id`、`reasoning_content`、`max_tokens`、`temperature`、`top_p`、`stream`。不从错误文案推断，不回传原文。其他非 2xx 记录脱敏诊断并报 `MODEL_UNAVAILABLE`，不触发下述只读工具查询重试。
+- 上游 400 仅接受代理 HTTP 502 中 `error.type=canvas_agent_llm_proxy_error`、数字 `error.upstreamStatus=400` 及 `error.reasonCode` 为 `CONTEXT_LENGTH_EXCEEDED`、`TOKEN_LIMIT`、`INVALID_REQUEST`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY` 的结构。可选 `error.param` 必须精确匹配 `model`、`messages`、`tools`、`tool_call_id`、`reasoning_content`、`max_tokens`、`temperature`、`top_p`、`stream`。不从错误文案推断，不回传原文。其他非 2xx 记录脱敏诊断，不可重试或重试耗尽时报 `MODEL_UNAVAILABLE`，不触发下述只读工具查询重试。
+
+- 模型通信重试仅重发本次 LLM 请求，不重跑工具。普通 HTTP 408、429、5xx、可识别的临时连接异常、单次超时或响应流异常中断，在同一轮与模型纠偏共享最多 3 次额外请求，并受整单截止、取消及总纠偏额度限制。每次尝试有独立请求号和模型事件。明确的结构化上游 400 仍按原决策协议处理，不叠加通信重试。
 - 以最后一次上游拒绝为准，即使此前切过源。策略、鉴权、额度和可切源错误耗尽不进入回灌。对 `INVALID_REQUEST`、`TOKEN_LIMIT`、`UNKNOWN_ERROR`、`UNREADABLE_ERROR_BODY`，只在原 `messages` 末尾追加仅含 `modelError` 的临时 user 消息，原消息、画布、工具调用、回执、工具定义和当前权限不变。在原恢复次数和总预算内，即使连续收到相同错误且没有新操作，也逐次追加，不因此提前停止。
 - 成功响应通过信封和 `usage` 校验后，若 `choice.finish_reason` 为 `stop` 或 `tool_calls`，且 `choice.message.refusal` 为去除首尾空白后非空的字符串，CLI 在解析工具或业务决策之前丢弃该响应的正文和全部工具调用，不派发任何操作，不泄露拒绝原文。每次只在原消息末尾追加 `{"modelError":{"reasonCode":"MODEL_REFUSAL"}}`，不标上游 400。
 - `finish_reason=content_filter` 强制拦截，即使同时返回工具调用也不能执行或回灌；`length` 仍按截断处理。空白或非字符串的 `refusal`（不含 `null`）报 `INVALID_COMPLETION`，不触发拒绝纠偏，信封、计量及格式异常仍按原协议报错。Agent 必须遵守拒绝，在原授权范围内自主决定下一步。CLI 不得要求绕过拒绝，也不替 Agent 生成 `WAIT`、`FAIL` 或 `COMPLETE`。

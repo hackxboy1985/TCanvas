@@ -75,7 +75,7 @@ for (const { title, tool, view, readOnly } of scenarios) {
       tool_calls: [{ id, type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }],
     } });
     const fail = (reason: string, failReview?: Json) => ({ finish_reason: 'stop',
-      message: { content: JSON.stringify({ action: 'FAIL', reason, failReview }) } });
+      message: { content: JSON.stringify({ action: 'FAIL', errMsg: reason, reason, failReview }) } });
     const finalReason = '复核后仍受阻';
     const choices = [call('first'), fail('首次失败'), call('repeat'),
       fail(finalReason, { blocker: 'NO_SAFE_ACTION', evidence: view.errorCode })];
@@ -160,7 +160,7 @@ test('114 缺图：复审修正依赖后主动同号提交，受理后同批及�
   const batch = (...calls: Json[]) => ({ finish_reason: 'tool_calls', message: { tool_calls: calls } });
   const stop = (decision: Json) => ({ finish_reason: 'stop', message: { content: JSON.stringify(decision) } });
   const patch = { id: 'fix', type: 'function', function: { name: Tool.Patch, arguments: JSON.stringify({ nodeId: missing.missingNodeId }) } };
-  const choices = [batch(submit('first'), submit('same-batch')), stop({ action: 'FAIL', reason: '缺少依赖图片' }), batch(patch),
+  const choices = [batch(submit('first'), submit('same-batch')), stop({ action: 'FAIL', errMsg: '上游图片未生成', reason: '缺少依赖图片' }), batch(patch),
     batch(submit('resubmit'), submit('duplicate')), batch(submit('later')),
     stop({ action: 'WAIT', wait: { mode: 'ALL', taskIds: [taskId], timeoutSeconds: 10 } })];
   const messages: Json[][] = [];
@@ -297,10 +297,10 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
       assert.equal(path, '/model');
       modelCount++;
       const stop = (payload: Json) => ({ finish_reason: 'stop', message: { content: JSON.stringify(payload) } });
-      const choice = modelCount === 1 ? stop({ action: 'FAIL', reason: '未取得输入' })
+      const choice = modelCount === 1 ? stop({ action: 'FAIL', errMsg: '输入资料缺失', reason: '未取得输入' })
         : modelCount === 2 ? { finish_reason: 'tool_calls', message: { content: JSON.stringify({ progress: { purpose: '检查失败状态' } }),
           tool_calls: [{ id: 'read', type: 'function', function: { name: Tool.Query, arguments: '{}' } }] } }
-        : stop({ action: 'FAIL', reason: '已核实仍有缺口', privateNote: '不可外发', progress: { status: '文'.repeat(300) },
+        : stop({ action: 'FAIL', errMsg: '当前节点缺少所需资产', reason: '已核实仍有缺口', privateNote: '不可外发', progress: { status: '文'.repeat(300) },
           failReview: { blocker, source, operationId: mode === '伪造来源' ? '1'.repeat(64) : calls[0].operationId,
             context: { step: calls[0].reviewStep, tool: Tool.Query, status: contextStatus,
               ...(rejected ? {} : { taskId }), errorCode }, workflow: '核对当前任务状态',
@@ -318,7 +318,9 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
     else {
       const result = await turn;
       assert.equal(result.failRetryAttemptId, input.attemptId);
-      assert.deepEqual(emitted, [result.decision]);
+      const { errMsg, ...visible } = result.decision;
+      assert.equal(errMsg, 'Agent:当前节点缺少所需资产');
+      assert.deepEqual(emitted, [visible]);
       assert.doesNotMatch(JSON.stringify(result), /不可外发|truncated/);
       assert.equal((result.decision.failReview as Json).blocker, blocker);
     }

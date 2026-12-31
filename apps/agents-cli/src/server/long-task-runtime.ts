@@ -4,7 +4,7 @@ import { TERMINAL_TASK_STATES } from './long-task-protocol.js';
 import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult, WaitReason } from "./long-task-types.js";
 import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
-import { CommittedDelivery, failureCode, outcome, stopTrace, type Outcome } from "./long-task-stop.js";
+import { cancelMessage, CommittedDelivery, failureCode, outcome, stopMessage, stopTrace, type Outcome } from "./long-task-stop.js";
 import { inspectOperations, type Trace, type Tracking, type Operation } from "./long-task-operations.js";
 import { confirmationIssue, confirmationLog } from "./long-task-confirmation.js";
 
@@ -158,7 +158,7 @@ export class LongTaskRuntime implements RunCommands {
 
   private async move(scope: Scope, row: Row, status: Status, dueAt: number, changes: Json = {}, notice?: Outcome) {
     const data = { ...row.data, ...changes };
-    // 截止或失租可能抢先结束执行；本轮明确返回的字符串（含空串）优先于追踪值。
+    // 非失败迁移保留本轮原文（含空串）；框架失败在停止快照中另存本次诊断。
     if (row.status === "RUNNING" && status !== "RUNNING" && row.tracking?.errMsg !== undefined && typeof changes.errMsg !== "string") {
       data.errMsg = row.tracking.errMsg;
     }
@@ -205,16 +205,17 @@ export class LongTaskRuntime implements RunCommands {
       throw new Error("INVALID_CANCEL");
     let current = await this.store.load(scope);
     const cancelDigest = digest(body);
+    const userCancelled = body.reasonCode === "USER_CANCEL";
     if (!current) {
       // 取消先到时保留墓碑，迟到的启动不能再次创建任务。
       const now = await this.store.now(scope);
       await this.store.create(scope, {status:"CANCELLED", revision:1, claim:0, deadline:now, dueAt:0,
-        owner:"",attemptId:"",leaseUntil:0,data:{sessionId:scope.runId, cancelDigest,tombstone:true}});
+        owner:"",attemptId:"",leaseUntil:0,data:{sessionId:scope.runId, cancelDigest,tombstone:true,errMsg:cancelMessage(userCancelled)}});
       current = await this.read(scope);
     }
     if (current.data.cancelDigest === cancelDigest) return this.view(scope,current);
     if (final.has(current.status) || current.status === "STOPPING") throw new Error("CONFLICT");
-    await this.stop(scope,current,"CANCELLED",{cancelDigest});
+    await this.stop(scope,current,"CANCELLED",{cancelDigest,userCancelled});
     return this.get(scope);
   }
 
@@ -260,7 +261,9 @@ export class LongTaskRuntime implements RunCommands {
     // 取消、截止或查账失败都可能抢占复核，写入停止快照前就要清除已失效的诊断。
     const trace: Trace = (changes.trace as Trace | undefined) ?? row.tracking?.trace ?? state(row).trace ??
       { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] };
-    const next = await this.move(scope,row,"STOPPING",at,{...changes,trace:stopTrace(trace,reason),stopReason:reason,stopAt:at,errorCode:undefined});
+    const errMsg = stopMessage(row, reason, trace, changes, at);
+    const next = await this.move(scope,row,"STOPPING",at,{...changes,trace:stopTrace(trace,reason),stopReason:reason,stopAt:at,
+      errorCode:undefined,errMsg});
     if (!next) throw new Error("UNAVAILABLE");
     await this.finishStop(scope,next);
   }
@@ -311,7 +314,7 @@ export class LongTaskRuntime implements RunCommands {
     const reason = "DELIVERY_UNCONFIRMED";
     const trace: Trace = { module:"runtime",method:"finishStop",phase:"DELIVERY",taskIds:[],deliveryId:state(row).deliveryId };
     const event = { ...outcome(scope,row,reason,at),trace };
-    await this.move(scope,row,"FAILED",0,{errorCode:reason,trace},event);
+    await this.move(scope,row,"FAILED",0,{errorCode:reason,trace,errMsg:event.errMsg},event);
   }
 
   /** 后台任务不接受回复授权，旧挑战也不得转回可执行状态。 */
@@ -322,7 +325,10 @@ export class LongTaskRuntime implements RunCommands {
   private async accept(scope:Scope,row:Row,result:TurnResult,delivered:string[]) {
     const d = state(row), out = result.decision;
     const now = await this.store.now(scope);
-    if (now >= row.deadline) return this.stop(scope,row,"DEADLINE",typeof out.errMsg === "string" ? {errMsg:out.errMsg} : {});
+    const tasks = [...new Set([...d.tasks,...result.taskIds])];
+    const checkpoint = row.tracking?.safeProgress;
+    const safeProgress = recoveryProgress(recoveryProgress(d.safeProgress, checkpoint), result.safeProgress);
+    if (now >= row.deadline) return this.stop(scope,row,"DEADLINE",{tasks,safeProgress});
     // 纠偏必须在同一次执行的预算内完成；模型自报、旧轮回执均不能授权失败或另起一轮。
     if (out.action === "FAIL" && (!nonempty(row.attemptId) || result.failRetryAttemptId !== row.attemptId))
       throw new Error("INVALID_DECISION");
@@ -334,16 +340,13 @@ export class LongTaskRuntime implements RunCommands {
     }
     const ids = Array.isArray(out.processedEventIds) ? out.processedEventIds as string[] : [];
     const processed = [...d.processed,...ids];
-    const tasks = [...new Set([...d.tasks,...result.taskIds])];
-    const checkpoint = row.tracking?.safeProgress;
-    const safeProgress = recoveryProgress(recoveryProgress(d.safeProgress, checkpoint), result.safeProgress);
     // 只补安全计划与待办，当前决策的自定义字段和显式空数组优先。
     const current = out.progress ?? d.progress;
     const progress = safeProgress && (safeProgress.plan || safeProgress.todo) && (current == null || obj(current))
       ? { ...(safeProgress.plan ? { plan: safeProgress.plan } : {}), ...(safeProgress.todo ? { todo: safeProgress.todo } : {}),
           ...(out.progress == null ? { ...current, ...checkpoint } : current) }
       : current;
-    // Agent 返回的 errMsg 原样接收（任何决策/终止原因都可用），不脱敏、不改写、不截断。
+    // 决策原文照收；只有已采纳的失败决策可以直接作为本次失败原因。
     const errMsg = typeof out.errMsg === 'string' ? out.errMsg : undefined;
     const work = {tasks,progress,safeProgress,processed,userReply:undefined,wakeReason:undefined,output:out,
       ...(errMsg !== undefined ? {errMsg} : {})};
@@ -535,7 +538,7 @@ export class LongTaskRuntime implements RunCommands {
       });
       const current = trace(result.pending);
       return this.move(scope,row,"CHECKING",Math.min(row.deadline,now+this.config.retryMs),{...facts,trace:current,
-        checking:{trace:d.checking!.trace,operations:tracked},lookupErrors:0});
+        checking:{...d.checking!,operations:tracked},lookupErrors:0});
     }
     if (result.missing?.error === "OPERATION_UNCONFIRMED" && Number(d.missingChecks ?? 0) < 2) {
       return this.move(scope,row,"CHECKING",Math.min(row.deadline,now+this.config.retryMs),{...facts,

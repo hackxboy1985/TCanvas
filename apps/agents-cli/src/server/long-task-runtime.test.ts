@@ -247,7 +247,7 @@ test('验收已接受但缺结果时保持 VERIFYING，跨节点只核对原交�
   assert.deepEqual(deliveries, [deliveries[0], deliveries[0]]);
 });
 
-test('决策返回时已截止，原始 errMsg 包括空串优先于追踪值', async () => {
+test('决策返回时已截止，使用截止诊断，不把完成决策或旧追踪当成失败原因', async () => {
   for (const errMsg of ['', '  新说明\nhttps://example.org/mock  ']) {
     const { a, start, store, host, deliveries } = fixture({ action: 'COMPLETE', evidence, errMsg });
     const execute = host.execute;
@@ -262,12 +262,13 @@ test('决策返回时已截止，原始 errMsg 包括空串优先于追踪值', 
     await a.tick();
     assert.equal((await a.get(scope)).errorCode, 'DEADLINE');
     assert.deepEqual(deliveries, []);
-    assert.deepEqual(sealed, [errMsg]);
-    assert.equal((await store.load(scope))?.data.errMsg, errMsg);
+    assert.deepEqual(sealed, [(await store.load(scope))?.data.errMsg]);
+    assert.match(sealed[0]!, /^CLI:(?!CLI:).*(任务截止时间|执行租约已到期)/u);
+    assert.doesNotMatch(sealed[0]!, /较早说明|新说明|跨节点|https/u);
   }
 });
 
-test('执行中被其他节点按截止或失租停止时接续追踪原文，包括空串', async () => {
+test('执行中被其他节点按截止或失租停止时不把追踪原文或空串当成失败说明', async () => {
   for (const [elapsed, code, errMsg] of [[5001, 'LEASE_EXPIRED', ''], [120_000, 'DEADLINE', '  跨节点\n原文  ']] as const) {
     const { a, b, start, store, host } = fixture(wait);
     const sealed: (string | undefined)[] = [];
@@ -281,35 +282,37 @@ test('执行中被其他节点按截止或失租停止时接续追踪原文，�
     await start();
     await a.tick();
     assert.equal((await a.get(scope)).errorCode, code);
-    assert.deepEqual(sealed, [errMsg]);
-    assert.equal((await store.load(scope))?.data.errMsg, errMsg);
+    assert.deepEqual(sealed, [(await store.load(scope))?.data.errMsg]);
+    assert.match(sealed[0]!, /^CLI:(?!CLI:).*(任务截止时间|执行租约已到期)/u);
+    assert.doesNotMatch(sealed[0]!, /较早说明|新说明|跨节点|https/u);
   }
 });
 
-test('跨轮非定时等待注册保留最新原文，超时封权不能用旧值覆盖空串或新值', async () => {
-  for (const errMsg of ['', '  新说明\nhttps://example.org/mock?token=mock-only  ', undefined]) {
-    const { a, b, start, store, host } = fixture({ action: 'WAIT', errMsg: '旧说明',
+test('跨轮非定时等待注册保留最新原文，截止时只封存本次诊断', async () => {
+  for (const errMsg of ['', 'Agent:  新说明\nhttps://example.org/mock?token=mock-only  ', undefined]) {
+    const { a, b, start, store, host } = fixture({ action: 'WAIT', errMsg: 'Agent:旧说明',
       wait: { mode: 'TIMER', timeoutSeconds: 2 } });
     await start();
     await tick(a);
-    assert.equal((await store.load(scope))?.data.errMsg, '旧说明');
+    assert.equal((await store.load(scope))?.data.errMsg, 'Agent:旧说明');
     const sealed: (string | undefined)[] = [];
     host.seal = async (_scope, _reason, text) => { sealed.push(text); };
     host.execute = async () => ({ decision: { ...wait, errMsg }, taskIds: [task] });
     store.advance(2000);
     await tick(b);
     assert.equal((await b.get(scope)).status, 'WAITING');
-    const expected = errMsg ?? '旧说明';
+    const expected = errMsg ?? 'Agent:旧说明';
     assert.equal((await store.load(scope))?.data.errMsg, expected);
     store.advance(120_000);
     await tick(a);
     assert.equal((await a.get(scope)).errorCode, 'DEADLINE');
-    assert.deepEqual(sealed, [expected]);
+    assert.match(sealed[0]!, /^CLI:(?!CLI:).*任务截止时间.*等待任务通知.*task-a/u);
+    assert.doesNotMatch(sealed[0]!, /旧说明|新说明|token/u);
   }
 });
 
 test('成功 COMPLETE 的 errMsg 原样保存在 CLI 运行状态，不在验收时丢失', async () => {
-  const raw = '  成功交付，工具 gycanvas_split_storyboard_freeform_v2，地址 https://example.org/a.png\n第二行 ';
+  const raw = 'Agent:  成功交付，工具 gycanvas_split_storyboard_freeform_v2，地址 https://example.org/a.png\n第二行 ';
   const { a, start, store } = fixture({ ...{ action: 'COMPLETE', evidence }, errMsg: raw });
   await start();
   await a.tick();
@@ -366,8 +369,9 @@ test('领取后尚未登记出站即失租，恢复 READY 后只能由新轮次�
 });
 
 test('取消先于启动时保留墓碑，迟到启动和重复取消均不执行模型', async () => {
-  const { a, b, c, start, turns } = fixture(wait, [task]);
+  const { a, b, c, start, turns, store } = fixture(wait, [task]);
   assert.equal((await b.cancel(scope, cancelCommand)).status, 'CANCELLED');
+  assert.equal((await store.load(scope))?.data.errMsg, 'CLI:用户取消');
   assert.equal((await start()).status, 'CANCELLED');
   assert.equal((await c.cancel(scope, cancelCommand)).status, 'CANCELLED');
   await tick(c);

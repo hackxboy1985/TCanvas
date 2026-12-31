@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { DETERMINISTIC_STOP_CODES } from './long-task-protocol.js';
-import type { Row, Scope } from './long-task-types.js';
+import type { Json, Row, Scope } from './long-task-types.js';
 import type { Trace } from './long-task-operations.js';
+import { cliMessage, frameworkDiagnostic } from './long-task-diagnostic.js';
 import { safeContext, failureContext } from './long-task-review-context.js';
 import { matchesReviewDetail, validIssue, validReviewFormat } from './long-task-failure-review.js';
 
@@ -55,6 +56,25 @@ export function stopTrace(trace: Trace | undefined, reason: unknown): Trace | un
   return visible;
 }
 
+/** 仅宿主明确的用户取消命令可归因于用户，不能采用旧轮次说明或外部正文。 */
+export function cancelMessage(userCancelled: boolean): string {
+  return cliMessage(userCancelled ? '用户取消' : '任务已取消');
+}
+
+/** 仅采纳当前失败决策或复核耗尽的专属说明；历史等待和纠偏过程中的文字都不能解释框架异常。 */
+export function stopMessage(row: Row, reason: string, trace: Trace, changes: Json, at: number): string {
+  if (reason === 'CANCELLED') return cancelMessage(changes.userCancelled === true);
+  const current = reason === failReviewInvalid
+    ? (row.status === 'CHECKING' ? (row.data.checking as Json | undefined)?.errMsg : row.tracking?.errMsg)
+    : reason === 'AGENT_FAILED' || reason === 'CREDIT_INSUFFICIENT' ? changes.errMsg : undefined;
+  if (typeof current === 'string' && current.trim()) return current;
+  const progress = (changes.safeProgress ?? row.tracking?.safeProgress ?? row.data.safeProgress) as Json | undefined;
+  // 核账截止仍保留专项错误码；普通查账失败不能误报整单到期。
+  const checkExpired = row.status === 'CHECKING' && at >= row.deadline &&
+    (reason === 'TASK_LOOKUP_FAILED' || reason === 'TASK_WAIT_TIMEOUT');
+  return frameworkDiagnostic(reason, row, trace, changes.tasks ?? row.data.tasks, progress, checkExpired);
+}
+
 /** 仅投影安全的运行身份和枚举码；取消不是错误，未决操作须保留真实尝试身份。 */
 export function outcome(scope: Scope, row: Row, reason: string, at: number): Outcome {
   const { sessionId } = row.data;
@@ -62,8 +82,10 @@ export function outcome(scope: Scope, row: Row, reason: string, at: number): Out
   const cancelled = reason === 'CANCELLED';
   if (!cancelled && reason !== 'AGENT_FAILED' && !deterministic.has(reason)) throw new Error('INVALID_STOP');
   const trace = stopTrace(row.data.trace as Trace | undefined, reason);
-  // Agent 返回的 errMsg 原样随停止结果提交；不限制只在 FAIL_REVIEW_INVALID 出现。
-  const errMsg = typeof row.data.errMsg === 'string' ? row.data.errMsg : undefined;
+  // 交付回读可能改变终止原因，不能把上一次封权原因当成交付未确认的说明。
+  const errMsg = reason === 'DELIVERY_UNCONFIRMED' && row.data.stopReason !== reason
+    ? frameworkDiagnostic(reason, row, { phase: 'DELIVERY', taskIds: [] }, row.data.tasks)
+    : typeof row.data.errMsg === 'string' ? row.data.errMsg : undefined;
   return { sessionId, attemptId: row.attemptId || null, claimVersion: row.claim, at, runId: scope.runId,
     status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
     ...(errMsg !== undefined ? { errMsg } : {}), eventId: stopId(scope, reason), trace };

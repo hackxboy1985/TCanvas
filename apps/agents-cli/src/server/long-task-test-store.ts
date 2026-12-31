@@ -104,6 +104,7 @@ export class MemoryRunStore implements RunStore {
       row.status = replacement.status;
       row.data.sealPending = replacement.sealPending;
       row.data.errorCode = replacement.errorCode ?? undefined;
+      row.data.errMsg = replacement.errMsg;
       row.data.trace = replacement.trace;
       this.outbox.set(replacement.eventId, { scope:entry.scope, key:replacement.eventId, event:structuredClone(replacement), due });
     }

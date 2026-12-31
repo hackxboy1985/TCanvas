@@ -24,6 +24,95 @@ function fixture(message: string) {
   return { store, stops, unknowns, host, a: worker('A'), b: worker('B') };
 }
 
+test('模型通信失败在封权前写入真实现场，补发不改写、不暴露工具名和凭据', async () => {
+  const { a, b, store, host, unknowns } = fixture('MODEL_UNAVAILABLE');
+  const messages: (string | undefined)[] = [];
+  host.execute = async input => {
+    await input.track!({ trace: { phase: 'MODEL', tool: 'gycanvas_private', taskIds: ['42', 'token=private', 'gycanvas_private'] },
+      modelNumber: 3, toolNumber: 2, modelHttpStatus: 503, operations: [], errMsg: '较早说明' },
+      { status: '已收到任务回执', plan: ['私密计划'] });
+    throw new Error('MODEL_UNAVAILABLE');
+  };
+  host.seal = async (_, _code, text) => {
+    messages.push(text);
+    if (messages.length === 1) throw new Error('UNAVAILABLE');
+  };
+  await a.start(scope, args);
+  await a.tick();
+  const saved = (await store.load(scope))?.data.errMsg;
+  assert.match(String(saved), /^CLI:(?!CLI:).*模型回复.*模型交互.*503.*请求序号：3.*操作序号：2.*任务号：42.*已收到任务回执/u);
+  assert.doesNotMatch(String(saved), /较早说明|私密计划|gycanvas|private|token/u);
+  store.advance(10);
+  await b.tick();
+  await b.flushOutcomes();
+  assert.deepEqual(messages, [saved, saved]);
+  assert.equal(unknowns[0].errMsg, saved);
+});
+
+test('模型通信额度耗尽后按 MODEL_UNAVAILABLE 封权，保留最后故障和实际重试次数', async () => {
+  for (const [failure, reason] of [
+    [{ modelHttpStatus: 502 }, '模型服务响应码：502'],
+    [{ modelRequestFailure: 'TIMEOUT' }, '模型请求超时'],
+    [{ modelRequestFailure: 'DISCONNECTED', modelBodyFailure: true }, '模型响应正文连接断开'],
+    [{ modelRequestFailure: 'TIMEOUT', modelBodyFailure: true }, '模型响应正文读取超时'],
+  ] as const) {
+    const { a, b, host, unknowns, stops } = fixture('unused');
+    host.execute = async input => {
+      await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [], modelTransportRetries: 2, ...failure });
+      throw new Error('MODEL_UNAVAILABLE');
+    };
+    await a.start(scope, args);
+    await a.tick();
+    await b.tick();
+    await b.flushOutcomes();
+    assert.equal((await a.get(scope)).status, 'FAILED');
+    assert.deepEqual(stops, ['MODEL_UNAVAILABLE']);
+    assert.equal(unknowns[0].errorCode, 'MODEL_UNAVAILABLE');
+    assert.ok(unknowns[0].errMsg?.includes(reason));
+    assert.match(unknowns[0].errMsg!, /本轮模型通信已重试 2 次/u);
+  }
+});
+
+test('模型请求异常仍归入 TURN_FAILED，封权和补发仅展示受控原因', async () => {
+  for (const [modelRequestFailure, reason] of [
+    ['TIMEOUT', '模型请求超时'], ['DISCONNECTED', '模型连接断开'], ['NO_RESPONSE', '模型请求未收到响应'],
+  ] as const) {
+    const { a, b, host, unknowns } = fixture('unused');
+    host.execute = async input => {
+      await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [], modelRequestFailure });
+      throw new Error('model-token');
+    };
+    let sealed: string | undefined;
+    host.seal = async (_, _code, text) => { sealed = text; };
+    await a.start(scope, args);
+    await a.tick();
+    await b.flushOutcomes();
+    assert.equal(unknowns[0].errorCode, 'TURN_FAILED');
+    assert.equal(unknowns[0].errMsg, sealed);
+    assert.match(sealed!, /^CLI:(?!CLI:)/u);
+    assert.ok(sealed!.includes(reason));
+    assert.doesNotMatch(JSON.stringify(unknowns), /model-token|modelRequestFailure/u);
+  }
+});
+
+test('当前已采纳失败和复核耗尽保留原文，空白说明生成诊断', async () => {
+  for (const review of [true, false]) for (const errMsg of ['Agent:  真实说明\n第二行  ', 'Agent:CLI:模型说明', '  ']) {
+    const { a, host, unknowns } = fixture('unused');
+    host.execute = async input => {
+      if (review) {
+        await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [], errMsg });
+        throw new Error('FAIL_REVIEW_INVALID');
+      }
+      return { decision: { action: 'FAIL', errMsg, processedEventIds: [] }, taskIds: [], failRetryAttemptId: input.attemptId };
+    };
+    await a.start(scope, args);
+    await a.tick();
+    await a.flushOutcomes();
+    if (errMsg.trim()) assert.equal(unknowns[0].errMsg, errMsg);
+    else assert.match(unknowns[0].errMsg!, review ? /^CLI:(?!CLI:).*失败复核/u : /^CLI:(?!CLI:).*失败决策/u);
+  }
+});
+
 test('取消和截止抢占复审时不外发旧诊断，不修改原追踪', async () => {
   const { a, store } = fixture("DEADLINE");
   await a.start(scope, args);
@@ -128,6 +217,29 @@ test('STEP_LIMIT 封权断连后跨实例重投，时间、身份、原因固定
   assert.equal((await a.get(scope)).claim, 1);
 });
 
+test('用户取消抢占旧轮次说明，封权及跨实例补发保持同一来源', async () => {
+  const { a, b, store, host, unknowns } = fixture('unused');
+  const messages: (string | undefined)[] = [];
+  host.execute = async input => {
+    await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [], errMsg: 'Agent:旧说明' });
+    await b.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' });
+    throw new Error('CANCELLED');
+  };
+  host.seal = async (_, _code, text) => {
+    messages.push(text);
+    if (messages.length <= 3) throw new Error('UNAVAILABLE');
+  };
+  await a.start(scope, args);
+  await a.tick();
+  assert.equal((await store.load(scope))?.data.errMsg, 'CLI:用户取消');
+  for (const worker of [b, a]) { store.advance(10); await worker.tick(); }
+  await b.flushOutcomes();
+  assert.deepEqual(messages, Array(4).fill('CLI:用户取消'));
+  assert.equal(unknowns[0].errMsg, 'CLI:用户取消');
+  assert.equal(unknowns[0].errorCode, null);
+  assert.equal((await a.get(scope)).status, 'CANCELLED');
+});
+
 test('从未领取的任务也有准确截止或取消日志，允许空轮次且取消不标失败', async () => {
   for (const cancelled of [true, false]) {
     const { a, stops, store, unknowns } = fixture('unused');
@@ -143,6 +255,7 @@ test('从未领取的任务也有准确截止或取消日志，允许空轮次�
     assert.deepEqual(unknowns, [{
       status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
       sessionId: 'r', runId: 'r', attemptId: null, claimVersion: 0, at: await store.now(scope),
+      errMsg: cancelled ? 'CLI:任务已取消' : 'CLI:已到任务截止时间，系统停止执行；阶段：等待执行。',
       eventId: stopId(scope, reason),
       trace: { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] },
     }]);
@@ -189,6 +302,60 @@ test('失租后不再执行：独立上报 LEASE_EXPIRED', async () => {
   assert.deepEqual(stops, ['LEASE_EXPIRED']);
 });
 
+test('核账到期明确系统停止，保留等待超时和查账失败的专项码', async () => {
+  for (const lookupFailed of [false, true]) {
+    const { a, b, store, host, unknowns } = fixture('unused');
+    const op = { operationId: 'a'.repeat(64), tool: 'submit', callId: 'first', taskIds: ['101'] };
+    host.execute = async input => {
+      await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [op], errMsg: 'Agent:旧说明' });
+      throw new Error('UNAVAILABLE');
+    };
+    host.inspect = async () => {
+      if (lookupFailed) throw new Error('UNAVAILABLE');
+      return { operations: [{ operationId: op.operationId, status: 'CONFIRMED', tasks: [{ taskId: '101', status: 'RUNNING' }] }] };
+    };
+    await a.start(scope, { ...args, deadlineAt: new Date(await store.now(scope) + 100).toISOString() });
+    await a.tick(); await b.tick();
+    store.advance(100);
+    await a.tick(); await b.flushOutcomes();
+    assert.equal(unknowns[0].errorCode, lookupFailed ? 'TASK_LOOKUP_FAILED' : 'TASK_WAIT_TIMEOUT');
+    assert.match(unknowns[0].errMsg!, /^CLI:已到任务截止时间，系统停止执行；.*阶段：核对操作结果/u);
+    assert.doesNotMatch(unknowns[0].errMsg!, /旧说明/u);
+  }
+});
+
+test('查账成功后模型故障显示原始阶段而不是查账阶段', async () => {
+  const { a, b, host, unknowns } = fixture('unused');
+  const op = { operationId: 'a'.repeat(64), tool: 'submit', callId: 'first', taskIds: ['101'] };
+  host.execute = async input => {
+    await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [op], modelHttpStatus: 503 });
+    throw new Error('MODEL_UNAVAILABLE');
+  };
+  host.inspect = async () => ({ operations: [{ operationId: op.operationId, status: 'CONFIRMED',
+    tasks: [{ taskId: '101', status: 'SUCCESS' }] }] });
+  await a.start(scope, args);
+  await a.tick(); await b.tick(); await b.flushOutcomes();
+  assert.match(unknowns[0].errMsg!, /^CLI:(?!CLI:).*阶段：模型交互.*503.*任务号：101/u);
+});
+
+test('查账等待后仍使用本轮复核耗尽说明，不用历史等待原文', async () => {
+  const { a, b, store, host, unknowns } = fixture('unused');
+  const op = { operationId: 'a'.repeat(64), tool: 'submit', callId: 'first', taskIds: ['101'] };
+  const errMsg = 'Agent:复核仍未提供失败依据';
+  let checks = 0;
+  host.execute = async input => {
+    await input.track!({ trace: { phase: 'MODEL', taskIds: [] }, operations: [op], errMsg });
+    throw new Error('FAIL_REVIEW_INVALID');
+  };
+  host.inspect = async () => ({ operations: [{ operationId: op.operationId, status: 'CONFIRMED',
+    tasks: [{ taskId: '101', status: ++checks === 1 ? 'RUNNING' : 'SUCCESS' }] }] });
+  await a.start(scope, args);
+  await a.tick(); await b.tick();
+  store.advance(10);
+  await a.tick(); await b.flushOutcomes();
+  assert.equal(unknowns[0].errMsg, errMsg);
+});
+
 test('混合回执乱序：先等已受理任务完成，随后精准报告未确认项，保留已核事实', async () => {
   const { a, store, host, unknowns } = fixture('unused');
   const first = { operationId: 'a'.repeat(64), tool: 'submit', callId: 'first', taskIds: ['101'] };
@@ -210,6 +377,7 @@ test('混合回执乱序：先等已受理任务完成，随后精准报告未�
   assert.equal((await a.get(scope)).status, 'FAILED');
   assert.equal(checks, 4);
   assert.equal(unknowns[0].errorCode, 'OPERATION_UNCONFIRMED');
+  assert.match(unknowns[0].errMsg!, /^CLI:(?!CLI:).*阶段：核对操作结果/u);
   assert.deepEqual(unknowns[0].trace, { ...second, providerKind: 'remote', phase: 'TOOL_RECEIPT' });
   const saved = await store.load(scope);
   assert.deepEqual(saved?.data.tasks, ['101']);
@@ -277,6 +445,8 @@ test('异步封权发现已交付但无有效凭证，仅核三次后明确停�
   assert.equal(view.status,'FAILED'); assert.equal(view.errorCode,'DELIVERY_UNCONFIRMED');
   assert.equal(view.sealPending, undefined);
   assert.equal(unknowns.length,1); assert.equal(unknowns[0].trace?.deliveryId,deliveryId);
+  assert.match(unknowns[0].errMsg!, /^CLI:(?!CLI:).*无法确认交付结果/u);
+  assert.equal((await store.load(scope))?.data.errMsg, unknowns[0].errMsg);
 });
 
 test('过期扫描持旧快照不能封掉已续租并登记新操作的活跃领取', async () => {

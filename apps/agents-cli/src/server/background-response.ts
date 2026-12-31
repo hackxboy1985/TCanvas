@@ -6,7 +6,8 @@ const progressIntervalMs = 2000;
 type ModelTurn = { turn: number; report?: ReturnType<typeof sessionEvents> };
 
 /** 模型和工具共用字节限制；仅模型的 SSE 正文逐帧进入普通聊天解析器。 */
-export async function readEnvelope(response: Response, signal: AbortSignal, checkAbort: () => void, model?: ModelTurn): Promise<unknown> {
+export async function readEnvelope(response: Response, signal: AbortSignal, checkAbort: () => void,
+  model?: ModelTurn, onReadFailure?: () => void): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("INVALID_ENVELOPE");
   const cancel = () => { void reader.cancel().catch(() => { /* 连接已断开 */ }); };
@@ -26,7 +27,11 @@ export async function readEnvelope(response: Response, signal: AbortSignal, chec
   try {
     while (!parser?.done) {
       checkAbort();
-      const { done, value } = await reader.read();
+      // 仅标记流读取失败，避免把后续 UTF-8 解码、JSON 或协议解析异常当作断流。
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        onReadFailure?.();
+        throw error;
+      });
       checkAbort();
       // SSE 每个增量均带协议头，不能按所有帧的网络字节总和限制业务正文。
       if (!parser && value && (size += value.byteLength) > maxResponseBytes) throw new Error("RESPONSE_LIMIT");

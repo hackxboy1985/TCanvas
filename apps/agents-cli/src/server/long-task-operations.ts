@@ -9,7 +9,12 @@ export type Trace = { phase: Phase; reviewIssue?: ReviewIssue; reviewDetail?: Re
   reviewField?: ReviewField; reviewRule?: ReviewRule;
   reviewContext?: ReviewContext; reviewContextSource?: ContextSource; deliveryId?: string; module?: 'executor' | 'runtime' | 'events' | 'service'; method?: string; providerKind?: 'remote'; tool?: string; operationId?: string; callId?: string; taskIds: string[]; userTaskId?: string };
 export type Operation = { tool: string; operationId: string; callId: string; taskIds: string[]; userTaskId?: string };
-export type Tracking = { trace: Trace; operations: Operation[]; errMsg?: string };
+/** 仅供框架诊断：toolNumber 统计实际派发步数，不是事件序号或成功次数。 */
+export type Tracking = { trace: Trace; operations: Operation[]; errMsg?: string;
+  modelRequestFailure?: 'TIMEOUT' | 'DISCONNECTED' | 'NO_RESPONSE';
+  /** 本轮额外模型通信请求，不含签发事实纠偏或拒答。 */
+  modelTransportRetries?: number; modelBodyFailure?: boolean;
+  modelNumber?: number; toolNumber?: number; modelHttpStatus?: number };
 type Confirmation = { operationId: string; status: 'CONFIRMED'; tasks: { taskId: string; status: TaskState }[];
   userTaskId?: string; userTaskStatus?: TaskState; userTaskQueueId?: string };
 type Missing = { error: 'TASK_NOT_FOUND' | 'OPERATION_UNCONFIRMED'; operation: Operation };
@@ -21,7 +26,7 @@ const status = (value: unknown): value is TaskState => typeof value === 'string'
 export function trackOperation(tracking: Tracking, operation: Operation, pending: boolean): Tracking {
   const operations = tracking.operations.filter(item => item.operationId !== operation.operationId);
   if (pending || operation.taskIds.length || operation.userTaskId) operations.push(operation);
-  return { operations, trace: { ...operation, providerKind: 'remote', phase: pending ? 'TOOL_DISPATCH' : 'TOOL_RECEIPT' } };
+  return { ...tracking, operations, trace: { ...operation, providerKind: 'remote', phase: pending ? 'TOOL_DISPATCH' : 'TOOL_RECEIPT' } };
 }
 
 /** 原操作号一一匹配，已知编号不得被调换；拒绝未知状态、重复条目和多余任务。 */

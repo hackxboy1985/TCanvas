@@ -261,7 +261,8 @@ export class RedisRunStore implements RunStore {
     const nextStatus = delivered ? "SUCCESS" : replacement?.status ?? event.status;
     const newKey = replacement ? `${this.keys(scope).member}:${this.cipher.seal(replacement, `${run}:outcome`)}` : "";
     const data = { ...current.data, sealPending: undefined,
-      ...(replacement ? { sealPending: pending || undefined, errorCode: replacement.errorCode ?? undefined, trace: replacement.trace } : {}),
+      ...(replacement ? { sealPending: pending || undefined, errorCode: replacement.errorCode ?? undefined,
+        errMsg: replacement.errMsg, trace: replacement.trace } : {}),
       ...(delivered ? { result: delivered, errorCode: undefined, trace: undefined } : {}) };
     const payload = this.cipher.seal(data, `${run}:${revision}`);
     const ack = `

@@ -19,6 +19,7 @@ export type Invocation={scope:Scope;sessionId:string;attemptId:string;claimVersi
 
 /** 安全进度由执行器使用当轮真实凭据脱敏；仅供恢复接续。 */
 export type TurnResult = {
+  /** 有效 errMsg 由执行器标注来源，与追踪、关轮一致；运行时只转发。 */
   decision: Json;
   taskIds: string[];
   safeProgress?: Json;

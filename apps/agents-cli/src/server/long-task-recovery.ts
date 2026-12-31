@@ -8,6 +8,7 @@ export const recoveryLimit = 3;
 const safety = '仅限当前目录和用户原授权，不增加费用授权，不绕过审核。禁止重派已成功、已受理、未确认或明确不可重试的操作；未知结果只能查账。';
 export const fixArguments = 'INVALID_TOOL_ARGS：上一批工具参数解析失败，整批均未执行。按工具定义重写该批，function.arguments 必须是合法 JSON 对象字符串，数值有限。保留此前真实回执。' + safety;
 export const reviewFailure = '上次 FAIL 暂未采纳。依据原目标和真实回执重新决策，优先安全重查或修正后再决策；不得原样重复 FAIL。' + safety +
+  '再次 FAIL 必须在顶层提供非空 errMsg（1–200 字符，用当前语言写清已核实的业务原因或缺口，不得写凭据），否则不会被采纳。' +
   `查询时在 progress.purpose 给出简短公开的复核目的；最终 reason 按 locale 概括最新事实。没有新的已核实结果且不能安全执行时不要强行调用工具；复核后 FAIL 须附 failReview:{"blocker":"NO_SAFE_ACTION","evidence":"具体事实依据，不复述原因"}，blocker 只能是 ${FAIL_REVIEW_BLOCKERS.join('、')}。不得编造依据。`;
 
 /** 只携带已授权工具和批内序号，不保留原参数、调用号或底层解析异常。 */
