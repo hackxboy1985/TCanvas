@@ -179,7 +179,7 @@ export class LongTaskMonitor {
       if (!Array.isArray(entry)) { partial = true; continue; }
       const [id, age, payload] = entry;
       if (id === this.id) continue;
-      if (instances.length >= MAX_INSTANCES || !Number.isFinite(age) || age < 0 ||
+      if (instances.length >= MAX_INSTANCES || typeof age !== 'number' || !Number.isFinite(age) || age < 0 ||
           typeof payload !== "string" || Buffer.byteLength(payload) > MAX_INSTANCE_BYTES) {
         partial = true; continue;
       }

@@ -5,10 +5,10 @@ import { adminPage, adminScript, adminStyle } from "./long-task-admin-page.js";
 
 test("监控页资源只引用同源路径，无内联脚本、样式及动态 HTML", () => {
   const html = adminPage();
-  assert.match(html, /href="/admin/app.css"/);
-  assert.match(html, /src="/admin/app.js"/);
-  assert.doesNotMatch(html, /<style|style=| onw+=|<script[^>]*>[^<]/i);
-  assert.doesNotMatch(html + adminScript() + adminStyle(), /https?:|innerHTML|insertAdjacentHTML|document.write|@import/);
+  assert.ok(html.includes('href="/admin/app.css"'));
+  assert.ok(html.includes('src="/admin/app.js"'));
+  assert.doesNotMatch(html, /<style|style=| on[a-z]+=|<script[^>]*>[^<]/i);
+  assert.doesNotMatch(html + adminScript() + adminStyle(), /https?:|innerHTML|insertAdjacentHTML|document[.]write|@import/);
   assert.match(adminStyle(), /prefers-color-scheme:dark/);
 });
 
@@ -49,7 +49,7 @@ test("按在线实例汇总，区分空和不可查，截断不减计数，失�
     async fetch(path: string) { paths.push(path); return { ok:status === 200, status, json:async () => data }; },
   });
   assert.deepEqual(paths, ["/admin/api/snapshot"]);
-  assert.match(nodes.metrics.text, /2 / 4/);
+  assert.ok(nodes.metrics.text.includes("2 / 4"));
   assert.match(nodes.instances.text, /未采集.*离线 · 陈旧/);
   assert.match(nodes.stages.text, /运行中 · 3/);
   assert.match(nodes.tasksNote.text, /1 条.*截断/);
@@ -58,7 +58,8 @@ test("按在线实例汇总，区分空和不可查，截断不减计数，失�
   const [cell] = row.children as ElementStub[];
   await (cell.children[0] as ElementStub).onclick();
   assert.ok(nodes.detail.opened);
-  assert.match(nodes.facts.text, /run-a.*<em>示例</em>.*proc-1/);
+  assert.match(nodes.facts.text, /run-a.*proc-1/);
+  assert.ok(nodes.facts.text.includes(instance.name));
   assert.doesNotMatch(nodes.facts.text, /不应展示/);
   nodes.auto.checked = false;
   nodes.auto.onchange();
