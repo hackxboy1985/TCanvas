@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createServer, STATUS_CODES } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { createTurnExecutor, withinModelBudget, type LongTaskModelLimits } from './long-task-executor.js';
+import { FAIL_REVIEW_BLOCKERS } from './long-task-blockers.js';
 import { HOST_ROOT, hostTransport } from './long-task-http.js';
 import { LongTaskRuntime } from './long-task-runtime.js';
 import { MemoryRunStore } from './long-task-test-store.js';
@@ -268,6 +269,7 @@ test('模型模式与目录模型必须有效，未获整单额度或输入越�
     [paid, { ...grant, model: undefined }, 1, /INVALID_CATALOG/],
     [paid, { ...grant, failReviewRequired: true }, 1, /INVALID_CATALOG/],
     [paid, { ...grant, failReviewRequired: true, reviewContextRequired: false }, 1, /INVALID_CATALOG/],
+    [paid, { ...grant, failReviewRequired: true, reviewContextRequired: true }, 1, /INVALID_CATALOG/],
     [paid, { ...grant, reviewContextRequired: 'true' }, 1, /INVALID_CATALOG/],
     [{ ...paid, maxRunCostMicros: 47999 }, grant, 1, /INVALID_MODEL_BUDGET/],
     [{ ...paid, maxInputBytes: 1 }, grant, 1, /MODEL_INPUT_LIMIT/],
@@ -444,7 +446,7 @@ test('只读查询耗尽只回传通信事实，严格复审下模型仍可选�
     const sim = simulate(t, [batch(call('q')), stop(timer)], () => {
       if (reason === 'NO_RESPONSE') throw Object.assign(new Error('隐私'), { code: 'ECONNREFUSED' });
       return new Response(httpStatus === 200 ? '  ' : '隐私', { status: httpStatus });
-    }, { ...queryGrant, failReviewRequired: true, reviewContextRequired: true });
+    }, { ...queryGrant, failReviewRequired: true, reviewContextRequired: true, failReviewBlockers: FAIL_REVIEW_BLOCKERS });
     const result = await sim.execute({ ...invocation, track: async state => { assert.deepEqual(state.operations, []); } });
     assert.deepEqual(result, { decision: timer, taskIds: [], safeProgress: timer.progress });
     assert.equal(sim.intents.length, 4);
@@ -1121,7 +1123,8 @@ test('catalog 连接失败映射 CATALOG_UNAVAILABLE 且不调用模型', async 
 });
 
 
-const hostGrant = (allowedTools: Json[] = [tool]) => ({ ...grant, failReviewRequired: true, reviewContextRequired: true, allowedTools });
+const hostGrant = (allowedTools: Json[] = [tool]) => ({ ...grant, failReviewRequired: true, reviewContextRequired: true,
+  failReviewBlockers: FAIL_REVIEW_BLOCKERS, allowedTools });
 const purposeBatch = (purpose: string, ...calls: Json[]) => metered({ choices: [{ finish_reason: 'tool_calls',
   message: { content: JSON.stringify({ progress: { purpose } }), tool_calls: calls } }] });
 const hostReview = (blocker: string, source: string, operationId?: string): Json => ({
@@ -1914,6 +1917,33 @@ test('REJECTED 回执只按宿主签发的 blocker 与 context 形成候选，�
     stop(done)], receipt, hostGrant([tool]));
   assert.deepEqual(await wrong.execute(invocation), { decision: done, taskIds: [] });
   assert.equal(wrong.requests.length, 4);
+});
+
+test('CREDIT_INSUFFICIENT 只有宿主签发才可被采纳，模型自报无效', async t => {
+  const op = createHash('sha256').update(JSON.stringify(
+    ['p', 't', 's', 'scope', 'lookup', { q: 1 }])).digest('hex');
+  const context = { step: 1, tool: 'lookup', status: 'REJECTED', errorCode: 'CREDIT_CHECK_FAILED' };
+  const signed = { blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', operationId: op, context,
+    workflow: '核对第1镜视频提交积分', gap: '余额不足以提交第1镜视频',
+    evidence: '宿主回执确认积分预检未通过', requiredFix: '充值后重新提交' };
+  const receipt = ({ operationId }: Json) => ({ ok: true,
+    content: JSON.stringify({ code: 'CREDIT_CHECK_FAILED', stage: 'CREDIT_CHECK',
+      acceptance: 'NOT_DISPATCHED', accepted: false, creditInsufficient: true }),
+    data: { operationId, kind: 'REJECTED', tasks: [], failBlocker: 'CREDIT_INSUFFICIENT', reviewContext: context } });
+  const good = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: signed })], receipt, hostGrant([tool]));
+  assert.deepEqual((await good.execute(invocation)).decision,
+    { action: 'FAIL', reason: '复核后仍无法继续', failReview: signed });
+  const wrong = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: { ...signed, blocker: 'AUTHORIZATION' } }),
+    stop(done)], receipt, hostGrant([tool]));
+  assert.deepEqual(await wrong.execute(invocation), { decision: done, taskIds: [] });
+  assert.equal(wrong.requests.length, 4);
+  const unsigned = simulate(t, [batch(call('x')), stop(failed),
+    stop({ action: 'FAIL', reason: '复核后仍无法继续', failReview: signed }), stop(done)],
+    request => ({ ...receipt(request), data: { ...(receipt(request).data as Json), failBlocker: undefined } }),
+    hostGrant([tool]));
+  assert.deepEqual(await unsigned.execute(invocation), { decision: done, taskIds: [] });
 });
 
 test('严格复核首次退回、缺字段、不安全摘要到空候选耗尽逐轮留痕，不暴露内容或改变审计协议', async t => {

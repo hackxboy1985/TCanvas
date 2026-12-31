@@ -4,6 +4,7 @@ import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Json, Scope } from './long-task-types.js';
 import { safeContext, failureContext } from './long-task-review-context.js';
 import type { Outcome } from './long-task-stop.js';
+import { FAIL_REVIEW_BLOCKERS, isFailReviewBlocker } from './long-task-blockers.js';
 
 /** 框架状态与工具过程共用唯一日志入口，但不要求仍然有效的工具目录。 */
 export async function reportFrameworkStop(peer: Peer, scope: Scope, event: Outcome, signal: AbortSignal) {
@@ -100,15 +101,14 @@ export function rejectedRule(value: unknown, secrets: string[]): ReviewRule {
 }
 
 /** 与 Java LensFailureReview.parse 对齐：仅投影复核白名单及已匹配的宿主上下文。 */
-const failReviewBlockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
 const failReviewSources: readonly string[] = ['RESULT', 'REJECTED'];
 
 /** 只投影已核实的 failReview 白名单字段；文本走 publicFact 限长脱敏，不合法整项省略。 */
-function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
+function publicFailReview(value: unknown, secrets: string[], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS): Json | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const review = value as Json;
   const { blocker, source, gap, evidence, requiredFix, operationId } = review;
-  if (typeof blocker !== 'string' || !failReviewBlockers.includes(blocker)) return undefined;
+  if (!isFailReviewBlocker(blocker, blockers)) return undefined;
   if (typeof source !== 'string' || !failReviewSources.includes(source)) return undefined;
   if (!publicFact(gap, secrets) || !publicFact(evidence, secrets) || !publicFact(requiredFix, secrets)) return undefined;
   if (new Set([gap, evidence, requiredFix]).size !== 3) return undefined;
@@ -122,7 +122,7 @@ function publicFailReview(value: unknown, secrets: string[]): Json | undefined {
 }
 
 /** 延迟至上报时注入实际凭据，避免先裁剪再脱敏泄露凭据前缀。 */
-export function publicDecision({ action, progress, reason, failReview }: Json) {
+export function publicDecision({ action, progress, reason, failReview }: Json, blockers: readonly string[] = FAIL_REVIEW_BLOCKERS) {
   return (secrets: string[]) => {
     if (action !== 'FAIL' && action !== 'WAIT' && action !== 'COMPLETE') throw new Error('INVALID_DECISION');
     const { field, list, truncated } = publicFields(secrets);
@@ -140,7 +140,7 @@ export function publicDecision({ action, progress, reason, failReview }: Json) {
       result.reason = field(reason);
       // 核实后的阻断记录随最终 assistant 事件持久化；按 Java parse 白名单脱敏限长后输出。
       if (failReview !== undefined) {
-        const visible = publicFailReview(failReview, secrets);
+        const visible = publicFailReview(failReview, secrets, blockers);
         if (visible) result.failReview = visible;
         else field('');
       }

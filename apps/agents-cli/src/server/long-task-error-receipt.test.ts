@@ -6,6 +6,7 @@ import { createTurnExecutor } from './long-task-executor.js';
 import { HOST_ROOT } from './long-task-http.js';
 import { defaultLimit } from './long-task-limits.js';
 import { reviewFailure } from './long-task-recovery.js';
+import { FAIL_REVIEW_BLOCKERS } from './long-task-blockers.js';
 import type { Json } from './long-task-types.js';
 
 /** 与 Java 工具枚举对齐，仅作为回环数据。 */
@@ -269,7 +270,8 @@ for (const mode of ['权限拒绝', '业务失败', '查询不明', '无关成�
     let modelCount = 0;
     const { input, execute } = await loopback(t, (path, body) => {
       if (path === HOST_ROOT + '/tools/catalog') return { model, modelMode: 'METERED', catalogDigest: 'test-digest',
-        failReviewRequired: true, reviewContextRequired: true, contextRefs: {}, rules: '核实', allowedTools: [{ name: Tool.Query, readOnly: true,
+        failReviewRequired: true, reviewContextRequired: true, failReviewBlockers: FAIL_REVIEW_BLOCKERS,
+        contextRefs: {}, rules: '核实', allowedTools: [{ name: Tool.Query, readOnly: true,
           parameters: { type: 'object' }, description: '查询' }] };
       if (path === HOST_ROOT + '/session/events') {
         const event = (body.events as Json[])[0];

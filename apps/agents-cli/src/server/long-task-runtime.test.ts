@@ -659,6 +659,20 @@ test('仅本次执行器确认的纠偏可终止为 AGENT_FAILED，模型伪造�
   }
 });
 
+test('积分不足 blocker 已采纳时以 CREDIT_INSUFFICIENT 专用码停止', async () => {
+  const { host, a, start } = fixture({});
+  host.execute = async input => ({
+    decision: { action: 'FAIL', reason: '积分不足无法提交该镜', failRetryAttemptId: input.attemptId,
+      failReview: { blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED' } },
+    taskIds: [], failRetryAttemptId: input.attemptId,
+  });
+  await start();
+  await tick(a);
+  const view = await a.get(scope);
+  assert.equal(view.status, 'FAILED');
+  assert.equal(view.errorCode, 'CREDIT_INSUFFICIENT');
+});
+
 test('跨执行只接续已脱敏计划，保留累计轮次，不继承旧授权或已消费事实', async () => {
   const { a, b, start, store, host, subscriptions, turns } = fixture(wait, [task]);
   const plan = ['核对任务'], todo = ['核对结果'];

@@ -22,6 +22,12 @@ const canonical = (value: unknown): string => JSON.stringify(value ?? null, (_, 
   obj(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 const state = (row: Row) => row.data as State;
 
+/** 已采纳的失败按宿主签发的 blocker 记录专用停止码；其它失败仍为 AGENT_FAILED。 */
+function failedStopCode(decision: Json): string {
+  const review = decision.failReview;
+  return obj(review) && review.blocker === "CREDIT_INSUFFICIENT" ? "CREDIT_INSUFFICIENT" : "AGENT_FAILED";
+}
+
 /** 只根据当前状态和已校验的订阅模式投影，避免停止后仍显示旧等待。 */
 function waitReason(row: Row): WaitReason | undefined {
   if (row.status === "WAITING_TIMER") return "TIMER";
@@ -359,7 +365,7 @@ export class LongTaskRuntime implements RunCommands {
       if (verifying) await this.verify(scope,verifying);
       return;
     }
-    if (out.action === "FAIL") return this.stop(scope,row,"AGENT_FAILED",work);
+    if (out.action === "FAIL") return this.stop(scope,row,failedStopCode(out),work);
     throw new Error("INVALID_DECISION");
   }
 

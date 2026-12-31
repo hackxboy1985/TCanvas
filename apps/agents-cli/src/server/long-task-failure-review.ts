@@ -4,13 +4,11 @@ import { publicDecision, publicFact, publicWorkflow, rejectedRule, reviewRules, 
 import { confirmedResult, retryableGuidance, retryableReceipt } from './long-task-recovery.js';
 import type { ReviewIssue } from './long-task-operations.js';
 import type { Json } from './long-task-types.js';
+import { FAIL_REVIEW_BLOCKERS, isFailReviewBlocker, type FailReviewBlocker } from './long-task-blockers.js';
 
 /** 与 Java LensFailureReview.Blocker 对齐：只认宿主回执 data.failBlocker 签发的类别。 */
-type Blocker = 'AUTHORIZATION' | 'TASK_FAILED' | 'NO_SAFE_ACTION';
 type Source = 'RESULT' | 'REJECTED';
-type Fact = { source: Source; operationId: string; blocker: Blocker; context: ReviewContext };
-
-const blockers: readonly string[] = ['AUTHORIZATION', 'TASK_FAILED', 'NO_SAFE_ACTION'];
+type Fact = { source: Source; operationId: string; blocker: string; context: ReviewContext };
 
 const instructionLimit = 2400;
 const rule = '上次 FAIL 暂未采纳。限原授权和费用，不绕过审核，不重派已受理、未确认或不可重试操作，不为复核重复付费。' +
@@ -86,14 +84,14 @@ function object(value: unknown): value is Json {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function blockerOf(value: unknown): Blocker | undefined {
-  return typeof value === 'string' && blockers.includes(value) ? value as Blocker : undefined;
+function blockerOf(value: unknown, allowed: readonly string[]): FailReviewBlocker | undefined {
+  return isFailReviewBlocker(value, allowed) ? value : undefined;
 }
 
 /** 以宿主签发为准，不依赖具体工具名、业务流程或工具正文的私有结构。 */
-function signedFact(data: Json, context: ReviewContext): Fact | undefined {
+function signedFact(data: Json, context: ReviewContext, allowed: readonly string[]): Fact | undefined {
   const { kind: source, operationId, tasks } = data;
-  const blocker = blockerOf(data.failBlocker);
+  const blocker = blockerOf(data.failBlocker, allowed);
   if (!blocker || typeof operationId !== 'string' || !/^[a-f0-9]{64}$/u.test(operationId) ||
       !Array.isArray(tasks) || data.replayed === true || data.pending === true || !failureContext(context)) return;
   if (source === 'REJECTED') {
@@ -122,6 +120,8 @@ export class FailureReview {
   private matched?: ReviewContext;
   /** 本轮目录授权的全部工具名；workflow 只填其中任一纯工具名均不能算业务环节。 */
   private readonly authorizedTools: ReadonlySet<string>;
+  /** 本轮宿主 catalog 声明的 blocker 协议值；不再写死业务枚举。 */
+  private readonly blockerList: readonly string[];
 
   /** 最近回执只用于定位，不能替代同一候选的完整匹配。 */
   get location(): { reviewContext?: ReviewContext; reviewContextSource?: ContextSource } {
@@ -140,8 +140,9 @@ export class FailureReview {
     return { issue: this.issue ?? 'FIRST_FAIL', detail: this.rejection ?? 'FIRST_FAIL', candidateCount: this.facts.length, ...this.location, ...this.formatIssue };
   }
 
-  constructor(authorizedTools: readonly string[] = []) {
+  constructor(authorizedTools: readonly string[] = [], blockers: readonly string[] = FAIL_REVIEW_BLOCKERS) {
     this.authorizedTools = new Set(authorizedTools);
+    this.blockerList = blockers;
     this.facts = [];
   }
 
@@ -177,7 +178,7 @@ export class FailureReview {
       return;
     }
     if (typeof operationId === 'string') this.seen.add(operationId);
-    const fact = signedFact(data, context);
+    const fact = signedFact(data, context, this.blockerList);
     if (fact) this.facts.push(fact);
     else if (data.failBlocker !== undefined || data.replayed === true || context.status !== 'SUCCESS' ||
         !confirmedResult(content, data)) this.invalidate();
@@ -241,7 +242,7 @@ export class FailureReview {
     if (!publicFact(reason, secrets)) return this.unsafe('reason', reason, secrets);
     if (reason === first) return this.fail('REPEATED_REASON');
     const { blocker, source, gap, evidence, requiredFix, operationId } = failReview;
-    if (!blockerOf(blocker) || (source !== 'RESULT' && source !== 'REJECTED')) {
+    if (!blockerOf(blocker, this.blockerList) || (source !== 'RESULT' && source !== 'REJECTED')) {
       return this.fail('INVALID_CLASSIFICATION');
     }
     if (typeof gap !== 'string' || typeof evidence !== 'string' || typeof requiredFix !== 'string') {
@@ -260,7 +261,7 @@ export class FailureReview {
     // 业务环节由模型根据同轮计划说明，不能用它推断或替换任何操作证据；只填任一授权工具名也不算说明。
     if (!publicWorkflow(failReview.workflow, secrets) || failReview.workflow === this.matched.tool ||
         this.authorizedTools.has(failReview.workflow)) return this.fail('MISSING_WORKFLOW');
-    const visible = JSON.parse(publicDecision(raw)(secrets)) as Json;
+    const visible = JSON.parse(publicDecision(raw, this.blockerList)(secrets)) as Json;
     // Java LensFailureReview.parse 只允许 FAIL 事件上的 action/reason/failReview/progress 四键。
     const event: Json = { action: 'FAIL', reason: visible.reason };
     if (visible.progress !== undefined) event.progress = visible.progress;

@@ -44,6 +44,31 @@ test('REJECTED 候选须精确匹配宿主签发的 source/operationId/blocker �
     operationId: 'b'.repeat(64) })), first, []), undefined);
 });
 
+test('CREDIT_INSUFFICIENT 候选须由宿主签发 failBlocker 并按 REJECTED 接受', () => {
+  const fr = new FailureReview([]);
+  const rejected = context({ status: 'REJECTED', errorCode: 'CREDIT_CHECK_FAILED' });
+  fr.begin();
+  fr.record(JSON.stringify({ code: 'CREDIT_CHECK_FAILED', stage: 'CREDIT_CHECK', acceptance: 'NOT_DISPATCHED' }),
+    { operationId: op, kind: 'REJECTED', tasks: [], failBlocker: 'CREDIT_INSUFFICIENT' }, rejected);
+  const allowed = review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected });
+  assert.deepEqual((fr.decision(fail(allowed), first, []) as Json).failReview, allowed);
+});
+
+test('blocker 枚举以宿主 catalog 传入的声明为准，未声明的取值不能成为候选', () => {
+  const rejected = context({ status: 'REJECTED', errorCode: 'CREDIT_CHECK_FAILED' });
+  const data = { operationId: op, kind: 'REJECTED', tasks: [], failBlocker: 'CREDIT_INSUFFICIENT' };
+  const content = JSON.stringify({ code: 'CREDIT_CHECK_FAILED' });
+  const denied = new FailureReview([], ['AUTHORIZATION']);
+  denied.begin();
+  denied.record(content, data, rejected);
+  assert.equal(denied.decision(fail(review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected })), first, []), undefined);
+  const allowed = new FailureReview([], ['CREDIT_INSUFFICIENT']);
+  allowed.begin();
+  allowed.record(content, data, rejected);
+  assert.deepEqual((allowed.decision(fail(review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected })), first, []) as Json).failReview,
+    review({ blocker: 'CREDIT_INSUFFICIENT', source: 'REJECTED', context: rejected }));
+});
+
 test('TASK_FAILED 候选须由宿主签发 failBlocker 并匹配同一真实任务终态的 context', () => {
   const fr = new FailureReview([]);
   fr.begin();
