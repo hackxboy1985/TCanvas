@@ -4,7 +4,7 @@ import { TERMINAL_TASK_STATES } from './long-task-protocol.js';
 import type { HostPort, Json, Row, RunCommands, RunStore, Scope, Status, TurnResult, WaitReason } from "./long-task-types.js";
 import { prepareWait, validateWake, waitDraftError } from "./long-task-wait.js";
 import { runLimits, type RunLimits } from "./long-task-limits.js";
-import { cancelMessage, CommittedDelivery, failureCode, outcome, stopMessage, stopTrace, type Outcome } from "./long-task-stop.js";
+import { USER_CANCEL, cancelMessage, CommittedDelivery, failureCode, outcome, outcomeReason, stopMessage, stopTrace, type Outcome } from "./long-task-stop.js";
 import { inspectOperations, type Trace, type Tracking, type Operation } from "./long-task-operations.js";
 import { confirmationIssue, confirmationLog } from "./long-task-confirmation.js";
 
@@ -201,21 +201,22 @@ export class LongTaskRuntime implements RunCommands {
   }
 
   async cancel(scope: Scope, body: Json) {
-    if (!nonempty(body.commandId) || !Number.isSafeInteger(body.cancelEpoch) || Number(body.cancelEpoch) <= 0)
+    const cancelReason = body?.reasonCode;
+    if (cancelReason !== USER_CANCEL || !nonempty(body.commandId) || !Number.isSafeInteger(body.cancelEpoch) || Number(body.cancelEpoch) <= 0)
       throw new Error("INVALID_CANCEL");
     let current = await this.store.load(scope);
     const cancelDigest = digest(body);
-    const userCancelled = body.reasonCode === "USER_CANCEL";
+
     if (!current) {
       // 取消先到时保留墓碑，迟到的启动不能再次创建任务。
       const now = await this.store.now(scope);
       await this.store.create(scope, {status:"CANCELLED", revision:1, claim:0, deadline:now, dueAt:0,
-        owner:"",attemptId:"",leaseUntil:0,data:{sessionId:scope.runId, cancelDigest,tombstone:true,errMsg:cancelMessage(userCancelled)}});
+        owner:"",attemptId:"",leaseUntil:0,data:{sessionId:scope.runId, cancelDigest,cancelReason,tombstone:true,errMsg:cancelMessage(cancelReason)}});
       current = await this.read(scope);
     }
     if (current.data.cancelDigest === cancelDigest) return this.view(scope,current);
     if (final.has(current.status) || current.status === "STOPPING") throw new Error("CONFLICT");
-    await this.stop(scope,current,"CANCELLED",{cancelDigest,userCancelled});
+    await this.stop(scope,current,"CANCELLED",{cancelDigest,cancelReason});
     return this.get(scope);
   }
 
@@ -275,8 +276,11 @@ export class LongTaskRuntime implements RunCommands {
     const reason = String(d.stopReason);
     // 旧 STOPPING 尚无 stopAt，首次补发沿用原调度时刻，之后重试不得漂移。
     const at = typeof d.stopAt === "number" ? d.stopAt : row.dueAt;
+    const cancelReason = reason === "CANCELLED" ? d.cancelReason : undefined;
+    if (reason === "CANCELLED" && cancelReason !== USER_CANCEL) throw new Error("INVALID_CANCEL");
     try {
-      await this.host.seal?.(scope,reason,typeof d.errMsg === 'string' ? d.errMsg : undefined);
+      await this.host.seal?.(scope,reason,typeof d.errMsg === 'string' ? d.errMsg : undefined,
+        cancelReason === USER_CANCEL ? cancelReason : undefined);
       if (nonempty(d.wait?.waitId)) await this.host.revoke(scope,d.wait.waitId);
     } catch (error) {
       if (error instanceof Error && error.message === "ALREADY_COMMITTED") {
@@ -560,10 +564,11 @@ export class LongTaskRuntime implements RunCommands {
     if (!report) return;
     const entries = await this.store.pendingOutcomes(this.config.batch, this.config.retryMs);
     const deliveries = await Promise.allSettled(entries.map(async entry => {
+      const reason = outcomeReason(entry.event);
       try {
         const { event, scope } = entry;
         const retrySeal = async () => {
-          await this.host.seal?.(scope,event.errorCode ?? "CANCELLED", event.errMsg);
+          await this.host.seal?.(scope,reason, event.errMsg, event.cancelReason);
           if (event.waitId) await this.host.revoke(scope,event.waitId);
         };
         if (event.verifySealFirst) await retrySeal();

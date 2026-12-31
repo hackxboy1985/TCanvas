@@ -140,7 +140,7 @@ test('状态仅公开等待类别，不泄露订阅、原文或遗留等待', as
   assert.ok(row && row.status === 'WAITING');
   assert.ok(await store.save(scope, row, { ...row, status: 'CHECKING', revision: row.revision + 1 }));
   assert.equal((await a.get(scope)).waitReason, 'OPERATION_CHECK');
-  assert.equal((await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 })).waitReason, undefined);
+  assert.equal((await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' })).waitReason, undefined);
 });
 
 test('绕过执行器提交 WAIT_USER 也不能创建用户等待、注册订阅或交付', async () => {
@@ -199,6 +199,16 @@ test('历史回复已排队也不得重新调用模型或交付', async () => {
   assert.equal((await a.get(scope)).errorCode, 'INVALID_DECISION');
   assert.deepEqual(turns, []);
   assert.deepEqual(deliveries, []);
+});
+
+test('缺失或伪造取消原因在任务读写和墓碑前一律拒绝', async t => {
+  const { a, store } = fixture(wait);
+  const access = [t.mock.method(store, 'load'), t.mock.method(store, 'now'), t.mock.method(store, 'create'), t.mock.method(store, 'save')];
+  for (const reasonCode of [undefined, null, '', 'SYSTEM', 'user_cancel', 'USER_CANCEL ', ['USER_CANCEL']]) {
+    const body = { commandId: 'cancel', cancelEpoch: 1, ...(reasonCode === undefined ? {} : { reasonCode }) };
+    await assert.rejects(a.cancel(scope, body), { message: 'INVALID_CANCEL' });
+  }
+  for (const method of access) assert.equal(method.mock.callCount(), 0);
 });
 
 test('取消后重复命令不重复撤销，迟到通知也不能恢复', async () => {

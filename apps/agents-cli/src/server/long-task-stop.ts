@@ -28,7 +28,7 @@ export function failureCode(error: unknown): string | undefined {
 
 export type Outcome = { sessionId: string; attemptId: string | null; claimVersion: number; at: number;
   runId: string; status: 'FAILED' | 'CANCELLED'; errorCode: string | null; errMsg?: string; eventId: string; trace?: Trace;
-  sealPending?: boolean; verifySealFirst?: boolean; waitId?: string; receiptChecks?: number };
+  cancelReason?: typeof USER_CANCEL; sealPending?: boolean; verifySealFirst?: boolean; waitId?: string; receiptChecks?: number };
 export type PendingOutcome = { scope: Scope; event: Outcome; key: string };
 
 /** 日志与封权共享稳定操作号，日志写入只走会话事件接口。 */
@@ -57,13 +57,25 @@ export function stopTrace(trace: Trace | undefined, reason: unknown): Trace | un
 }
 
 /** 仅宿主明确的用户取消命令可归因于用户，不能采用旧轮次说明或外部正文。 */
-export function cancelMessage(userCancelled: boolean): string {
-  return cliMessage(userCancelled ? '用户取消' : '任务已取消');
+export const USER_CANCEL = 'USER_CANCEL';
+export function cancelMessage(cancelReason: unknown): string {
+  if (cancelReason !== USER_CANCEL) throw new Error('INVALID_CANCEL');
+  return cliMessage('用户取消');
+}
+
+/** 待发事件只能沿用已确认的来源，不从空错误码推断取消。 */
+export function outcomeReason(event: Outcome): string {
+  if (event.status === 'CANCELLED') {
+    if (event.cancelReason !== USER_CANCEL || event.errorCode !== null) throw new Error('INVALID_CANCEL');
+    return event.status;
+  }
+  if (!event.errorCode || event.errorCode === 'CANCELLED' || event.cancelReason !== undefined) throw new Error('INVALID_STOP');
+  return event.errorCode;
 }
 
 /** 仅采纳当前失败决策或复核耗尽的专属说明；历史等待和纠偏过程中的文字都不能解释框架异常。 */
 export function stopMessage(row: Row, reason: string, trace: Trace, changes: Json, at: number): string {
-  if (reason === 'CANCELLED') return cancelMessage(changes.userCancelled === true);
+  if (reason === 'CANCELLED') return cancelMessage(changes.cancelReason);
   const current = reason === failReviewInvalid
     ? (row.status === 'CHECKING' ? (row.data.checking as Json | undefined)?.errMsg : row.tracking?.errMsg)
     : reason === 'AGENT_FAILED' || reason === 'CREDIT_INSUFFICIENT' ? changes.errMsg : undefined;
@@ -88,5 +100,6 @@ export function outcome(scope: Scope, row: Row, reason: string, at: number): Out
     : typeof row.data.errMsg === 'string' ? row.data.errMsg : undefined;
   return { sessionId, attemptId: row.attemptId || null, claimVersion: row.claim, at, runId: scope.runId,
     status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
+    ...(cancelled && row.data.cancelReason === USER_CANCEL ? { cancelReason: USER_CANCEL } : {}),
     ...(errMsg !== undefined ? { errMsg } : {}), eventId: stopId(scope, reason), trace };
 }

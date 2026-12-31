@@ -147,7 +147,7 @@ test('复核耗尽被取消或其他错误抢占时，停止重试快照、状�
     const expected = reason === 'FAIL_REVIEW_INVALID' ? review : trace;
     host.execute = async input => {
       await input.track!({ trace: review, operations: [] });
-      if (reason === 'CANCELLED') await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+      if (reason === 'CANCELLED') await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' });
       throw new Error(reason);
     };
     host.seal = async () => { throw new Error('UNAVAILABLE'); };
@@ -217,6 +217,23 @@ test('STEP_LIMIT 封权断连后跨实例重投，时间、身份、原因固定
   assert.equal((await a.get(scope)).claim, 1);
 });
 
+test('无来源的取消快照与待发事件不能凭文案封权或报送', async t => {
+  const { a, store, stops, unknowns } = fixture('unused');
+  await a.start(scope, args);
+  const row = (await store.load(scope))!;
+  const at = await store.now(scope);
+  const event: Outcome = { sessionId: 'r', runId: 'r', attemptId: null, claimVersion: 0, at,
+    eventId: stopId(scope, 'CANCELLED'), status: 'CANCELLED', errorCode: null, errMsg: 'CLI:用户取消', sealPending: true };
+  assert.ok(await store.save(scope, row, { ...row, revision: row.revision + 1, status: 'STOPPING', dueAt: at,
+    data: { ...row.data, stopReason: event.status, errMsg: event.errMsg } }, event));
+  t.mock.method(console, 'error', () => undefined);
+  await assert.rejects(a.tick(), /LONG_TASK_TICK_FAILED/);
+  await assert.rejects(a.flushOutcomes(), /INVALID_CANCEL/);
+  assert.deepEqual(stops, []);
+  assert.deepEqual(unknowns, []);
+  assert.equal((await store.load(scope))?.status, 'STOPPING');
+});
+
 test('用户取消抢占旧轮次说明，封权及跨实例补发保持同一来源', async () => {
   const { a, b, store, host, unknowns } = fixture('unused');
   const messages: (string | undefined)[] = [];
@@ -225,7 +242,9 @@ test('用户取消抢占旧轮次说明，封权及跨实例补发保持同一�
     await b.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' });
     throw new Error('CANCELLED');
   };
-  host.seal = async (_, _code, text) => {
+  host.seal = async (_, code, text, cancelReason) => {
+    assert.equal(code, 'CANCELLED');
+    assert.equal(cancelReason, 'USER_CANCEL');
     messages.push(text);
     if (messages.length <= 3) throw new Error('UNAVAILABLE');
   };
@@ -245,7 +264,7 @@ test('从未领取的任务也有准确截止或取消日志，允许空轮次�
     const { a, stops, store, unknowns } = fixture('unused');
     const deadline = await store.now(scope) + 100;
     await a.start(scope, { ...args, deadlineAt: new Date(deadline).toISOString() });
-    if (cancelled) await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+    if (cancelled) await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' });
     else store.advance(100);
     await a.tick();
     assert.equal((await a.get(scope)).status, cancelled ? 'CANCELLED' : 'FAILED');
@@ -255,7 +274,8 @@ test('从未领取的任务也有准确截止或取消日志，允许空轮次�
     assert.deepEqual(unknowns, [{
       status: cancelled ? 'CANCELLED' : 'FAILED', errorCode: cancelled ? null : reason,
       sessionId: 'r', runId: 'r', attemptId: null, claimVersion: 0, at: await store.now(scope),
-      errMsg: cancelled ? 'CLI:任务已取消' : 'CLI:已到任务截止时间，系统停止执行；阶段：等待执行。',
+      ...(cancelled ? { cancelReason: 'USER_CANCEL' } : {}),
+      errMsg: cancelled ? 'CLI:用户取消' : 'CLI:已到任务截止时间，系统停止执行；阶段：等待执行。',
       eventId: stopId(scope, reason),
       trace: { phase: 'RUNTIME', module: 'runtime', method: 'advance', taskIds: [] },
     }]);
@@ -415,7 +435,7 @@ test('封权补投发现已交付，只用原交付号恢复成功，禁止假�
     throw new CommittedDelivery(ids[0], { accepted: true, result: { file: 'ok' } });
   };
   await a.start(scope, args); await a.tick();
-  await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1 });
+  await a.cancel(scope, { commandId: 'cancel', cancelEpoch: 1, reasonCode: 'USER_CANCEL' });
   for (let i = 0; i < 2; i++) { store.advance(10); await a.tick(); }
   assert.equal((await a.get(scope)).sealPending, true);
   await a.flushOutcomes();
@@ -437,7 +457,7 @@ test('异步封权发现已交付但无有效凭证，仅核三次后明确停�
     throw new CommittedDelivery(deliveryId, undefined);
   };
   await a.start(scope,args); await a.tick();
-  await b.cancel(scope,{commandId:'cancel',cancelEpoch:1});
+  await b.cancel(scope,{commandId:'cancel',cancelEpoch:1,reasonCode:'USER_CANCEL'});
   for (let i=0;i<2;i++) { store.advance(10); await a.tick(); }
   for (let i=0;i<6;i++) { store.advance(10); await (i%2===0?a:b).flushOutcomes(); }
   assert.equal(deliveries,1); assert.equal(seals,6);
@@ -471,7 +491,7 @@ test('无可用同号已验收回执时封权最多三次，不重调交付、�
   host.verify = async () => { verifies++; throw new Error('UNAVAILABLE'); };
   host.seal = async () => { seals++; throw new CommittedDelivery('wrong', { accepted: true, result: { unsafe: true } }); };
   await a.start(scope,args); await a.tick();
-  await a.cancel(scope,{ commandId:'cancel',cancelEpoch:1 });
+  await a.cancel(scope,{ commandId:'cancel',cancelEpoch:1,reasonCode:'USER_CANCEL' });
   for (let i=0;i<4;i++) { store.advance(10); await a.tick(); }
   await a.flushOutcomes();
   assert.equal((await a.get(scope)).errorCode,'DELIVERY_UNCONFIRMED');
@@ -533,8 +553,13 @@ test('统一事件只携带稳定身份与安全错误码，失败必须被明�
   const identity = { sessionId: 'r', attemptId: 'a', claimVersion: 1, at: 123 };
   const event: Outcome = { ...identity, runId: 'r', eventId: stopId(scope, 'LEASE_EXPIRED'),
     status: 'FAILED', errorCode: 'LEASE_EXPIRED' };
-  const replies = [{ accepted: false }, { accepted: true }, { sealed: true, delivered: false }, { accepted: true }, { accepted: true }];
+  const replies = [{ accepted: true }, { accepted: false }, { accepted: true }, { sealed: true, delivered: false }, { accepted: true }, { accepted: true }];
   const requests = t.mock.method(hostTransport, 'fetch', async () => Response.json(replies.shift()));
+  const cancelled: Outcome = { ...event, status: 'CANCELLED', errorCode: null, eventId: stopId(scope, 'CANCELLED') };
+  await assert.rejects(host.outcome(scope, cancelled), /INVALID_CANCEL/);
+  await host.outcome(scope, { ...cancelled, cancelReason: 'USER_CANCEL' });
+  assert.equal(JSON.parse(String(requests.mock.calls[0].arguments[1]?.body)).events[0].cancelReason, 'USER_CANCEL');
+  requests.mock.resetCalls();
   await assert.rejects(host.outcome(scope, event), /SESSION_EVENT_UNCONFIRMED/);
   await host.outcome(scope, event);
   await host.seal(scope, 'STEP_LIMIT');

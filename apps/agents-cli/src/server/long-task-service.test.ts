@@ -163,6 +163,15 @@ test("仅监听长任务和健康检查，拒绝聊天、目录访问和串租�
     const target = server.url + "/internal/background-long/r";
     const headers = { Authorization: `Bearer ${derived.token}`, "X-Tenant-Id": "t", "X-Provider-Id": "p",
       "X-Run-Id": "r", "X-Request-Id": "request", "Content-Type": "application/json" };
+    for (const reasonCode of [undefined, "SYSTEM"]) {
+      const result = await fetch(target + "/cancel", { method: "POST", headers,
+        body: JSON.stringify({ commandId: "cancel", cancelEpoch: 1, reasonCode }) });
+      assert.equal(result.status, 400);
+      const error = await result.json() as { code: string; retryable: boolean };
+      assert.equal(error.code, "INVALID_CANCEL");
+      assert.equal(error.retryable, false);
+    }
+    assert.equal(redis.hGetAll.mock.callCount(), 0);
     const endpoint = target + "/check-limits";
     const body = JSON.stringify({ limits: { maxSteps: 61 } });
     assert.equal((await fetch(endpoint, { method: "POST", body })).status, 401);
@@ -198,14 +207,19 @@ test("宿主仅使用固定凭据，校验订阅回执、验收正文与封权�
   await host.revoke(scope, "w");
   const evidence = { ref: "asset" };
   assert.deepEqual(await host.verify(scope, "d", evidence), { accepted: true, result: { ref: "verified" } });
-  await host.seal(scope, "CANCELLED");
-  await host.seal(scope, "CANCELLED");
-  await assert.rejects(host.seal(scope, "CANCELLED"), /ALREADY_COMMITTED/);
+  await assert.rejects(host.seal(scope, "CANCELLED"), /INVALID_CANCEL/);
+  const seal = () => host.seal(scope, "CANCELLED", "CLI:用户取消", "USER_CANCEL");
+  await seal();
+  await seal();
+  await assert.rejects(seal(), /ALREADY_COMMITTED/);
   const calls = requests.mock.calls.map(call => call.arguments);
   assert.equal(String(calls[2][0]), peer.baseUrl + "/api/lens/background-long/subscriptions/w?runId=r");
   assert.equal(calls[2][1]?.method, "DELETE");
   assert.deepEqual(JSON.parse(String(calls[3][1]?.body)), { runId: "r", deliveryId: "d", evidence });
   assert.equal(String(calls[4][0]), peer.baseUrl + "/api/lens/background-long/runs/r/seal");
+  const payload = JSON.parse(String(calls[4][1]?.body));
+  assert.equal(payload.cancelReason, "USER_CANCEL");
+  assert.equal(payload.errMsg, "CLI:用户取消");
   assert.equal(calls[4][1]?.body, calls[5][1]?.body);
   for (const [, init] of calls) assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${derived.hostToken}`);
 });

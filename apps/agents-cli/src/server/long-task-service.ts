@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { CommittedDelivery, stopId, stopTrace } from "./long-task-stop.js";
+import { cancelMessage, CommittedDelivery, stopId, stopTrace } from "./long-task-stop.js";
 import { reportFrameworkStop } from "./long-task-events.js";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -151,11 +151,13 @@ export function createLongTaskHost(binding: Peer, limits: LongTaskModelLimits, r
       const trace = stopTrace(event.trace, event.errorCode);
       await reportFrameworkStop(peer, scope, { ...event, trace }, signal());
     },
-    async seal(scope, reasonCode, errMsg) {
+    async seal(scope, reasonCode, errMsg, cancelReason) {
+      if (reasonCode === "CANCELLED") errMsg = cancelMessage(cancelReason);
       // 同一作用域和原因重试时，宿主看到的封权键和正文必须相同。
       const { runId } = scope;
       const sealId = stopId(scope, reasonCode);
       const receipt = await request(scope, "PUT", `runs/${encodeURIComponent(runId)}/seal`, { runId, sealId, reasonCode,
+        ...(reasonCode === "CANCELLED" ? { cancelReason } : {}),
         ...(errMsg !== undefined ? { errMsg } : {}) });
       if (receipt.delivered === true) {
         if (receipt.sealed !== false) throw new CommittedDelivery(undefined, undefined);

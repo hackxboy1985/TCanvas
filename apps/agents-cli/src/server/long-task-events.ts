@@ -4,16 +4,17 @@ import { eventContent, publicText, SessionCallbackError } from './background-eve
 import { hostRequest, HOST_ROOT, type Peer } from './long-task-http.js';
 import type { Json, Scope } from './long-task-types.js';
 import { safeContext, failureContext } from './long-task-review-context.js';
-import type { Outcome } from './long-task-stop.js';
+import { outcomeReason, type Outcome } from './long-task-stop.js';
 import { FAIL_REVIEW_BLOCKERS, isFailReviewBlocker } from './long-task-blockers.js';
 
 /** 框架状态与工具过程共用唯一日志入口，但不要求仍然有效的工具目录。 */
 export async function reportFrameworkStop(peer: Peer, scope: Scope, event: Outcome, signal: AbortSignal) {
+  outcomeReason(event);
   const { runId, sessionId, attemptId, claimVersion, eventId, at, status, errorCode } = event;
   const reply = await hostRequest(peer, scope, 'POST', HOST_ROOT + '/session/events', {
     runId, sessionId, attemptId, claimVersion,
     events: [{ type: 'FRAMEWORK_STOP', id: eventId, role: 'status', at, status, errorCode,
-      ...event.trace, ...(event.sealPending ? { sealPending: true } : {}) }],
+      ...event.trace, cancelReason: event.cancelReason, ...(event.sealPending ? { sealPending: true } : {}) }],
   }, signal);
   if (reply.accepted !== true) throw new SessionCallbackError('SESSION_EVENT_UNCONFIRMED');
 }

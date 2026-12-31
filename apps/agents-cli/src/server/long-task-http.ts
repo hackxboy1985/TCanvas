@@ -158,7 +158,7 @@ function authenticate(req: IncomingMessage, routes: Map<string, Peer>, runId: st
 
 const STATUS = new Map([
   ["UNAUTHORIZED", 401], ["FORBIDDEN", 403], ["NOT_FOUND", 404], ["METHOD_NOT_ALLOWED", 405],
-  ["CONFLICT", 409], ["TURN_LIMIT", 409], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
+  ["CONFLICT", 409], ["TURN_LIMIT", 409], ["INVALID_CANCEL", 400], ["INVALID_SIZE", 413], ["UNAVAILABLE", 503],
 ]);
 
 /** 同一认证范围内只读批查；只忽略不存在的记录，不外发轨迹、结果等详情。 */
