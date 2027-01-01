@@ -78,12 +78,22 @@ export function ManagedImage(props: ManagedImageProps) {
     ownerRequestKey,
   })
   const renderUrl = resource.renderUrl || ''
+  // worker fetch/解码失败（跨域 CORS、CSP 等）时 resource.state 为 failed；此时不能一直显示 1x1 透明 gif，
+  // 回退成用原 URL 的普通 <img> 请求：普通图片请求不走 CORS，浏览器能按原图正常显示。
+  const fallbackUrl = resource.state === 'failed' ? src : ''
+
+  // 失败时保留诊断线索：worker fetch/解码失败的原因（如 CORS）不能静默丢失。
+  React.useEffect(() => {
+    if (resource.state === 'failed') {
+      console.warn('[managed-image] 资源加载失败，已回退原图 <img>', { src, phase: resource.failurePhase, error: resource.lastError })
+    }
+  }, [resource.state, resource.failurePhase, resource.lastError, src])
 
   return (
     <img
       ref={bindImageRef}
       className={className}
-      src={renderUrl || TRANSPARENT_PIXEL_DATA_URL}
+      src={renderUrl || fallbackUrl || TRANSPARENT_PIXEL_DATA_URL}
       alt={alt}
       draggable={draggable}
       loading={loading}
